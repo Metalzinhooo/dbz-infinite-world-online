@@ -18,6 +18,8 @@
 #include "rt.h"
 #include "target.h"
 #include "game.h"
+#include "netses.h"
+#include "../runtime/online_text.h"
 #include "panel.h"
 #include "thor.h"
 
@@ -123,10 +125,66 @@ static void menu_present(int w, int h) {   /* draws the panel on top of the game
     glUniform2f(glGetUniformLocation(prog, "k"), (float)MENU_W * 1.3f / (float)w, (float)MENU_H * 1.3f / (float)h);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
+/* a line of white text at the bottom of the picture: what an online match has to say (runtime/netses.c) */
+enum { HUD_W = 640, HUD_H = 24 };
+static uint32_t s_hud_px[HUD_W * HUD_H];
+static volatile int s_hud_w, s_hud_new;
+static void hud_draw(void) {                /* (the main thread) */
+    static char was[96];
+    char t[96] = "";
+    if (!ses_hud(t, sizeof t)) { s_hud_w = 0; was[0] = 0; return; }
+    if (!strcmp(t, was)) return;
+    strcpy(was, t);
+    static uint8_t px[HUD_W * HUD_H], pal[1024];
+    online_text_palette(pal, OT_TINY);
+    int w = online_text_draw(t, OT_TINY, px, HUD_W, HUD_H);
+    pthread_mutex_lock(&s_menu_mx);
+    for (int i = 0; i < HUD_W * HUD_H; i++) {
+        uint8_t c[4];
+        memcpy(c, pal + 4 * px[i], 4);
+        c[3] = (uint8_t)(c[3] >= 128 ? 255 : c[3] * 2);
+        memcpy(&s_hud_px[i], c, 4);
+    }
+    s_hud_w = w < HUD_W ? w : HUD_W, s_hud_new = 1;
+    pthread_mutex_unlock(&s_menu_mx);
+}
+static void hud_present(int w, int h) {
+    static GLuint prog, tex;
+    if (!eglMakeCurrent(s_dpy, s_surf, s_surf, s_menu_ctx)) return;
+    if (!prog) {
+        prog = glCreateProgram();
+        shader(prog, GL_VERTEX_SHADER, "attribute vec2 p; varying vec2 t; uniform vec4 k; uniform float u; void main() { t = vec2(p.x * u, 1.0 - p.y); gl_Position = vec4(k.xy + p * k.zw, 0.0, 1.0); }");
+        shader(prog, GL_FRAGMENT_SHADER, "precision mediump float; varying vec2 t; uniform sampler2D s; void main() { gl_FragColor = texture2D(s, t); }");
+        glBindAttribLocation(prog, 0, "p");
+        glLinkProgram(prog);
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    static const float quad[] = {0, 0, 1, 0, 0, 1, 1, 1};
+    glUseProgram(prog);
+    glViewport(0, 0, w, h);
+    glEnable(GL_BLEND);
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    pthread_mutex_lock(&s_menu_mx);
+    if (s_hud_new) { glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, HUD_W, HUD_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, s_hud_px); s_hud_new = 0; }
+    float px = (float)s_hud_w, kx = 2.0f * px * 2.2f / (float)THOR_TOP_W, ky = 2.0f * HUD_H * 2.2f / (float)THOR_TOP_H;
+    pthread_mutex_unlock(&s_menu_mx);
+    glUniform4f(glGetUniformLocation(prog, "k"), -kx / 2, -0.985f, kx, ky);
+    glUniform1f(glGetUniformLocation(prog, "u"), px / HUD_W);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
 void plat_gl_present(int w, int h) {
     s_presents++;
-    int menu = s_menu_ready;
+    int menu = s_menu_ready, hud = s_hud_w > 0;
+    if (hud) hud_present(w, h);
     if (menu) menu_present(w, h);
+    menu |= hud;
     if (s_shot_top) {
         SDL_Surface *s = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ABGR8888);
         if (s) {
@@ -232,8 +290,9 @@ static void read_controls(void) {
     const bool *k = SDL_GetKeyboardState(NULL);
     uint32_t b = 0;
     uint8_t st[4] = {0x80, 0x80, 0x80, 0x80};
+    int typing = g_ses_typing;                /* (the letters are a text's: only the arrows still play) */
     for (size_t i = 0; i < SDL_arraysize(map); i++)
-        if (k[map[i].k] || (s_pad && map[i].g != SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(s_pad, map[i].g))) b |= map[i].b;
+        if ((k[map[i].k] && (!typing || map[i].b & 0xf000u)) || (s_pad && map[i].g != SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(s_pad, map[i].g))) b |= map[i].b;
     if (s_pad) {
         if (SDL_GetGamepadAxis(s_pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8000) b |= 0x0001;
         if (SDL_GetGamepadAxis(s_pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8000) b |= 0x0002;
@@ -470,8 +529,12 @@ int main(int argc, char **argv) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) run = 0;
-            else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F && !e.key.repeat && !thor)
+            else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F && !e.key.repeat && !thor && !g_ses_typing)
                 SDL_SetWindowFullscreen(s_top, !(SDL_GetWindowFlags(s_top) & SDL_WINDOW_FULLSCREEN));
+            else if (e.type == SDL_EVENT_TEXT_INPUT && g_ses_typing) ses_type(e.text.text);
+            else if (e.type == SDL_EVENT_KEY_DOWN && g_ses_typing &&
+                     (e.key.scancode == SDL_SCANCODE_BACKSPACE || e.key.scancode == SDL_SCANCODE_ESCAPE || (e.key.scancode == SDL_SCANCODE_RETURN && !e.key.repeat)))
+                ses_type(e.key.scancode == SDL_SCANCODE_BACKSPACE ? "\b" : e.key.scancode == SDL_SCANCODE_ESCAPE ? "\x1b" : "\n");
             else if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
                 if (!s_pad) {
                     s_pad = SDL_OpenGamepad(e.gdevice.which);
@@ -523,8 +586,10 @@ int main(int argc, char **argv) {
                 panel_touch((int)(e.button.x * PANEL_W / (float)bw), (int)(e.button.y * PANEL_H / (float)bh));
         }
         read_controls();
-        {
-        }
+        static int typing;
+        if (typing != g_ses_typing) { typing = g_ses_typing; if (typing) SDL_StartTextInput(s_top); else SDL_StopTextInput(s_top); }
+        static Uint64 last_hud;
+        if (SDL_GetTicks() - last_hud > 100) { last_hud = SDL_GetTicks(); hud_draw(); }
         static const char *taps;   /* (tests) IW_TAPS="90:620:1000,...": seconds, x, y */
         if (!taps) taps = getenv("IW_TAPS") ? getenv("IW_TAPS") : "";
         double at;

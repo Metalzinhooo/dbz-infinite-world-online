@@ -1,0 +1,435 @@
+"""Uma partida que passa pelo servidor: entrada dos dois, repasse dos controles, reconexao, resultado e espectadores.
+
+Os dois jogos calculam a mesma luta a partir dos mesmos controles; o servidor le a conversa (nao a luta) e por isso
+pode conferir: os passos sem falhas, os resumos do estado iguais nos dois lados e o resultado que cada lado calculou."""
+import asyncio
+import logging
+import secrets
+import struct
+import time
+
+import decisao
+from decisao import CHANGE, REMATCH, Vote
+from rede import CHUNK
+
+log = logging.getLogger('salas')
+HELLO, PING, PONG, READY, REGION, GO, PAD, HASH, BYE, RESULT, FIGHT, RESUME, SPADS, VOTE, BOARD, DECIDE, SAY = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 64
+CLIENT = {HELLO: 64, PING: 8, PONG: 8, READY: 0, REGION: 0x4100, GO: 0, PAD: 12, HASH: 8, BYE: 0, RESULT: 28, FIGHT: 8, RESUME: 8, VOTE: decisao.VOTE.size}
+RESULT_F = struct.Struct('<IIIffhhbBh')       # passo, passos da luta, resumo, vida 1P e 2P, personagens, vencedor, tipo, cenario
+SILENT_S = 20
+NONE_PAD = b'\0\0\0\0\x80\x80\x80\x80'
+BATCH = 8
+
+
+def frame(kind, data=b''):
+    return bytes((kind,)) + len(data).to_bytes(3, 'little') + data
+
+
+class Match:
+    """kind: C sala, Q quick match, R ranqueada, L desafio no lobby, K king of the hill"""
+    def __init__(self, server, kind, players, delay=0, private=False, where=None, title=''):
+        self.s, self.kind, self.players, self.private, self.where, self.title = server, kind, players, private, where, title
+        self.mid, self.tokens = secrets.token_hex(4).upper(), [secrets.token_hex(8), secrets.token_hex(8)]
+        self.one_fight = kind in 'RLK'                            # (conta uma luta por vez: quem sai no meio perde)
+        self.votes = kind != 'K'                                  # (depois de cada luta, o menu dos dois; o rei do morro anda sozinho)
+        self.vote, self.rematches, self.fighting, self.choices, self.decided = None, 0, True, None, b''
+        self.delay, self.conn = delay, [None, None]
+        self.start = asyncio.Event()                              # (os dois entraram, ou acabou antes)
+        self.over, self.closed, self.begun, self.opened = False, False, False, 0
+        self.moved = [time.monotonic()] * 2                       # (quando cada lado mandou o ultimo controle)
+        self.got, self.pads = [0, 0], [[], []]                    # (os controles que o outro lado ainda nao mandou)
+        self.hashes, self.results, self.settled = [{}, {}], [[], []], 0
+        self.final = None                                         # (vencedor, motivo) da ultima luta
+        self.chars, self.fight_at, self.born = [-1, -1], 0, time.monotonic()
+        self.away, self.away_total, self.tasks = [0, 0], [0, 0], [None, None]
+        self.chunks, self.spec_n, self.spec_prev, self.spec_buf = [], 0, [NONE_PAD, NONE_PAD], bytearray()
+        self.hello, self.watchers, self.ended = b'', set(), 0
+        server.matches[self.mid] = self
+        for p in players:
+            p.match = self
+        asyncio.get_running_loop().call_later(server.cfg['partida']['preparar_s'], self.no_show)
+
+    def names(self):
+        return [p.name for p in self.players]
+
+    def seconds(self):
+        return int(time.monotonic() - self.fight_at) if self.fight_at else 0
+
+    def no_show(self):
+        if not self.start.is_set():
+            absent = [i for i in (0, 1) if not self.conn[i]]
+            self.finish(absent[0] if len(absent) == 1 else -1, 'ausente')
+
+    def flags(self):
+        return self.one_fight | (self.kind == 'R') << 1 | self.votes << 2
+
+    def line_go(self, side):
+        o = self.players[1 - side]
+        return 'GO %d %s %s %d %d %s|%s\n' % (side, self.mid, self.tokens[side], self.delay, self.flags(), o.pid, o.name)
+
+    # ---- os dois lados
+    async def run(self, side, conn):
+        """A conexao de um lado, do inicio (ou da volta) ate cair ou acabar. O cliente ja respondeu READY.
+        False: a partida nem comecou."""
+        if self.over:
+            return False
+        old, self.conn[side] = self.conn[side], conn
+        if old:
+            old.close()
+        if not self.start.is_set():
+            if self.conn[1 - side]:
+                self.start.set()
+            await self.start.wait()
+            if self.over:
+                return False
+        elif self.away[side]:
+            self.back(side)
+        conn.write(b'START\n')
+        if self.decided:                                          # (pode nao ter chegado)
+            conn.write(self.decided)
+        await conn.drain()
+        bye = False
+        try:
+            buf = b''
+            while not bye:
+                data = await asyncio.wait_for(conn.r.read(CHUNK), SILENT_S)
+                if not data:
+                    break
+                buf += data
+                at, out = 0, bytearray()
+                while len(buf) - at >= 4:
+                    kind, n = buf[at], int.from_bytes(buf[at + 1:at + 4], 'little')
+                    if kind not in CLIENT or n > CLIENT[kind]:
+                        raise ValueError('mensagem invalida')
+                    if len(buf) - at - 4 < n:
+                        break
+                    if kind == BYE:
+                        bye = True
+                        break
+                    if self.see(side, kind, buf[at + 4:at + 4 + n]):
+                        out += buf[at:at + 4 + n]
+                    at += 4 + n
+                    if self.over:
+                        break
+                buf = buf[at:]
+                other = self.conn[1 - side]
+                if other and out:
+                    other.write(bytes(out))
+                    if other.backlog() > 1 << 20:
+                        other.close()
+                if self.over:
+                    break
+                if time.monotonic() - self.born > 60 * self.s.cfg['partida']['max_min']:
+                    self.finish(-1, 'tempo')
+        except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+            pass
+        if self.conn[side] is conn:
+            self.conn[side] = None
+            self.dropped(side, bye)
+        return True
+
+    def see(self, side, kind, p):
+        """Confere uma mensagem; False: nao vai para o outro lado."""
+        if kind == PAD:
+            if len(p) != 12:
+                raise ValueError('controle invalido')
+            n = int.from_bytes(p[:4], 'little')
+            if n == self.got[side]:
+                self.got[side] += 1
+                self.moved[side] = time.monotonic()
+                self.pads[side].append(p[4:])
+                if self.pads[1 - side]:
+                    self.record()
+                if n == 0 and self.got[1 - side]:
+                    self.begun, self.opened = True, time.monotonic()
+                    self.moved = [self.opened] * 2
+                    log.info('partida %s comecou: %s x %s (%s, atraso %d)', self.mid, *self.names(), self.kind, self.delay)
+            elif n > self.got[side]:
+                raise ValueError('faltou um passo')
+        elif kind == HASH and len(p) == 8:
+            step, h = struct.unpack('<II', p)
+            mine, its = self.hashes[side], self.hashes[1 - side]
+            mine[step] = h
+            if len(mine) > 32:
+                del mine[min(mine)]
+            if side == 0:
+                self.spec_chunk(frame(HASH, p))
+            if its.get(step, h) != h:
+                self.diverged()
+        elif kind == FIGHT and len(p) == 8:
+            _, *chars = struct.unpack('<Ihh', p)
+            if side == 0 or not self.fight_at:
+                self.chars, self.fight_at = chars, time.monotonic()
+                self.s.touched(self)
+        elif kind == RESULT:
+            self.result(side, p)
+            return False
+        elif kind == VOTE:
+            self.hear(side, p)
+            return False
+        elif kind == HELLO and side == 0 and not self.hello:
+            self.hello = p
+        elif kind in (REGION, GO) and side == 0:
+            if self.begun or len(self.chunks) > 32:
+                raise ValueError('estado fora de hora')
+            self.spec_chunk(frame(kind, p))
+        elif kind in (REGION, GO):
+            raise ValueError('so quem criou a sala manda o estado')
+        return True
+
+    def result(self, side, p):
+        if len(p) != RESULT_F.size:
+            raise ValueError('resultado invalido')
+        step, steps, _, _, _, _, _, winner, _, _ = RESULT_F.unpack(p)
+        if self.results[side] and self.results[side][-1] == p:    # (dito de novo, depois de uma queda)
+            return
+        # (um resultado por luta: outro so depois de os dois decidirem lutar de novo)
+        early = (self.one_fight or self.votes) and (not self.fighting or len(self.results[side]) > self.settled)
+        if step > self.got[side] + 1 or not 0 < steps <= step or winner not in (-1, 0, 1) or early:
+            raise ValueError('resultado impossivel')
+        self.results[side].append(p)
+        k = self.settled
+        if len(self.results[1 - side]) <= k or len(self.results[side]) <= k:
+            return
+        if self.results[0][k] != self.results[1][k]:
+            log.warning('partida %s: os dois lados contam resultados diferentes', self.mid)
+            return self.diverged()
+        self.settle(RESULT_F.unpack(p), 'luta')
+
+    def settle(self, r, reason, left=-1):
+        _, steps, _, _, _, c0, c1, winner, _, _ = r
+        k, self.settled = self.settled, self.settled + 1
+        self.final = (winner, reason)
+        self.s.record(self, k, winner, reason, (c0, c1), steps, left)
+        self.fight_at, self.fighting = 0, not (self.one_fight or self.votes)
+        self.s.touched(self)
+        if self.votes and left < 0 and not self.over:
+            self.open_vote(k)
+
+    # ---- o menu depois da luta (decisao.py)
+    def open_vote(self, k):
+        c = self.s.cfg['revanche']
+        limit = c['ranqueada' if self.kind == 'R' else 'casual']
+        self.vote = Vote(k, limit if limit < 0 else max(0, limit - self.rematches), c)
+        log.info('partida %s: menu %08X depois da luta %d', self.mid, self.vote.id, k + 1)
+        self.tell(BOARD, self.vote.board())
+        asyncio.ensure_future(self.ballot(self.vote))
+
+    def tell(self, kind, data):
+        """Aos dois e a quem assiste."""
+        for conn in self.conn:
+            if conn:
+                conn.write(frame(kind, data))
+        self.spec_chunk(frame(kind, data))
+
+    def hear(self, side, p):
+        if len(p) != decisao.VOTE.size:
+            raise ValueError('escolha invalida')
+        if self.vote and not self.over and self.vote.hear(side, p):
+            if self.vote.due() is not None:
+                self.decide()
+            else:
+                self.tell(BOARD, self.vote.board())
+
+    async def ballot(self, vote):
+        """O prazo de uma votacao, dito aos dois a cada segundo."""
+        while True:
+            await asyncio.sleep(1)
+            if self.over or self.vote is not vote:
+                return
+            if vote.due() is not None:
+                self.decide()
+                return
+            self.tell(BOARD, vote.board())
+
+    def decide(self):
+        """Uma vez por votacao. Vale no mesmo passo dos dois jogos: um que nenhum deles pode ja ter passado (cada um so
+        anda ate o atraso alem do ultimo controle do outro que ja saiu daqui)."""
+        v, self.vote = self.vote, None
+        self.choices = v.choices()
+        log.info('partida %s: menu %08X: %s e %s: %s', self.mid, v.id, *(decisao.NAMES[c] if c < 4 else 'nada' for c in self.choices), decisao.NAMES[v.flow])
+        if v.flow in (REMATCH, CHANGE):
+            self.rematches += 1
+            self.fighting, self.opened = True, time.monotonic()
+            self.hashes = [{}, {}]
+        data = v.decision(max(self.got) + self.delay + 2 + decisao.SHOW)
+        self.decided = frame(DECIDE, data)
+        self.tell(DECIDE, data)
+
+    def watch_over(self, now):
+        """Um jogo que continua conectado mas parou de mandar controles prende o outro: e como se tivesse caido. E uma
+        ranqueada nao fica para sempre na escolha dos lutadores."""
+        c = self.s.cfg['partida']
+        if self.over or not self.begun or any(self.away):
+            return
+        still = [now - t > c['parado_s'] for t in self.moved]
+        if any(still):
+            # (os dois esperam um pelo outro: o que deve controles e o que mandou menos)
+            a, b = self.got
+            self.finish(-1 if a == b else int(b < a), 'parado' if a == b else 'saiu')
+        elif self.kind == 'R' and self.fighting and not self.fight_at and now - self.opened > c['escolha_s']:
+            self.finish(-1, 'demora')
+
+    def diverged(self):
+        if self.kind == 'R' and self.fighting:
+            bank, pids = self.s.bank, [p.pid for p in self.players]
+            had = [bank.disputes(p) for p in pids]
+            for i in (0, 1):
+                bank.dispute(pids[i], self.mid, pids[1 - i])
+            # (nao da para saber qual dos dois mentiu; quem ja vem de outra disputa com outro rival paga por esta)
+            if had[0] != had[1]:
+                bank.charge(pids[int(had[1] > had[0])])
+        self.finish(-1, 'divergiu')
+
+    # ---- quedas
+    def dropped(self, side, bye):
+        if self.over:
+            return
+        # (a luta ja esta decidida: nada a esperar, e nenhuma revanche comeca sozinha)
+        if bye or not self.fighting or not self.begun or not self.start.is_set():
+            self.finish(side, 'saiu')
+            return
+        left = self.s.cfg['partida']['ausencia_total_s'] - self.away_total[side]
+        self.away[side] = time.monotonic()
+        self.tasks[side] = asyncio.ensure_future(self.absent(side, min(left, self.s.cfg['partida']['reconectar_s'])))
+
+    async def absent(self, side, seconds):
+        log.info('partida %s: %s caiu, %d s para voltar', self.mid, self.players[side].name, seconds)
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            self.say(1 - side, 'AWAY %d' % (left + .99))
+            await asyncio.sleep(min(1, left))
+        self.tasks[side] = None
+        o = self.away[1 - side]
+        # (os dois cairam juntos: foi a rede ou o servidor, ninguem perde por isso)
+        self.finish(-1 if o and abs(o - self.away[side]) < 8 else side, 'queda' if o else 'saiu')
+
+    def back(self, side):
+        self.away_total[side] += time.monotonic() - self.away[side]
+        self.moved = [time.monotonic()] * 2
+        self.away[side] = 0
+        if self.tasks[side]:
+            self.tasks[side].cancel()
+            self.tasks[side] = None
+        log.info('partida %s: %s voltou', self.mid, self.players[side].name)
+        self.say(1 - side, 'BACK')
+
+    def say(self, side, text):
+        if self.conn[side]:
+            self.conn[side].write(frame(SAY, text.encode()))
+
+    def finish(self, left, reason):
+        """O fim. left: quem saiu (-1: ninguem, ou os dois)."""
+        if self.over:
+            return
+        self.over = True
+        begun = self.begun
+        self.vote = None
+        if self.fighting:
+            k = self.settled
+            if reason == 'saiu' and begun and self.one_fight:
+                # (o lado que ficou pode ja ter contado a luta: se diz que perdeu, vale)
+                r = self.results[1 - left][k:]
+                r = RESULT_F.unpack(r[0]) if r else None
+                if r and r[7] != 1 - left:
+                    self.settle(r, 'luta')
+                else:
+                    self.settle((0, r[1] if r else self.got[1 - left], 0, 0, 0, *self.chars, 1 - left, 0, 0), 'abandono', left)
+            elif self.kind == 'R' and left >= 0 and not begun:
+                self.s.bank.dodge(self.players[left].pid, self.mid, self.players[1 - left].pid)
+            elif self.kind == 'R' and begun:
+                self.s.bank.void(self.mid, k, [p.pid for p in self.players], reason, min(self.got))
+        for i in (0, 1):
+            if self.tasks[i]:
+                self.tasks[i].cancel()
+            if i != left and self.start.is_set():
+                self.say(i, 'END %s' % reason)
+            if self.conn[i] and self.start.is_set():
+                asyncio.get_running_loop().call_later(.5, self.conn[i].close)
+        self.ended = time.monotonic()
+        self.flush()
+        self.start.set()
+        self.s.ended(self, left, reason)
+        log.info('partida %s acabou: %s%s', self.mid, reason, ', vencedor ' + self.players[self.final[0]].name if self.final and self.final[0] >= 0 else '')
+
+    # ---- espectadores: os controles dos dois, passo a passo, so o que mudou
+    def spec_chunk(self, data):
+        self.chunks.append((time.monotonic(), data))
+
+    def record(self):
+        a, b = self.pads[0].pop(0), self.pads[1].pop(0)
+        if self.spec_n >= self.s.cfg['espectadores']['max_passos']:
+            return
+        flags = (a != self.spec_prev[0]) | (b != self.spec_prev[1]) << 1
+        self.spec_buf += bytes((flags,)) + (a if flags & 1 else b'') + (b if flags & 2 else b'')
+        self.spec_prev = [a, b]
+        self.spec_n += 1
+        if self.spec_n % BATCH == 0:
+            self.flush()
+
+    def flush(self):
+        n = self.spec_n % BATCH or BATCH
+        if self.spec_buf:
+            self.spec_chunk(frame(SPADS, struct.pack('<IB', self.spec_n - n, n) + self.spec_buf))
+            self.spec_buf.clear()
+
+    def watchable(self, lobby=None):
+        """lobby: o de quem quer assistir; as lutas de um lobby privado sao so dele, as de uma estacao privada de ninguem."""
+        e = self.s.cfg['espectadores']
+        hidden = self.private and not (self.kind in 'LK' and self.where[0] is lobby and not self.where[1].private)
+        return not self.over and self.begun and not hidden and self.spec_n < e['max_passos'] and (self.kind != 'R' or e['ranqueada'])
+
+    async def show(self, conn, who):
+        """Manda a partida a um espectador, desde o inicio: o jogo dele alcanca os outros dois. Dele nada e aceito."""
+        late = self.s.cfg['espectadores']['atraso_ranqueada_s'] if self.kind == 'R' else 0
+        self.watchers.add(who)
+        self.s.touched(self)
+        try:
+            conn.write(frame(HELLO, self.hello))
+            buf = b''
+            while READY not in buf[:1]:                           # (o jogo dele chegou ao ponto de receber o estado)
+                data = await asyncio.wait_for(conn.r.read(CHUNK), 30)
+                if not data:
+                    return
+                buf += data
+                while len(buf) >= 4 and buf[0] != READY:
+                    n = int.from_bytes(buf[1:4], 'little')
+                    if n > 64 or buf[0] == BYE:
+                        return
+                    if len(buf) < 4 + n:
+                        break
+                    buf = buf[4 + n:]
+            gone = asyncio.ensure_future(self.drain_input(conn))
+            at, told = 0, 0
+            try:
+                while not gone.done():
+                    now, out = time.monotonic(), []
+                    size = 0
+                    while at < len(self.chunks) and self.chunks[at][0] + late <= now and size < CHUNK:
+                        out.append(self.chunks[at][1])
+                        size += len(out[-1])
+                        at += 1
+                    if now - told > 1:
+                        told = now
+                        out.append(frame(SAY, b'SPEC %d %d' % (len(self.watchers), self.spec_n)))
+                    if out:
+                        conn.write(b''.join(out))
+                        await asyncio.wait_for(conn.drain(), SILENT_S)
+                    elif at == len(self.chunks) and (self.over or self.spec_n >= self.s.cfg['espectadores']['max_passos']):
+                        conn.write(frame(SAY, b'END fim'))
+                        await conn.drain()
+                        await asyncio.sleep(.5)
+                        return
+                    if size < CHUNK:
+                        await asyncio.sleep(.1)
+            finally:
+                gone.cancel()
+        finally:
+            self.watchers.discard(who)
+            self.s.touched(self)
+
+    async def drain_input(self, conn):
+        """O que um espectador manda e jogado fora; so a saida dele conta."""
+        while data := await asyncio.wait_for(conn.r.read(CHUNK), SILENT_S):
+            if len(data) >= 4 and data[-4] == BYE:
+                return

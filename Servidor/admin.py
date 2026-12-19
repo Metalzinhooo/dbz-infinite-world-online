@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Cuidar do servidor, direto no banco de dados (na mesma maquina dele; pode estar ligado).
+
+  python3 admin.py ver ID|NOME          um jogador: conta, temporada, avisos
+  python3 admin.py avisos [N]           os ultimos avisos de integridade (abandono, parado, esquiva, disputa, curta, par)
+  python3 admin.py partida ID           as lutas de um confronto
+  python3 admin.py banir ID  /  desbanir ID
+  python3 admin.py liberar ID           tira a espera por abandono
+  python3 admin.py senha ID             quem esqueceu a senha: cria uma provisoria e sai de todos os aparelhos
+  python3 admin.py temporada fim        encerra a temporada agora: o servidor abre a proxima em ate 10 minutos
+Antes do comando: --dados PASTA (padrao: dados, ao lado deste arquivo)."""
+import argparse
+import os
+import secrets
+import sys
+import time
+
+import ranque
+from banco import Bank, hash_pass
+
+
+def when(t):
+    return time.strftime('%d/%m/%Y %H:%M', time.localtime(t))
+
+
+def find(b, who):
+    rows = b.all('SELECT * FROM players WHERE id=? OR name=? ORDER BY seen DESC', who.upper(), who.upper())
+    if not rows:
+        sys.exit('Nenhum jogador com esse ID ou nome.')
+    if len(rows) > 1:
+        print('%d contas com esse nome:' % len(rows), ', '.join('%s (vista em %s)' % (r['id'], when(r['seen'])) for r in rows))
+    return rows[0]
+
+
+def show(b, p):
+    print('%s  %s  regiao %s  criada em %s, vista em %s' % (p['id'], p['name'], p['region'], when(p['created']), when(p['seen'])))
+    print('  casuais: %d V, %d D, %d E%s' % (p['w'], p['l'], p['d'], '  BANIDO' if p['banned'] else ''))
+    if b.locked(p['id']):
+        print('  ranqueada bloqueada por mais %d min' % (b.locked(p['id']) // 60 + 1))
+    r = b.one('SELECT * FROM ranks WHERE season=? AND player=?', b.season, p['id'])
+    if r:
+        k, level = b.rank(r['rp'])[:2]
+        rank = '%s %s, %d RP' % (b.cfg['patentes'][k][0], ('III', 'II', 'I')[level], r['rp']) if r['placed'] else 'em colocacao'
+        print('  temporada %d: %s, rating %d (+-%d), %d V %d D %d E' % (b.season, rank, r['mmr'], 2 * r['rd'], r['w'], r['l'], r['d']))
+    flags(b, 10, p['id'])
+
+
+def flags(b, n, pid=None):
+    for f in b.all('SELECT * FROM flags %s ORDER BY at DESC LIMIT ?' % ('WHERE player=?' if pid else ''), *([pid] if pid else []), n):
+        print('  %s  %-8s  %s contra %s, partida %s' % (when(f['at']), f['kind'], f['player'], f['other'], f['match']))
+
+
+def main(argv=None):
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument('--dados', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dados'))
+    a.add_argument('--config', default='')
+    a.add_argument('comando', choices=('ver', 'avisos', 'partida', 'banir', 'desbanir', 'liberar', 'senha', 'temporada'))
+    a.add_argument('arg', nargs='?', default='')
+    a = a.parse_args(argv)
+    path = os.path.join(a.dados, 'online.db')
+    if not os.path.exists(path):
+        sys.exit('Nao ha banco de dados em ' + path)
+    b = Bank(path, ranque.load(a.config))
+    if a.comando == 'avisos':
+        flags(b, int(a.arg or 30))
+    elif a.comando == 'partida':
+        for m in b.all('SELECT * FROM matches WHERE id=? ORDER BY fight', a.arg.upper()):
+            print('luta %d  %s  %s x %s  vencedor: %s  motivo: %s  RP: %+d %+d  %d s' % (
+                m['fight'] + 1, when(m['at']), m['p0'], m['p1'], {0: m['p0'], 1: m['p1'], -1: 'empate'}.get(m['winner'], 'nao valeu'), m['reason'], m['d0'], m['d1'], m['secs']))
+    elif a.comando == 'temporada':
+        if a.arg != 'fim':
+            sys.exit('Para encerrar a temporada: temporada fim')
+        b.run('UPDATE seasons SET end=MIN(end,?) WHERE n=?', b.now(), b.season)
+        print('A temporada %d acaba agora.' % b.season)
+    else:
+        p = find(b, a.arg)
+        if a.comando in ('banir', 'desbanir'):
+            b.run('UPDATE players SET banned=? WHERE id=?', int(a.comando == 'banir'), p['id'])
+        elif a.comando == 'liberar':
+            b.run('UPDATE players SET locked=0 WHERE id=?', p['id'])
+        elif a.comando == 'senha':
+            new = ''.join(secrets.choice('abcdefghjkmnpqrstuvwxyz23456789') for _ in range(10))
+            b.set_pass(p['id'], hash_pass(new, b.cfg['contas']['scrypt_n']))
+            b.drop_keys(p['id'])
+            print('Senha provisoria de %s: %s   (a pessoa troca no jogo: ONLINE, PLAYER PROFILE, CHANGE PASSWORD)' % (p['name'], new))
+        show(b, b.player(p['id']))
+
+
+if __name__ == '__main__':
+    main()

@@ -6,12 +6,17 @@ Tudo é código nativo compilado no executável. Não há overlay nem janela aux
 
 | Arquivo (`Conversor/kit/src`) | Papel |
 |---|---|
-| `runtime/online_menu.c` | 7ª linha do menu principal, painel expandido, páginas do ONLINE, início e fim da partida |
-| `runtime/online_text.c` | desenha as palavras (contorno, cores e degradê do jogo) numa textura no formato AMT do próprio jogo |
-| `runtime/netplay.c`, `thor/netplay.h` | salas, conexão, troca de controles passo a passo, detecção de queda e de divergência |
+| `runtime/online_menu.c` | 7ª linha do menu principal, painel expandido, todas as páginas do ONLINE, início e fim da partida |
+| `runtime/online_gfx.[ch]`, `runtime/online_text.c` | as imagens próprias (palavras, emblemas, setas, capa), numa textura no formato do jogo, desenhadas pelos sprites dele |
+| `runtime/emblems.h`, `runtime/cover.h` | os 13 emblemas e a arte que esconde o oponente; gerados por `tools/emblemas.py` e `tools/capa.py` |
+| `runtime/rematch.c` | o menu depois da luta, com as duas setas |
+| `runtime/secret.c` | a seleção de personagens que não mostra (nem toca) o que o outro escolhe |
+| `runtime/netses.c`, `thor/netses.h` | a sessão com o servidor: conta, perfil, ranking, amigos, lobbies, chat |
+| `runtime/netplay.c`, `thor/netplay.h` | conexão da partida, troca de controles, votação, espectador, queda e volta, divergência |
 | `runtime/netsync.c` | deixa iguais nos dois PCs o passo de tempo e o término das leituras de disco |
-| `runtime/pad.c` | entrega ao jogo os controles combinados (1P = quem criou a sala, 2P = quem entrou) |
-| `thor/prepare_game.py` | `ONLINE_WRAPPED`: as funções do jogo que o código acima envolve |
+| `runtime/pad.c` | entrega ao jogo os controles combinados (1P = lado 0, 2P = lado 1) |
+| `runtime/tasks.c` | a cada passo: estado da luta, resumo comparado, tempo da luta única, saída da partida |
+| `thor/prepare_game.py`, `builder.py` | as funções do jogo que o código acima envolve (`ONLINE_WRAPPED`, `HOOKS`) |
 
 ## Menu
 
@@ -27,7 +32,9 @@ As funções originais continuam rodando; o código novo só as envolve (`__wrap
 1. Um TCP (porta 7777) liga os dois jogos. Salas na rede local são achadas por UDP 7776.
 2. Os dois param no mesmo ponto do menu. Quem criou a sala envia o que precisa ser igual: progresso e opções
    (`0x5c0c90`, 0x4070 bytes), os dois geradores aleatórios e o estado dos controles. O convidado só aceita essas
-   regiões, nesses tamanhos, e recebe o próprio progresso de volta ao voltar ao menu principal.
+   regiões, nesses tamanhos. Em partida do servidor o progresso enviado nem é usado: os dois jogos (e quem assiste)
+   põem no lugar um progresso padrão idêntico (`ux_own_all`, em `ux.c`), com todos os lutadores. Cada um recebe o
+   próprio progresso de volta ao voltar ao menu principal. Na sala da rede local vale o de quem criou.
 3. Os dois abrem a tela 6 (DRAGON DUEL) com argumento 1: seleção de personagens, 1P VS 2P, sem escolher modo.
 4. A cada passo (60 por segundo) cada jogo envia seus botões e espera os do outro. O que se aperta vale `delay`
    passos depois (3 por padrão, 50 ms; quem cria a sala decide, de 1 a 8).
@@ -39,28 +46,160 @@ As funções originais continuam rodando; o código novo só as envolve (`__wrap
 8. Durante a partida o modo de 60 quadros intermediários fica desligado: a câmera é atualizada nas tarefas de desenho,
    e desenhar em ritmos diferentes separaria as duas lutas.
 
-## Servidor de salas (opcional)
+### Por que atraso e não rollback
 
-`Servidor/salas.py` (só a biblioteca padrão do Python, TCP 7780) guarda a lista de salas e liga os dois jogadores. Os
-dois se conectam a ele, então ninguém abre porta no próprio roteador; depois ele só repassa os bytes da mesma conversa
-de uma conexão direta. O protocolo está no início do arquivo; os testes em `Servidor/teste_salas.py`.
+Rollback exige salvar e restaurar o jogo inteiro várias vezes por quadro. Aqui o estado são 32 MB de memória mais as
+pilhas nativas das threads, a fila da placa de vídeo e o som, que não podem ser restaurados. Então é passo a passo
+(lockstep) com atraso fixo: o servidor escolhe o atraso pela medida do ping dos dois (3 a 12 passos).
 
-- O endereço fica em `server=` no `online.txt` da pasta do jogo: `host:porta`, ou `wss://host` para passar por HTTPS.
-  Sem a linha, vale `NP_SERVER` (`thor/netplay.h`), o servidor no celular. Vazio: só a rede local.
-- `wss://` leva os mesmos bytes dentro de um WebSocket, feito pelo próprio Windows (WinHTTP). É o que permite usar o
-  túnel grátis do ngrok, que sem cartão só aceita HTTPS. Limites do plano: 1 GB e 20.000 pedidos por mês.
-- Pelo servidor, o atraso é de no mínimo 5 passos (`NET_DELAY`).
-- CREATE ROOM abre a sala nos dois lugares; vale quem chegar primeiro. FIND MATCH junta as duas listas (até 32 salas,
-  com rolagem); sala que aparece nas duas usa o caminho direto.
+### Queda e volta
+
+Quem cai tem 20 s para voltar à mesma luta (a partida espera). Não voltou: perde por abandono. Caíram os dois, ou o
+servidor parou: a luta é anulada, sem punição. No menu depois da luta a queda só encerra a partida.
+
+## Seleção de personagens escondida
+
+Cada jogo desenha a tela inteira, mas cobre o lado do oponente com uma arte própria, não desenha o lutador dele e não
+toca os sons dele, até os dois confirmarem. É só imagem e som: a simulação continua igual nos dois. Quem assiste vê os
+dois lados. Nas lutas pareadas pelo servidor (ranqueada e duelos de lobby) as barras de vida são as mesmas para os dois.
+
+## Menu depois da luta
+
+Um menu só, com uma seta para cada jogador (1P azul, 2P vermelha). A janela é a do menu "Continue" do jogo; as quatro
+linhas e as setas são nossas. O que cada um faz vai ao servidor (`decisao.py`), que devolve o mesmo quadro aos dois.
+
+| Escolhas | Resultado |
+|---|---|
+| REMATCH + REMATCH | a luta recomeça na hora |
+| CHANGE + CHANGE, ou REMATCH + CHANGE | seleção de personagens; o último personagem já vem marcado, e cada um confirma |
+| LOBBY + qualquer uma, menos MAIN | os dois voltam ao lobby (sem lobby: à página ONLINE; ranqueada: ao resultado) |
+| MAIN + qualquer uma | a partida acaba; quem escolheu MAIN vai ao menu principal, o outro é avisado |
+| Tempo esgotado (45 s; 15 s depois que alguém confirma uma saída) | a partida acaba; nunca começa revanche sozinha |
+
+- Confirmar trava a seta; dá para cancelar (círculo) enquanto o outro não confirmou.
+- Cada menu tem um número próprio: pedido repetido, velho ou de outro menu é ignorado. Só existe pedido para a própria
+  seta. A decisão traz o passo em que vale, então os dois jogos mudam de tela no mesmo passo.
+- Ranqueada: uma única continuação por confronto (REMATCH ou CHANGE), contada pelo servidor. Cada luta tem o seu
+  registro (`matches.id` é o confronto, `matches.fight` a luta). Casual: sem limite. Tudo em `config.json`, `revanche`.
+- Rei do morro não usa este menu: a estação já chama o próximo da fila.
+- Sala da rede local, sem servidor: o jogo de quem criou a sala aplica as mesmas regras.
+
+## Ranqueada
+
+- Rating Glicko-2 (escondido) e RP (visível), só no servidor. O jogo manda quem venceu; vale se os dois disserem o
+  mesmo e o resultado for possível. Se discordarem, a luta é anulada e fica anotada.
+- 5 lutas de colocação; a primeira patente começa no máximo em 3000 RP.
+- Ganho de 8 a 60 RP, perda de 5 a 45, conforme a diferença de rating e o quanto o RP está longe do rating. Passar da
+  linha sobe de nível ou de patente; cair abaixo dela desce.
+- Abandono: derrota e mais 15 RP, com espera que cresce (2, 10, 30, 120, 720 min). Os mesmos dois no mesmo dia: valor
+  inteiro em 3 lutas, metade até a 5ª, depois nada. Dois jogadores do mesmo endereço não se enfrentam em ranqueada.
+- Temporada de 60 dias. Na virada fica o histórico, os títulos são dados e RP e rating são parcialmente mantidos (60%).
+
+| Patente | RP dos níveis III, II, I |
+|---|---|
+| RECRUTA DA TERRA | 0, 200, 400 |
+| DISCIPULO DO MESTRE KAME | 600, 800, 1000 |
+| GUERREIRO Z | 1200, 1400, 1600 |
+| ELITE SAIYAJIN | 1800, 2000, 2200 |
+| SUPER SAIYAJIN | 2400, 2600, 2800 |
+| SUPER SAIYAJIN 2 | 3000, 3200, 3400 |
+| SUPER SAIYAJIN 3 | 3600, 3800, 4000 |
+| SUPER SAIYAJIN GOD | 4200, 4450, 4700 |
+| SUPER SAIYAJIN BLUE | 5000, 5300, 5650 |
+| INSTINTO SUPERIOR | 6000, 6400, 6800 |
+| DEUS DA DESTRUICAO | 7200, 7600, 8050 |
+| ANJO | 8500, 9000, 9500 |
+| LENDARIO GUERREIRO | 10000, 11000, 12000 |
+
+## Lobbies e espectadores
+
+Lobbies públicos ou privados (por código), com até 16 pessoas e 5 estações. Estação: duelo, ranqueada ou rei do morro.
+Há desafios, convites, amigos, bloqueio e chat (80 letras, com limite de ritmo). Lutas de lobby em duelo e rei do
+morro não mexem no RP. Assistir é um terceiro jogo que recebe os controles dos dois e calcula a mesma luta, com o
+resumo comparado; em ranqueada, com 30 s de atraso. Lobby vazio some; quem cai do lobby tem 60 s para voltar.
+
+## Servidor
+
+`Servidor/` usa só a biblioteca padrão do Python (3.9+), uma porta (TCP 7780, com WebSocket na mesma).
+
+| Arquivo | Papel |
+|---|---|
+| `salas.py` | conexões, salas, busca de oponente, partidas em andamento (é o que se roda) |
+| `sessao.py`, `lobby.py` | comandos do menu; lobbies, estações, desafios e chat |
+| `partida.py`, `decisao.py` | a partida (repasse, resultado, queda, espectadores); o menu depois da luta |
+| `banco.py`, `ranque.py` | SQLite em `dados/online.db`; rating, RP e patentes |
+| `rede.py`, `legado.py` | WebSocket e leitura; a versão 1.0 do jogo continua jogando |
+| `config.json` | todos os limites e regras |
+| `admin.py` | ver conta, avisos, banir, liberar, senha nova, encerrar temporada |
+| `teste_salas.py`, `carga.py`, `cliente.py` | testes, carga e o cliente simulado deles |
+
+- O endereço fica em `server=` no `online.txt` da pasta do jogo (o launcher edita): `host:porta`, ou `wss://host`.
+  Sem a linha, vale `NP_SERVER` (`thor/netplay.h`). Vazio: só a rede local.
 - `IW_NET_NO_LAN=1` ignora a rede local, para testar só o servidor.
-- `Servidor/celular/`: instalação num Android com Termux. `servico novo NOME "COMANDO"` cria outros servidores lá.
+
+### Contas
+
+Antes do menu principal o jogo pede LOG IN, CREATE ACCOUNT ou PLAY OFFLINE. Depois de entrar uma vez, aquele PC lembra.
+
+- O nome é a conta: único, e o mesmo que os outros veem (troca uma vez por dia em PLAYER PROFILE). Senha de 8 a 24
+  caracteres. Conta, patente, RP, histórico e amigos ficam só no servidor (SQLite, no celular).
+- A senha nunca é gravada: o servidor guarda um scrypt com sal. Ao entrar, o PC recebe uma chave própria; o servidor
+  guarda só o SHA-256 dela, e o PC a guarda em `online-id.txt` cifrada pelo Windows (DPAPI): o arquivo não serve em
+  outro PC. Até 5 aparelhos; chave sem uso por 120 dias vence.
+- Trocar a senha (PLAYER PROFILE, PASSWORD) tira a conta dos outros aparelhos. LOG OUT apaga a chave nos dois lados.
+- Dez senhas erradas por endereço ou vinte por conta em 15 min: espera. Cinco contas novas por endereço por hora.
+- Não há e-mail: senha esquecida só o dono do servidor troca (`admin.py senha NOME`).
+- Contas da versão anterior (sem senha) continuam no PC delas; crie a senha em PLAYER PROFILE, PASSWORD, com OLD vazio.
+- Protocolo 5: `REG 5 NOME|SENHA`, `LOGIN 5 NOME|SENHA` (respondem `ID id chave` e `WELCOME`), `HELLO 5 ID CHAVE`;
+  na sessão, `PASSWD velha|nova` e `LOGOUT`.
+
+### Contra trapaça
+
+| Tentativa | O que acontece |
+|---|---|
+| Mudar RP, patente ou vitórias no PC | não existem no PC: só no banco do servidor |
+| Save modificado, tudo no máximo, golpes trocados | o save não entra na luta: os dois usam o progresso padrão |
+| Mudar vida, dano ou velocidade na memória | a luta sai diferente da do outro: anulada e anotada |
+| Dizer que venceu sem vencer | os dois jogos precisam dizer o mesmo: anulada e anotada |
+| Divergir de propósito para não perder | quem tem mais disputas com rivais diferentes perde 20 RP; na 3ª em 7 dias, 24 h sem ranqueada |
+| Fechar o jogo ou puxar o cabo para não perder | 20 s para voltar; depois, derrota, mais 15 RP e espera |
+| Ficar conectado sem mandar os controles | 20 s; depois, como abandono |
+| Fugir do rival antes da luta | 2 por dia sem custo; depois, espera que cresce |
+| Travar na seleção de personagens | 180 s em ranqueada |
+| Perder de propósito para um amigo | mesmo par vale inteiro em 3 lutas por dia, metade até a 5ª, depois nada; mesmo endereço não se enfrenta |
+| Adivinhar senha, usar conta alheia | limite de erros; chaves por aparelho |
+
+Não dá para impedir: alguém que altere o executável para ver a escolha do oponente na própria memória (os dois jogos
+precisam saber as duas escolhas), botões automáticos (turbo, robô) e dois jogadores combinados acima do limite. O save
+offline fica no PC de cada um e pode ser mexido; só muda o jogo offline dele.
+
+### Hospedar num VPS (Linux)
+
+1. Copie os `.py` e o `config.json` para `/opt/iw` e crie um usuário sem privilégios, dono da pasta.
+2. `/etc/systemd/system/iw.service`: `[Service]` com `User=iw`, `WorkingDirectory=/opt/iw`,
+   `ExecStart=/usr/bin/python3 -u salas.py --port 7780`, `Restart=always`; `[Install]` com `WantedBy=multi-user.target`.
+3. `systemctl enable --now iw` e libere a TCP 7780 no firewall.
+4. Para cifrar, ponha um proxy HTTPS na frente (Caddy: `seu.dominio { reverse_proxy localhost:7780 }`) e use
+   `wss://seu.dominio` no launcher.
+5. Cópia de segurança: `sqlite3 dados/online.db ".backup copia.db"`.
+
+No celular Android (Termux): `Servidor/LEIA-ME.txt`.
+
+## Testes
+
+- `python Servidor/teste_salas.py`: 56 testes do servidor (clientes simulados). `python Servidor/carga.py`: carga.
+- Com dois e três jogos reais no mesmo PC: ranqueada, revanche única, sala, lobby, rei do morro, chat e desafio,
+  espectador com o estado conferido a cada 60 passos, queda durante a luta e durante o menu, desistência, rede local,
+  saves diferentes e uma luta inteira pelo servidor do celular via internet.
+- Ainda não feito: dois PCs em casas diferentes, e as lutas reais foram com roteiros (não com uma luta disputada longa).
 
 ## Limites conhecidos
 
 - Com o servidor fora do ar: pela internet, quem cria a sala precisa redirecionar a TCP 7777 ou usar VPN.
-- O servidor não tem senha: quem souber o endereço dele vê e entra nas salas.
 - O atraso dos controles é fixo durante a partida. Com ping acima de ~2 x delay x 16 ms, o jogo engasga esperando.
-- O tráfego não é cifrado nem autenticado: qualquer um com o endereço e a porta pode entrar na sala aberta.
+- Só `wss://` é cifrado: num servidor em `host:porta`, a senha passa aberta pela rede. Pela rede local, qualquer um com o endereço e a porta entra na sala sem senha.
+- Os resultados vêm dos jogos dos dois: dois jogadores combinados podem mentir juntos (há limite por dia e avisos).
+- O chat e os nomes só têm letras sem acento.
 - Os dois precisam da mesma versão compilada.
 
 ## Diagnóstico

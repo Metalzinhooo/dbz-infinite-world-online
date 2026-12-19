@@ -63,11 +63,13 @@ static uint32_t ps_buttons(const char *sc, size_t len) {
      buttons  down, cross, down+cross, ... held 6 steps (button:n for n), then 6 steps released; button*k: k times
      button/cond  held (6 steps, or :n) every 30 steps till the condition (?fn, !fn, #path=v, #path!v; the ? may
               be left out) holds
+     "text     written on the keyboard (~: Enter), where a page of the menus takes it
      [ ... ]  the items between again and again
    Each item's start goes to the log with the frame and the game's task list (a run's log shows where each press
    landed). For screens whose timing differs between runs and machines (loads, the attract loop). */
 typedef struct { uint8_t type, neg; uint32_t path[4], np, val; } PsCond;   /* type: 0 task, 1 memory word, 2 / 3 float below / above */
-typedef struct { uint8_t kind; PsCond c; uint32_t arg, bits, hold, times; } PsItem;   /* kind: 0 wait, 2 steps, 3 press, 4 press till, 6/7 loop */
+typedef struct { uint8_t kind; PsCond c; uint32_t arg, bits, hold, times; } PsItem;   /* kind: 0 wait, 2 steps, 3 press, 4 press till, 5 text (arg: where it is in the script), 6/7 loop */
+void ses_type(const char *utf8);   /* runtime/netses.c */
 uint32_t kernel_main_gp(void);
 static const char *ps_cond_parse(const char *q, PsCond *c) {
     memset(c, 0, sizeof *c);
@@ -129,6 +131,9 @@ static uint32_t pad_seq_buttons(void) {
             } else if (*sc == '?' || *sc == '!' || *sc == '#') {
                 x.kind = 0;
                 ps_cond_parse(sc, &x.c);
+            } else if (*sc == '"') {
+                x.kind = 5;
+                x.arg = (uint32_t)(sc + 1 - getenv("IW_PAD_SEQ"));
             } else if (*sc == '+') {
                 x.kind = 2;
                 x.arg = (uint32_t)strtoul(sc + 1, NULL, 10);
@@ -160,7 +165,7 @@ static uint32_t pad_seq_buttons(void) {
             char tl[600];
             ps_task_list(tl, sizeof tl);
             if (x->kind < 6)
-                rt_log("pad seq: item %d (%c%x) at frame %u, step %u, loop %d; tasks: %s", cur, "w?+bp"[x->kind],
+                rt_log("pad seq: item %d (%c%x) at frame %u, step %u, loop %d; tasks: %s", cur, "w?+bpt"[x->kind],
                        x->kind >= 3 ? x->bits : x->kind == 2 ? x->arg : x->c.path[x->c.np ? x->c.np - 1 : 0],
                        (unsigned)g_frame_count, (unsigned)g_task_steps, loops, tl);
             phase = 1;
@@ -171,6 +176,11 @@ static uint32_t pad_seq_buttons(void) {
         if (x->kind == 0) {
             if (ps_cond(&x->c)) { cur++; phase = 0; continue; }
             return 0;
+        }
+        if (x->kind == 5) {
+            for (const char *q = getenv("IW_PAD_SEQ") + x->arg; *q && *q != ','; q++) ses_type((char[2]){*q == '~' ? '\n' : *q, 0});
+            cur++, phase = 0;
+            continue;
         }
         if (x->kind == 2) {
             if (g_task_steps - t0 >= x->arg) { cur++; phase = 0; continue; }

@@ -4,9 +4,13 @@
  * Rooms. The host listens on a TCP port (7777) and answers, on UDP port 7776, the questions other players' games
  * broadcast on the local network. A room on another network is reached by its address (its port forwarded there).
  *
- * The server, if one is set (Servidor/salas.py): a list of rooms for players of any network. A room opened here is
- * told to it as well; who joins through it talks to the host by way of it, so nobody's router has to let anyone in.
- * Both connections go out to the server, which joins them: from then on it is the same conversation as a direct one.
+ * The server, if one is set (Servidor/salas.py), has rooms, queues, ranked fights, lobbies and the players' accounts.
+ * A room opened here is told to it as well; who joins through it talks to the host by way of it, so nobody's router has
+ * to let anyone in. From then on it is the same conversation as a direct one, and the server reads it: it compares both
+ * games' states and results, keeps the score, and lets a player whose connection fell come back (M_RESUME: the pads
+ * since are said again). It also passes both players' pads on to who watches (M_SPADS): a watcher's game runs the same
+ * steps from the same state with those pads, compares its state with the host's as the players do, and has no pad of its
+ * own. One who comes late has the whole match from its start, run as fast as the machine can until it is level.
  *
  * A server given as wss://name is reached through HTTPS (free tunnels carry nothing else): the same bytes inside a
  * WebSocket, which Windows itself speaks (WinHTTP). ws_dial gives a socket like any other, so nobody else notices.
@@ -16,6 +20,10 @@
  * other's pad for a step waits for it. No position, hit or health is sent: both games work them out. A fight's state
  * is hashed every 60 steps and compared, so a difference is found and told (np_desync_step), not hidden.
  *
+ * After a fight both players choose in one menu (rematch.c). Each says only its own arrow (M_VOTE), the judge (the
+ * server; the host where there is none) says where both are (M_BOARD) and, once, what was decided (M_DECIDE) and the
+ * step it takes effect in both games: one that neither can have come to yet, for want of the other's pads.
+ *
  * Threads: one of ours talks to the server until it hands a socket over (its waits hold nobody up); another owns the
  * sockets' reading, the rooms and the timeouts; the game's thread only queues its pad
  * and waits, at most LOST_MS, for the other's.
@@ -24,6 +32,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <winhttp.h>
+#include <wincrypt.h>
 #endif
 #include <pthread.h>
 #include <stdarg.h>
@@ -56,13 +65,15 @@ static void no_block(SOCKET s) { u_long on = 1; ioctlsocket(s, FIONBIO, &on); }
 #endif
 
 #define FIND_PORT 7776
-#define NP_VERSION 4u
+#define NP_VERSION 5u
 #define MAGIC 0x4f4e4944u     /* "DINO" */
 #define JOIN_MS 8000u         /* a room that does not answer */
 #define LOST_MS 8000u         /* the other player says nothing */
+#define SERVER_LOST_MS 6000u  /* the server says nothing (while the other player is away, it does) */
+#define AWAY_MS 21000u        /* tries to come back (Servidor/config.json: reconectar_s) */
 #define RING 256u             /* steps of pads kept */
 
-enum { M_HELLO = 1, M_PING, M_PONG, M_READY, M_REGION, M_GO, M_PAD, M_HASH, M_BYE };
+enum { M_HELLO = 1, M_PING, M_PONG, M_READY, M_REGION, M_GO, M_PAD, M_HASH, M_BYE, M_RESULT, M_FIGHT, M_RESUME, M_SPADS, M_VOTE, M_BOARD, M_DECIDE, M_SAY = 64 };
 typedef struct { uint32_t buttons; uint8_t sticks[4]; } Pad;
 typedef struct { uint32_t magic, version, delay; char name[NP_NAME]; } Hello;
 typedef struct { uint32_t step; Pad pad; } PadMsg;
@@ -79,10 +90,42 @@ static uint64_t s_since, s_heard, s_pinged, s_asked;
 static int s_ping = -1, s_connecting, s_browse, s_visible, s_quick, s_quick_port;
 static char s_server[64];
 static int s_server_ok;
-static uint32_t s_via, s_tries;         /* the server's room being asked for; a number for each time one is asked */
 static uint32_t s_my_delay = 3, s_delay, s_id;
 static int s_by_server;                       /* the match goes by way of the server */
-#define NET_DELAY 5u                    /* steps: two trips to it and back take more than the 3 of a home network */
+/* what is asked of the server: one thing at a time, on a connection of its own, that becomes the match's */
+enum { J_NONE, J_HOST, J_JOIN, J_QUEUE, J_RESUME, J_WATCH };
+static struct { int kind; char cmd[96]; } s_job;
+static uint32_t s_job_n;                /* (each request's number: an answer to an old one is dropped) */
+static char s_mid[12], s_token[20], s_names[2][NP_NAME], s_code[8], s_title[16], s_pass[12];
+static int s_near, s_srv_delay, s_flags, s_watch, s_wait_s, s_wait_n, s_peer_away, s_watchers;
+static uint64_t s_away_since, s_asked_again, s_wait_at;
+/* a match's fights (np_fight) */
+typedef struct { uint32_t step, steps, hash; float hp[2]; int16_t chars[2]; int8_t winner; uint8_t kind; int16_t stage; } Result;
+/* (these three as Servidor/decisao.py has them) */
+typedef struct { uint32_t id; uint16_t seq; uint8_t row, ok; } VoteMsg;
+typedef struct { uint32_t id; uint8_t fight, row[2], ok, secs, left, allowed, open; } Board;
+typedef struct { uint32_t id; uint8_t fight, flow, choice[2]; uint32_t step; } Decision;
+typedef char vote_sizes[sizeof(VoteMsg) == 8 && sizeof(Board) == 12 && sizeof(Decision) == 12 ? 1 : -1];
+static Board s_board;
+static Decision s_decision[256];        /* by the fight's number: who watches from behind has them before their time */
+static VoteMsg s_vote;                  /* what we said last */
+static int s_votes, s_menu_up, s_over;  /* the match has that menu (king of the hill has not: the next one waits); the menu is on the screen; the match was ended in it */
+/* the host as the judge, in a room of the local network: casual fights, no limit */
+#define JUDGE_MS 45000u
+#define JUDGE_EXIT_MS 15000u            /* (who leaves does not wait for all of it) */
+#define SHOW_STEPS 50u                  /* what was decided is on the screen before it happens */
+static struct { int on; uint32_t id; uint8_t fight, row[2], ok[2], open[2]; uint16_t seq[2]; uint64_t end, said; } s_judge;
+typedef char result_size[sizeof(Result) == 28 ? 1 : -1];   /* (as Servidor/partida.py has it) */
+static Result s_result;
+static int s_results, s_fight_on, s_start_held;
+static uint32_t s_leave_from, s_leave_at;     /* the step the game's menu after a single fight came up; the same, once the match is gone */
+static uint32_t s_fight_from;
+/* what a watcher has been sent: both players' pads from step 0 on, the host's states */
+static Pad (*s_spec)[2], s_spec_last[2];
+static uint32_t s_spec_n, s_spec_cap, s_spec_hash[4096], s_spec_same;
+static int s_spec_end;
+#define SPEC_CUSHION 18u                /* steps kept in hand, so that a late message does not stop the picture */
+extern volatile int g_start_fast;       /* (tasks.c) 1: steps as fast as they come; 2: and not drawn */
 static struct { NpRoom r; uint64_t seen; uint8_t quick; } s_room[NP_ROOMS];
 /* the match */
 static uint32_t s_step, s_desync;
@@ -105,7 +148,10 @@ static void close_all(void) {
     s_sock = s_listen = INVALID_SOCKET;
     s_connecting = s_peer_ready = s_go = s_hello_in = s_active = 0;
     s_in_n = s_regions_in = s_got = 0;
-    s_via = s_by_server = 0;
+    s_by_server = s_peer_away = 0;
+    s_away_since = 0;
+    s_job.kind = J_NONE, s_job_n++;
+    if (s_watch) g_start_fast = 0;
     memset(s_theirs, 0, sizeof s_theirs);
     s_ping = -1;
 }
@@ -119,6 +165,24 @@ static void fail(int state, const char *fmt, ...) {
     s_quick = 0;
     s_state = state;
     rt_log("online: %s", s_error);
+    pthread_cond_broadcast(&s_cv);
+}
+
+static void job(int kind, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s_job.cmd, sizeof s_job.cmd, fmt, ap);
+    va_end(ap);
+    s_job.kind = kind, s_job_n++;
+}
+/* the connection fell: by way of the server there is a way back, for some seconds */
+static void lost(const char *why) {
+    if (!s_active || !s_by_server || s_watch) { fail(s_state == NP_JOINING ? NP_FAILED : NP_LOST, "%s", why); return; }
+    if (s_sock != INVALID_SOCKET) closesocket(s_sock);
+    s_sock = INVALID_SOCKET;
+    s_in_n = 0;
+    if (!s_away_since) { s_away_since = now_ms(); rt_log("online: the connection fell at step %u: trying again", s_step); }
+    if (s_job.kind != J_RESUME) job(J_RESUME, "RESUME %s %s\n", s_mid, s_token);
     pthread_cond_broadcast(&s_cv);
 }
 
@@ -145,7 +209,7 @@ static int send_msg(uint8_t type, const void *p, uint32_t n) {
     return ok;
 }
 
-static uint32_t my_delay(void) { return s_by_server && s_my_delay < NET_DELAY ? NET_DELAY : s_my_delay; }
+static uint32_t my_delay(void) { return s_by_server ? (uint32_t)s_srv_delay : s_my_delay; }
 static void say_hello(void) {
     Hello h = {MAGIC, NP_VERSION, my_delay(), ""};
     memcpy(h.name, s_name, NP_NAME);
@@ -164,6 +228,77 @@ static void compare_hashes(void) {
             }
 }
 
+/* the pads of ours that the other may not have got, said again */
+static void say_pads(uint32_t from) {
+    if (s_step > from + RING) from = s_step - RING;
+    for (; from < s_step; from++) {
+        PadMsg q = {from, s_mine[from % RING]};
+        if (!send_msg(M_PAD, &q, sizeof q)) return;
+    }
+}
+
+/* the server's own words, in a match */
+static void server_says(const char *t) {
+    int n, m;
+    if (sscanf(t, "AWAY %d", &n) == 1) s_peer_away = n;
+    else if (!strcmp(t, "BACK")) s_peer_away = 0;
+    else if (sscanf(t, "SPEC %d %d", &n, &m) == 2) s_watchers = n;
+    else if (!strncmp(t, "END ", 4)) {
+        if (s_watch) { s_spec_end = 1; return; }
+        const char *w = t + 4;
+        fail(NP_LOST, !strcmp(w, "divergiu") ? "The two games went apart.\nThis fight does not count."
+                      : !strcmp(w, "servidor") ? "The server is restarting.\nThis fight does not count."
+                      : !strcmp(w, "queda") ? "The connection was lost.\nThis fight does not count." : "%s left.", s_names[1]);
+    }
+}
+
+static int votes(void) { return s_votes; }
+static void judge_say(void) {
+    uint64_t t = now_ms();
+    uint32_t left = s_judge.end > t ? (uint32_t)((s_judge.end - t + 999u) / 1000u) : 0;
+    s_board = (Board){s_judge.id, s_judge.fight, {s_judge.row[0], s_judge.row[1]}, (uint8_t)(s_judge.ok[0] | s_judge.ok[1] << 1), (uint8_t)(left > 250 ? 250 : left),
+                      NV_NONE, 15, (uint8_t)(s_judge.open[0] | s_judge.open[1] << 1)};
+    s_judge.said = t;
+    send_msg(M_BOARD, &s_board, sizeof s_board);
+}
+static void judge_open(uint8_t fight) {
+    memset(&s_judge, 0, sizeof s_judge);
+    s_judge.on = 1, s_judge.fight = fight;
+    s_judge.id = (uint32_t)(plat_time_us() * 2654435761u) | 1u;
+    s_judge.end = now_ms() + 40000u + JUDGE_MS;
+    judge_say();
+}
+/* (decided once both have chosen or the time is up; the same rules as the server's) */
+static void judge_look(void) {
+    if (!s_judge.on) return;
+    if (!(s_judge.ok[0] && s_judge.ok[1]) && now_ms() < s_judge.end) {
+        if (now_ms() - s_judge.said >= 1000u) judge_say();
+        return;
+    }
+    uint8_t a = s_judge.ok[0] ? s_judge.row[0] : NV_NONE, b = s_judge.ok[1] ? s_judge.row[1] : NV_NONE;
+    uint8_t flow = a == NV_MAIN || b == NV_MAIN ? NV_MAIN : a == NV_LOBBY || b == NV_LOBBY || a == NV_NONE || b == NV_NONE ? NV_LOBBY
+                   : a == NV_REMATCH && b == NV_REMATCH ? NV_REMATCH : NV_CHANGE;
+    Decision d = {s_judge.id, s_judge.fight, flow, {a, b}, (s_step > s_got ? s_step : s_got) + s_delay + 2u + SHOW_STEPS};
+    s_judge.on = 0;
+    s_decision[d.fight] = d;
+    send_msg(M_DECIDE, &d, sizeof d);
+    rt_log("online: menu %08x decided here: %d and %d: %d at step %u", d.id, a, b, flow, d.step);
+}
+static void judge_hear(int side, const VoteMsg *q) {
+    if (!s_judge.on || q->id != s_judge.id || q->seq <= s_judge.seq[side] || q->row > NV_MAIN || q->ok > 1) return;
+    s_judge.seq[side] = q->seq;
+    uint64_t t = now_ms();
+    if (!s_judge.open[side]) {
+        s_judge.open[side] = 1;
+        if (s_judge.open[0] && s_judge.open[1] && s_judge.end > t + JUDGE_MS) s_judge.end = t + JUDGE_MS;
+    }
+    if (!s_judge.ok[side]) s_judge.row[side] = q->row;       /* (confirmed: it can only be undone) */
+    s_judge.ok[side] = q->ok;
+    if (q->ok && s_judge.row[side] >= NV_LOBBY && s_judge.end > t + JUDGE_EXIT_MS) s_judge.end = t + JUDGE_EXIT_MS;
+    judge_say();
+    judge_look();
+}
+
 static void got(uint8_t type, const uint8_t *p, uint32_t n) {
     s_heard = now_ms();
     switch (type) {
@@ -175,7 +310,7 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         memcpy(s_peer, h.name, NP_NAME);
         s_peer[NP_NAME - 1] = 0;
         s_delay = s_hosting ? my_delay() : h.delay;
-        if (s_delay < 1 || s_delay > 8) s_delay = 3;
+        if (s_delay < 1 || s_delay > 15) s_delay = 3;
         s_hello_in = 1;
         s_state = NP_CONNECTED;
         s_quick = 0;
@@ -204,7 +339,12 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         PadMsg q;
         if (n != sizeof q) break;
         memcpy(&q, p, sizeof q);
-        if (q.step != s_got) { fail(NP_LOST, "The connection lost a step."); return; }
+        if (q.step < s_got) break;                  /* (said again after a fall) */
+        if (q.step > s_got) {
+            if (!s_by_server) { fail(NP_LOST, "The connection lost a step."); return; }
+            if (now_ms() - s_asked_again > 500) { uint32_t w[2] = {s_got, 0}; s_asked_again = now_ms(); send_msg(M_RESUME, w, sizeof w); }
+            break;
+        }
         s_theirs[q.step % RING] = q.pad;
         s_got++;
         break;
@@ -213,9 +353,59 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         HashMsg q;
         if (n != sizeof q) break;
         memcpy(&q, p, sizeof q);
+        if (s_watch) { if (q.step / 60u < 4096u) s_spec_hash[q.step / 60u] = q.hash; break; }
         s_their_hash[(q.step / 60u) & 15].step = q.step;
         s_their_hash[(q.step / 60u) & 15].hash = q.hash;
         compare_hashes();
+        break;
+    }
+    case M_VOTE:                         /* (the other player's, where this game is the judge: always side 1) */
+        if (n == sizeof(VoteMsg) && s_hosting && !s_by_server) { VoteMsg q; memcpy(&q, p, sizeof q); judge_hear(1, &q); }
+        break;
+    case M_BOARD:
+        if (n == sizeof s_board && (s_by_server || !s_hosting)) memcpy(&s_board, p, sizeof s_board);
+        break;
+    case M_DECIDE: {
+        Decision d;
+        if (n != sizeof d || (!s_by_server && s_hosting)) break;
+        memcpy(&d, p, sizeof d);
+        if (d.flow > NV_MAIN || d.id == s_decision[d.fight].id) break;      /* (said again) */
+        s_decision[d.fight] = d;
+        rt_log("online: menu %08x: the decision is %d (chosen %d and %d), from step %u on (now %u)", d.id, d.flow, d.choice[0], d.choice[1], d.step, s_step);
+        if (d.step <= s_step) rt_log("online: ... too late for this game");
+        break;
+    }
+    case M_RESUME: {                     /* the other came back: what they missed, and what we missed */
+        uint32_t w[2];
+        if (n != sizeof w || !s_active) break;
+        memcpy(w, p, sizeof w);
+        if (!w[1]) { uint32_t b[2] = {s_got, 1}; send_msg(M_RESUME, b, sizeof b); }
+        say_pads(w[0]);
+        break;
+    }
+    case M_SPADS: {                      /* steps of both players, only what changed */
+        uint32_t first, at = 5;
+        if (!s_watch || n < 5) break;
+        memcpy(&first, p, 4);
+        if (first != s_spec_n) { fail(NP_LOST, "The broadcast was lost."); return; }
+        if (s_spec_n + p[4] > s_spec_cap) {
+            uint32_t cap = s_spec_cap + 16384u;
+            void *b = realloc(s_spec, cap * sizeof *s_spec);
+            if (!b) { fail(NP_LOST, "Not enough memory."); return; }
+            s_spec = b, s_spec_cap = cap;
+        }
+        for (int i = 0; i < p[4] && at < n; i++) {
+            uint8_t f = p[at++];
+            for (int k = 0; k < 2; k++) if ((f >> k & 1) && at + 8 <= n) { memcpy(&s_spec_last[k], p + at, 8); at += 8; }
+            memcpy(s_spec[s_spec_n++], s_spec_last, sizeof s_spec_last);
+        }
+        break;
+    }
+    case M_SAY: {
+        char t[96];
+        snprintf(t, sizeof t, "%.*s", (int)n, (const char *)p);
+        server_says(t);
+        if (s_sock == INVALID_SOCKET) return;
         break;
     }
     case M_BYE: fail(NP_LOST, "%s left.", s_peer[0] ? s_peer : "The other player"); return;
@@ -232,7 +422,7 @@ static void read_sock(void) {
         }
         int k = (int)recv(s_sock, (char *)s_in + s_in_n, 65536, 0);
         if (k == 0 || (k < 0 && !would_block(net_err()))) {
-            fail(s_state == NP_JOINING ? NP_FAILED : NP_LOST, "The connection was lost.");
+            lost("The connection was lost.");
             return;
         }
         if (k < 0) return;
@@ -270,6 +460,11 @@ static void open_room(int port, int visible) {
     rt_log("online: a room open on port %d%s", port, visible ? "" : " (not shown on the network)");
 }
 
+/* (s_mx held) our room, told to the server too */
+static void host_job(void) {
+    if (*s_server) job(J_HOST, "HOST %08X|%d|%u|%s|%s\n", s_id, s_visible, s_my_delay, s_title, s_pass);
+}
+
 static void open_join(const char *addr, int port) {
     close_all();
     s_hosting = 0;
@@ -283,15 +478,6 @@ static void open_join(const char *addr, int port) {
     s_connecting = 1;
     if (connect(s_sock, (struct sockaddr *)&a, sizeof a) && !would_block(net_err())) { fail(NP_FAILED, "The room could not be reached."); return; }
     rt_log("online: asking for the room at %s:%d", addr, port);
-}
-
-static void open_via(uint32_t id) {
-    close_all();
-    s_hosting = 0;
-    s_state = NP_JOINING;
-    s_since = now_ms();
-    s_via = id, s_tries++;
-    rt_log("online: asking the server for the room %08X", id);
 }
 
 static void use_sock(void) {
@@ -359,7 +545,6 @@ static void read_find(SOCKET sock) {
             q.name[NP_NAME - 1] = 0;
             for (char *c = q.name; *c; c++) if ((uint8_t)*c < 32 || (uint8_t)*c > 126) *c = '?';
             s_room[at].r.id = q.id;
-            s_room[at].r.net = 0;                /* (also on the server: the straight way is taken) */
             s_room[at].r.port = (int)(q.port & 0xffffu);
             memcpy(s_room[at].r.name, q.name, NP_NAME);
             inet_ntop(AF_INET, &from.sin_addr, s_room[at].r.addr, sizeof s_room[at].r.addr);
@@ -431,24 +616,30 @@ static void *net_thread(void *arg) {
             } else if (FD_ISSET(sk, &rd)) read_sock();
         }
         t = now_ms();                     /* (after the reads above: they note when they heard the other) */
-        if (s_state == NP_JOINING && t - s_since > JOIN_MS) fail(NP_FAILED, "The room does not answer.");
+        if (s_state == NP_JOINING && !s_job.kind && !s_quick && t - s_since > JOIN_MS) fail(NP_FAILED, "The room does not answer.");
         if (s_sock != INVALID_SOCKET && !s_connecting) {
-            if (t - s_heard > LOST_MS) fail(NP_LOST, "The connection was lost.");
+            if (t - s_heard > (s_by_server ? SERVER_LOST_MS : LOST_MS)) lost("The connection was lost.");
             else if (t - s_pinged > 1000) { s_pinged = t; send_msg(M_PING, &t, sizeof t); }
         }
+        if (s_away_since && t - s_away_since > AWAY_MS) fail(NP_LOST, "The connection was lost.");
         if (lan && (s_browse || s_quick) && t - s_asked > 700) { s_asked = t; ask_rooms(); }
-        for (int i = 0; i < NP_ROOMS; i++) if (s_room[i].seen && t - s_room[i].seen > (s_room[i].r.net ? 9000u : 3000u)) s_room[i].seen = 0;
-        if (s_quick && (s_state == NP_HOSTING || s_state == NP_JOINING) && s_sock == INVALID_SOCKET && !s_via)
+        for (int i = 0; i < NP_ROOMS; i++) if (s_room[i].seen && t - s_room[i].seen > 3000u) s_room[i].seen = 0;
+        if (s_quick && (s_state == NP_HOSTING || s_state == NP_JOINING) && s_sock == INVALID_SOCKET)
             for (int i = 0; i < NP_ROOMS; i++) {
                 /* (two quick matches waiting for each other: the one with the lower number goes to the other's) */
                 if (!s_room[i].seen || (s_listen != INVALID_SOCKET && s_room[i].quick && s_room[i].r.id < s_id)) continue;
                 NpRoom r = s_room[i].r;
                 s_room[i].seen = 0;
-                if (r.net) open_via(r.id);
-                else open_join(r.addr, r.port);
+                int quick = s_quick;
+                open_join(r.addr, r.port);
+                s_quick = quick;
+                if (*s_server) job(J_QUEUE, "QUEUE C %d\n", s_near);
                 break;
             }
-        if (s_quick && s_state == NP_JOINING && s_sock == INVALID_SOCKET && !s_via && t - s_since > 2500) open_room(s_quick_port, 1);
+        if (s_quick && s_state == NP_JOINING && s_sock == INVALID_SOCKET && t - s_since > 2500) {
+            open_room(s_quick_port, 1);
+            if (*s_server) job(J_QUEUE, "QUEUE C %d\n", s_near);
+        }
         pthread_mutex_unlock(&s_mx);
     }
     return NULL;
@@ -602,103 +793,279 @@ static int server_line(SOCKET s, char *out, int max, uint32_t ms) {
     }
 }
 
-static void server_rooms(void) {
-    char l[80];
+/* ---- the account ---- a name and a password at the server (its phone is the data base). The password is never kept
+   here: entering gives this computer a key of its own, one line for each server in online-id.txt ("server|id|key"), and
+   the key is written as Windows ciphers it for this user (DPAPI): the file is of no use copied to another computer.
+   (Lines with the key itself are of before that: read, and written again ciphered.) */
+static pthread_mutex_t s_login_mx = PTHREAD_MUTEX_INITIALIZER;
+static void id_path(char *p, size_t n, const char *end) { snprintf(p, n, "%s/online-id.txt%s", plat_data_dir(), end); }
+static int seal(const char *key, char *out, size_t max) {      /* "*" and the ciphered key in hexadecimal */
+#ifdef _WIN32
+    DATA_BLOB in = {(DWORD)strlen(key), (BYTE *)(uintptr_t)key}, o;
+    if (!CryptProtectData(&in, L"online", NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &o)) return 0;
+    int ok = 2u * o.cbData + 2u <= max;
+    *out = '*';
+    for (DWORD i = 0; ok && i < o.cbData; i++) sprintf(out + 1 + 2 * i, "%02x", o.pbData[i]);
+    LocalFree(o.pbData);
+    return ok;
+#else
+    (void)key, (void)out, (void)max;
+    return 0;
+#endif
+}
+static int unseal(const char *hex, char key[40]) {
+#ifdef _WIN32
+    BYTE b[700];
+    unsigned v;
+    DATA_BLOB in = {0, b}, o;
+    while (in.cbData < sizeof b && sscanf(hex + 2 * in.cbData, "%2x", &v) == 1) b[in.cbData++] = (BYTE)v;
+    if (!CryptUnprotectData(&in, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &o)) return 0;
+    int ok = o.cbData < 40;
+    if (ok) memcpy(key, o.pbData, o.cbData), key[o.cbData] = 0;
+    SecureZeroMemory(o.pbData, o.cbData);
+    LocalFree(o.pbData);
+    return ok;
+#else
+    (void)hex, (void)key;
+    return 0;
+#endif
+}
+enum { ID_LINE = 1600 };
+static int id_line(const char *l, const char *server) { size_t n = strlen(server); return !strncmp(l, server, n) && l[n] == '|'; }
+/* this server's key set (NULL: forgotten), the other servers' lines as they are */
+static void id_write(const char *server, const char *id, const char *key) {
+    char p[300], q[300], l[ID_LINE], hex[ID_LINE - 100];
+    id_path(p, sizeof p, ""), id_path(q, sizeof q, ".new");
+    FILE *in = fopen(p, "r"), *f = fopen(q, "w");
+    while (in && f && fgets(l, sizeof l, in)) if (!id_line(l, server)) fputs(l, f);
+    if (in) fclose(in);
+    if (f && key) fprintf(f, "%s|%s|%s\n", server, id, seal(key, hex, sizeof hex) ? hex : key);
+    int ok = f && !ferror(f);
+    if (f) ok = !fclose(f) && ok;
+    if (ok) { remove(p); ok = !rename(q, p); }
+    if (!ok) rt_log("online: %s could not be written: the account will not be kept", p);
+}
+static int id_read(const char *server, char id[8], char key[40]) {
+    char p[300], l[ID_LINE], hex[ID_LINE - 100];
     int ok = 0;
-    SOCKET s = server_dial();
-    snprintf(l, sizeof l, "LIST %u\n", NP_VERSION);
-    if (s != INVALID_SOCKET && server_say(s, l))
-        while (server_line(s, l, sizeof l, SERVER_MS) > 0) {
-            NpRoom r = {.net = 1};
-            int quick, name = 0;
-            if (!strcmp(l, "END")) { ok = 1; break; }
-            if (sscanf(l, "R %8x %d %n", &r.id, &quick, &name) < 2 || !name || !r.id) continue;
-            snprintf(r.name, sizeof r.name, "%.11s", l + name);
-            for (char *c = r.name; *c; c++) if ((uint8_t)*c < 32 || (uint8_t)*c > 126) *c = '?';
-            LOCK;
-            int at = -1, old = 0;
-            for (int i = 0; i < NP_ROOMS; i++) if (s_room[i].seen && s_room[i].r.id == r.id) { at = i; old = 1; }
-            for (int i = 0; i < NP_ROOMS && at < 0; i++) if (!s_room[i].seen) at = i;
-            if (r.id != s_id && at >= 0 && (!old || s_room[at].r.net)) {
-                s_room[at].r = r;
-                s_room[at].seen = now_ms();
-                s_room[at].quick = (uint8_t)(quick != 0);
-            }
-            UNLOCK;
+    id_path(p, sizeof p, "");
+    FILE *f = fopen(p, "r");
+    while (f && fgets(l, sizeof l, f))
+        if (id_line(l, server) && sscanf(l + strlen(server), "|%7[^|]|%1499[*0-9a-f]", id, hex) == 2) {
+            if (hex[0] == '*') ok = unseal(hex + 1, key);
+            else { snprintf(key, 40, "%.39s", hex); ok = 2; }
         }
-    if (s != INVALID_SOCKET) closesocket(s);
+    if (f) fclose(f);
+    if (ok == 2) id_write(server, id, key);
+    return ok;
+}
+static void server_name(char out[64]) { LOCK; snprintf(out, 64, "%s", s_server); UNLOCK; }
+/* 1: this computer has a key to an account at the server; 0: not, or there is no server set: np_has_server */
+int np_has_server(void) { return s_server[0] != 0; }
+int np_has_account(void) {
+    char server[64], id[8], key[40];
+    server_name(server);
+    pthread_mutex_lock(&s_login_mx);
+    int ok = server[0] && id_read(server, id, key);
+    pthread_mutex_unlock(&s_login_mx);
+    return ok;
+}
+void np_forget_account(void) {
+    char server[64];
+    server_name(server);
+    pthread_mutex_lock(&s_login_mx);
+    id_write(server, "", NULL);
+    pthread_mutex_unlock(&s_login_mx);
+}
+static const char *login_no(const char *l) {
+    static const struct { const char *word, *say; } k[] = {
+        {"VERSION", "Your game is out of date.\nBuild it again!"}, {"BANNED", "This account is banned."}, {"MANY", "Too many new accounts.\nTry again in an hour."},
+        {"TAKEN", "Somebody already has\nthat name."}, {"NAME", "That name won't do."}, {"WEAK", "That password is too easy:\n8 to 24, not your name."},
+        {"WRONG", "Wrong name or password."}, {"LOGIN", "Log in to your account."}, {"BUSY", "The server is full.\nTry again soon."}};
+    static char t[64];
+    int secs;
+    if (strncmp(l, "ERR ", 4)) return "That is not a server\nof this game.";
+    if (sscanf(l, "ERR WAIT %d", &secs) == 1) { snprintf(t, sizeof t, "Too many wrong passwords.\nWait %d min.", (secs + 59) / 60); return t; }
+    for (unsigned i = 0; i < sizeof k / sizeof *k; i++) if (!strncmp(l + 4, k[i].word, strlen(k[i].word))) return k[i].say;
+    return "The server said no.";
+}
+/* (s_login_mx held) dials and says who it is: a connection this player is known in, or INVALID_SOCKET and err */
+static SOCKET enter(const char *server, const char *hello, char name[NP_NAME], char *err, size_t n, int *refused) {
+    char id[8], key[40], l[256];
+    snprintf(err, n, "The server could not\nbe reached.");
+    SOCKET s = server_dial();
+    if (s == INVALID_SOCKET) { s_server_ok = -1; return s; }
+    int on = 1, ok = server_say(s, hello), k = 0;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);
+    while (ok && (k = server_line(s, l, sizeof l, SERVER_MS)) > 0) {
+        if (sscanf(l, "ID %7s %39s", id, key) == 2) id_write(server, id, key);
+        else if (!strncmp(l, "WELCOME ", 8)) {
+            snprintf(name, NP_NAME, "%.*s", (int)strcspn(l + 8, "|") < NP_NAME ? (int)strcspn(l + 8, "|") : NP_NAME - 1, l + 8);
+            s_server_ok = 2;
+            return s;
+        } else break;
+    }
+    closesocket(s);
+    if (ok && k > 0) { snprintf(err, n, "%s", login_no(l)); *refused = !strncmp(l, "ERR LOGIN", 9); }
+    s_server_ok = -1;
+    return INVALID_SOCKET;
+}
+/* a connection to the server with this player known to it by the key kept here; err: why not */
+static SOCKET login(char *err, size_t n) {
+    char server[64], name[NP_NAME], id[8], key[40], l[96];
+    int refused = 0;
+    SOCKET s = INVALID_SOCKET;
+    server_name(server);
+    pthread_mutex_lock(&s_login_mx);
+    if (!id_read(server, id, key)) snprintf(err, n, "Log in to your account.");
+    else {
+        snprintf(l, sizeof l, "HELLO %u %s %s\n", NP_VERSION, id, key);
+        s = enter(server, l, name, err, n, &refused);
+        if (refused) { rt_log("online: the server does not take this computer's key any more"); id_write(server, "", NULL); }
+    }
+    pthread_mutex_unlock(&s_login_mx);
+    return s;
+}
+/* (waits for the server) makes an account, or enters one; its name at the server comes back in name. 0: err */
+int np_account(int make, char name[NP_NAME], const char *password, char *err, int n) {
+    char server[64], l[128];
+    int refused;
+    server_name(server);
+    snprintf(l, sizeof l, "%s %u %s|%s\n", make ? "REG" : "LOGIN", NP_VERSION, name, password);
+    pthread_mutex_lock(&s_login_mx);
+    SOCKET s = enter(server, l, name, err, (size_t)n, &refused);
+    pthread_mutex_unlock(&s_login_mx);
+    memset(l, 0, sizeof l);
+    if (s == INVALID_SOCKET) return 0;
+    closesocket(s);
+    return 1;
+}
+int64_t np_login(char *err, int n) { SOCKET s = login(err, (size_t)n); return s == INVALID_SOCKET ? -1 : (int64_t)s; }
+int np_say(int64_t s, const char *t) { return server_say((SOCKET)s, t); }
+int np_line(int64_t s, char *out, int max, uint32_t ms) { return server_line((SOCKET)s, out, max, ms); }
+void np_hang_up(int64_t s) { closesocket((SOCKET)s); }
+
+static const char *why_not(const char *w, int arg) {
+    static char t[96];
+    if (!strcmp(w, "LOCKED")) {
+        snprintf(t, sizeof t, "You left ranked fights.\nWait %d min %02d s.", arg / 60, arg % 60);
+        return t;
+    }
+    return !strcmp(w, "FULL") ? "The room is full." : !strcmp(w, "PASS") ? "Wrong password." : !strcmp(w, "SELF") ? "That room is yours."
+           : !strcmp(w, "BUSY") ? "You are already in a\nroom, station or fight." : "The room is not there\nanymore.";
+}
+static void job_fail(uint32_t n, const char *why) {
     LOCK;
-    if ((s_server_ok == 2) != ok) rt_log("online: the rooms' server %s", ok ? "answers" : "does not answer");
-    s_server_ok = ok ? 2 : -1;
+    if (n == s_job_n) {
+        if (s_quick) { s_job.kind = J_NONE; rt_log("online: no server: the local network only"); }     /* (it still has the local network) */
+        else fail(s_active ? NP_LOST : NP_FAILED, "%s", why);
+    }
     UNLOCK;
 }
 
-/* asks for the room s_via */
-static void server_join(uint32_t id, uint32_t try) {
-    char l[80];
-    SOCKET s = server_dial();
-    snprintf(l, sizeof l, "JOIN %u %08X\n", NP_VERSION, id);
-    int there = s != INVALID_SOCKET && server_say(s, l), ok = there && server_line(s, l, sizeof l, 10000) > 0 && !strcmp(l, "GO");
-    LOCK;
-    if (s_via == id && s_tries == try && s_state == NP_JOINING) {
-        s_via = 0;
-        if (ok) { s_sock = s; s = INVALID_SOCKET; s_by_server = 1; use_sock(); say_hello(); }
-        else if (s_quick) s_since = now_ms();                /* (another room, or one of ours) */
-        else fail(NP_FAILED, there ? "The room is not there\nanymore." : "The server could not\nbe reached.");
+/* (s_mx held) the server's connection becomes the match's */
+static void take_sock(SOCKET c, int side) {
+    int back = s_job.kind == J_RESUME && s_active;
+    s_job.kind = J_NONE, s_job_n++;
+    s_sock = c;
+    s_by_server = 1;
+    s_connecting = s_quick = s_peer_away = 0;
+    s_in_n = 0;
+    s_heard = s_since = now_ms();
+    use_sock();
+    if (back) {                              /* (what the server and the other may have missed; they drop what they have) */
+        uint32_t w[2] = {s_got, 0};
+        s_away_since = 0;
+        rt_log("online: back in the match at step %u", s_step);
+        say_pads(0);
+        send_msg(M_RESUME, w, sizeof w);
+        if (s_results) send_msg(M_RESULT, &s_result, sizeof s_result);
+        return;
     }
-    UNLOCK;
-    if (s != INVALID_SOCKET) closesocket(s);
+    s_watch = side == 2;
+    s_hosting = side == 0;
+    s_spec_n = s_spec_same = 0, s_spec_end = 0;
+    memset(s_spec_hash, 0, sizeof s_spec_hash);
+    s_spec_last[0] = s_spec_last[1] = (Pad){0, {0x80, 0x80, 0x80, 0x80}};
+    if (s_watch) s_peer_ready = 1;
+    else say_hello();
 }
 
 static void *server_thread(void *arg) {
     (void)arg;
-    SOCKET reg = INVALID_SOCKET;             /* the connection our own room waits on */
-    uint32_t reg_id = 0;
-    uint64_t listed = 0, said = 0, dialed = 0;
-    char l[80];
+    SOCKET c = INVALID_SOCKET;
+    uint32_t mine = 0;
+    uint64_t dialed = 0, said = 0;
+    int ready = 0, side = 0;
+    char l[256], cmd[96], err[96];
     for (;;) {
         LOCK;
-        int on = s_server[0] != 0, list = on && (s_browse || (s_quick && s_sock == INVALID_SOCKET && !s_via));
-        int host = on && s_state == NP_HOSTING && s_visible && s_listen != INVALID_SOCKET, quick = s_quick;
-        uint32_t id = s_id, via = on ? s_via : 0, try = s_tries;
-        char name[NP_NAME];
-        memcpy(name, s_name, NP_NAME);
+        int kind = s_server[0] ? s_job.kind : J_NONE;
+        uint32_t n = s_job_n;
+        if (kind == J_HOST && s_listen == INVALID_SOCKET && !ready) kind = J_NONE;       /* (they came the straight way) */
+        if (kind != J_RESUME && s_sock != INVALID_SOCKET && !s_connecting) kind = J_NONE;
+        memcpy(cmd, s_job.cmd, sizeof cmd);
         UNLOCK;
-        uint64_t t = now_ms();
-        if (reg != INVALID_SOCKET && (!host || id != reg_id)) { closesocket(reg); reg = INVALID_SOCKET; dialed = 0; }
-        if (via) { server_join(via, try); continue; }
-        if (host && reg == INVALID_SOCKET && (!dialed || t - dialed > 5000)) {
-            dialed = t;
-            reg = server_dial();
-            snprintf(l, sizeof l, "HOST %u %08X %d %s\n", NP_VERSION, id, quick != 0, name);
-            int ok = reg != INVALID_SOCKET && server_say(reg, l) && server_line(reg, l, sizeof l, SERVER_MS) > 0 && !strcmp(l, "OK");
-            if (!ok && reg != INVALID_SOCKET) { closesocket(reg); reg = INVALID_SOCKET; }
-            LOCK;
-            s_server_ok = ok ? 2 : -1;
-            UNLOCK;
-            rt_log("online: the rooms' server %s", ok ? "shows this room" : "does not take this room");
-            reg_id = id, said = now_ms();
+        if (n != mine || !kind) {
+            if (c != INVALID_SOCKET) closesocket(c);
+            c = INVALID_SOCKET;
+            if (n != mine) dialed = 0;
+            mine = n, ready = 0;
         }
-        if (reg != INVALID_SOCKET) {
-            int k = server_line(reg, l, sizeof l, 50);
-            if (k > 0 && !strcmp(l, "GO")) {
-                LOCK;                        /* (nobody came the straight way meanwhile) */
-                if (s_state == NP_HOSTING && s_id == reg_id && s_listen != INVALID_SOCKET && s_sock == INVALID_SOCKET && server_say(reg, "READY\n")) {
-                    s_sock = reg;
-                    reg = INVALID_SOCKET;
-                    closesocket(s_listen);
-                    s_listen = INVALID_SOCKET;
-                    s_by_server = 1;
-                    use_sock();
-                    say_hello();
-                }
-                UNLOCK;
+        if (!kind) { plat_sleep_us(30000); continue; }
+        if (c == INVALID_SOCKET) {
+            if (dialed && now_ms() - dialed < (kind == J_RESUME ? 800u : 5000u)) { plat_sleep_us(30000); continue; }
+            dialed = now_ms(), ready = 0;
+            c = login(err, sizeof err);
+            if (c != INVALID_SOCKET && !server_say(c, cmd)) { closesocket(c); c = INVALID_SOCKET; }
+            if (c == INVALID_SOCKET && kind != J_HOST && kind != J_RESUME) job_fail(n, err);
+            said = now_ms();
+            continue;
+        }
+        int k = server_line(c, l, sizeof l, 30);
+        if (k < 0) {
+            closesocket(c);
+            c = INVALID_SOCKET, ready = 0;
+            if (kind == J_JOIN || kind == J_WATCH) job_fail(n, "The connection was lost.");
+            continue;
+        }
+        if (now_ms() - said > 10000 && !ready) { said = now_ms(); server_say(c, "P\n"); }
+        if (!k) continue;
+        char word[16], mid[12], token[20], names[2][NP_NAME];
+        int a = 0, b = 0, delay, flags;
+        if (!strncmp(l, "T ", 2) && strlen(l) < 40) { strcat(l, "\n"); server_say(c, l); }
+        else if (sscanf(l, "WAIT %d %d", &a, &b) == 2) { LOCK; if (n == s_job_n) s_wait_s = a, s_wait_n = b, s_wait_at = now_ms(), ready = 0; UNLOCK; }
+        else if (sscanf(l, "OK %7s", s_code) == 1) rt_log("online: the server shows this room");
+        else if (sscanf(l, "GO %d %11s %19s %d %d %n", &a, mid, token, &delay, &flags, &b) == 5) {
+            char *sep = strchr(l + b, '|');
+            names[0][0] = names[1][0] = 0;
+            if (sep) *sep++ = 0, snprintf(names[0], NP_NAME, "%.11s", l + b), snprintf(names[1], NP_NAME, "%.11s", sep);
+            LOCK;
+            if (n == s_job_n && (kind == J_RESUME || s_sock == INVALID_SOCKET || s_connecting) && server_say(c, "READY\n")) {
+                ready = 1, side = a;
+                strcpy(s_mid, mid), strcpy(s_token, token);
+                memcpy(s_names, names, sizeof names);
+                s_srv_delay = delay, s_flags = flags;
+                if (s_listen != INVALID_SOCKET) { closesocket(s_listen); s_listen = INVALID_SOCKET; }
+                if (s_sock != INVALID_SOCKET) { closesocket(s_sock); s_sock = INVALID_SOCKET; s_connecting = 0; }
             }
-            if (k && reg != INVALID_SOCKET) { closesocket(reg); reg = INVALID_SOCKET; }
-            else if (reg != INVALID_SOCKET && now_ms() - said > 10000) { said = now_ms(); server_say(reg, "P\n"); }
-        } else plat_sleep_us(50000);
-        if (list && (!listed || now_ms() - listed > 10000)) { server_rooms(); listed = now_ms(); }
-        else if (!list) listed = 0;
+            UNLOCK;
+            if (!ready) { closesocket(c); c = INVALID_SOCKET; }
+        } else if (!strcmp(l, "START") && ready) {
+            LOCK;
+            if (n == s_job_n) { take_sock(c, side); c = INVALID_SOCKET; mine = s_job_n; ready = 0; }
+            UNLOCK;
+        } else if ((a = 0, sscanf(l, "NO %15s %d", word, &a)) >= 1 || sscanf(l, "ERR %15s", word) == 1) {
+            closesocket(c);
+            c = INVALID_SOCKET;
+            int was = ready;
+            ready = 0;
+            if (kind == J_HOST && strcmp(word, "BUSY")) {
+                LOCK;                        /* (who was coming did not: the room opens again) */
+                if (was && n == s_job_n) { int vis = s_visible; open_room(s_quick_port, vis && !*s_pass); s_visible = vis; host_job(); }
+                UNLOCK;
+            } else job_fail(n, why_not(word, a));
+        }
     }
     return NULL;
 }
@@ -736,9 +1103,45 @@ void np_name(const char *name) {
     UNLOCK;
 }
 void np_delay(int steps) { LOCK; s_my_delay = steps < 1 ? 1u : steps > 8 ? 8u : (uint32_t)steps; UNLOCK; }
-void np_host(int port, int visible) { LOCK; start(); s_quick = 0; open_room(port, visible); UNLOCK; }
-void np_join(const char *addr, int port) { LOCK; start(); s_quick = 0; open_join(addr, port); UNLOCK; }
-void np_join_net(uint32_t id) { LOCK; start(); s_quick = 0; open_via(id); UNLOCK; }
+static void vote_clear(void) {
+    memset(&s_board, 0, sizeof s_board), memset(s_decision, 0, sizeof s_decision), memset(&s_vote, 0, sizeof s_vote);
+    memset(&s_judge, 0, sizeof s_judge);
+    s_menu_up = s_over = 0;
+}
+/* (s_mx held) nothing left of the match before */
+static void fresh(void) {
+    start();
+    close_all();
+    s_quick = s_watch = s_flags = s_results = s_fight_on = s_left = s_pause = s_start_held = 0, s_leave_from = s_leave_at = 0;
+    s_wait_s = s_wait_n = s_watchers = 0;
+    s_wait_at = now_ms();
+    vote_clear();
+    s_mid[0] = s_code[0] = s_peer[0] = s_names[0][0] = s_names[1][0] = 0;
+    s_since = now_ms();
+}
+void np_host(int port, int visible, const char *title, const char *pass) {
+    LOCK;
+    fresh();
+    snprintf(s_title, sizeof s_title, "%s", title);
+    snprintf(s_pass, sizeof s_pass, "%s", pass);
+    open_room(port, visible && !*pass);      /* (a password is the server's to ask: not on the local network) */
+    if (s_state == NP_HOSTING) { s_visible = visible; host_job(); s_visible = visible && !*pass; }
+    UNLOCK;
+}
+void np_join(const char *addr, int port) { LOCK; fresh(); open_join(addr, port); UNLOCK; }
+static void ask_server(int kind, const char *fmt, const char *a, const char *b) {
+    LOCK;
+    fresh();
+    s_hosting = 0;
+    s_state = NP_JOINING;
+    if (!*s_server) fail(NP_FAILED, "No server is set.\nSee the launcher.");
+    else job(kind, fmt, a, b);
+    UNLOCK;
+}
+void np_join_net(const char *room, const char *pass) { ask_server(J_JOIN, "JOIN %s|%s\n", room, pass); }
+void np_ranked(void) { ask_server(J_QUEUE, "QUEUE R %s%s\n", s_near ? "1" : "0", ""); }
+void np_enter(const char *mid, const char *token) { ask_server(J_JOIN, "RESUME %s %s\n", mid, token); }
+void np_watch(const char *mid) { ask_server(J_WATCH, "WATCH %s\n", mid, ""); }
 void np_server(const char *host_port) {
     LOCK;
     if (strcmp(s_server, host_port)) { snprintf(s_server, sizeof s_server, "%s", host_port); s_server_ok = 0; }
@@ -747,13 +1150,13 @@ void np_server(const char *host_port) {
 int np_server_state(void) { return !s_server[0] ? 0 : s_server_ok ? s_server_ok : 1; }
 void np_quick(int port) {
     LOCK;
-    start();
-    close_all();
+    fresh();
     s_quick = 1, s_quick_port = port, s_hosting = 0, s_visible = 1;
     s_state = NP_JOINING;
     s_since = now_ms();
     s_id = 0;
     memset(s_room, 0, sizeof s_room);
+    if (*s_server) job(J_QUEUE, "QUEUE C %d\n", s_near);
     UNLOCK;
 }
 void np_cancel(void) {
@@ -768,7 +1171,58 @@ void np_cancel(void) {
 int np_state(void) { return s_state; }
 int np_is_host(void) { return s_hosting; }
 const char *np_error(void) { return s_error; }
-const char *np_peer(void) { return s_peer; }
+const char *np_peer(void) { return s_by_server && s_names[1][0] && !s_watch ? s_names[1] : s_peer; }
+const char *np_player(int i) { return s_names[i & 1]; }
+const char *np_side_name(int side) { return s_watch ? s_names[side & 1] : side == !s_hosting ? s_name : np_peer(); }
+const char *np_code(void) { return s_code; }
+int np_waited(int *others) { *others = s_wait_n; return s_wait_s + (int)((now_ms() - s_wait_at) / 1000u); }
+void np_near(int on) { s_near = on != 0; }
+const char *np_mid(void) { return s_mid; }
+int np_watching(void) { return s_watch; }
+int np_watchers(void) { return s_watchers; }
+int np_by_server(void) { return s_by_server; }
+int np_one_fight(void) { return s_flags & 1; }
+int np_is_ranked(void) { return s_flags >> 1 & 1; }
+int np_finished(void) { return s_over || (s_results && (s_flags & 1) && !votes()); }
+int np_votes(void) { return (s_active || s_left) && votes(); }
+void np_vote(NpVote *v) {
+    LOCK;
+    uint8_t k = (uint8_t)(s_results - 1);
+    const Decision *d = &s_decision[k];
+    memset(v, 0, sizeof *v);
+    v->side = s_watch ? -1 : !s_hosting;
+    v->known = s_results && s_board.id && s_board.fight == k;
+    v->left = NV_NONE, v->allowed = 15, v->flow = -1;
+    if (v->known) {
+        for (int i = 0; i < 2; i++) v->row[i] = s_board.row[i] & 3, v->ok[i] = s_board.ok >> i & 1, v->open[i] = s_board.open >> i & 1;
+        v->secs = s_board.secs, v->left = s_board.left, v->allowed = s_board.allowed;
+    }
+    if (s_results && d->id && d->fight == k) v->flow = d->flow, v->choice[0] = d->choice[0], v->choice[1] = d->choice[1], v->now = s_step >= d->step;
+    UNLOCK;
+}
+void np_vote_set(int row, int ok) {
+    LOCK;
+    uint8_t k = (uint8_t)(s_results - 1);
+    int fresh = s_board.id != s_vote.id;
+    if (s_active && !s_watch && s_results && s_board.id && s_board.fight == k && (fresh || s_vote.row != row || s_vote.ok != ok)) {
+        s_vote = (VoteMsg){s_board.id, (uint16_t)(fresh ? 1 : s_vote.seq + 1), (uint8_t)row, (uint8_t)ok};
+        if (s_hosting && !s_by_server) judge_hear(0, &s_vote);
+        else if (s_sock != INVALID_SOCKET) send_msg(M_VOTE, &s_vote, sizeof s_vote);
+    }
+    UNLOCK;
+}
+void np_vote_done(int flow) {
+    LOCK;
+    s_menu_up = 0;
+    s_fight_on = 0;                          /* (another fight may begin) */
+    s_over = flow >= NV_LOBBY;
+    UNLOCK;
+}
+int np_away(void) {
+    if (!s_away_since) return s_peer_away;
+    uint64_t t = now_ms() - s_away_since;
+    return -(int)(1 + (AWAY_MS - (t < AWAY_MS ? t : AWAY_MS)) / 1000u);
+}
 int np_ping_ms(void) { return s_ping; }
 void np_browse(int on) { LOCK; start(); if (on && !s_browse) memset(s_room, 0, sizeof s_room); s_browse = on; UNLOCK; }
 int np_rooms(NpRoom *out, int max) {
@@ -821,7 +1275,9 @@ int np_begin(const NpRegion *r, int n) {
         memset(s_their_hash, 0, sizeof s_their_hash);
         for (uint32_t i = 0; i < RING; i++) memset(s_mine[i].sticks, 0x80, 4);
         s_step = s_desync = 0;
-        s_pause = s_left = 0;
+        vote_clear();
+        s_votes = s_by_server ? s_flags >> 2 & 1 : 1;
+        s_pause = s_left = s_results = s_fight_on = s_start_held = 0, s_leave_from = s_leave_at = 0;
         s_state = NP_PLAYING;
         s_active = 1;
         rt_log("online: the match begins (%d regions %s)", s_hosting ? n : (int)s_regions_in, s_hosting ? "sent" : "received");
@@ -832,18 +1288,58 @@ int np_begin(const NpRegion *r, int n) {
 
 int netplay_active(void) { return s_active; }
 
+static const Pad k_none = {0, {0x80, 0x80, 0x80, 0x80}};
+
+/* (s_mx held) a watcher's step: both pads from what came, as fast as it takes to be level with the players */
+static void no_pause(void);
+static void watch_step(uint32_t raw) {
+    uint32_t n = s_step++, need = n >= s_delay ? n - s_delay + 1 : 0;
+    s_now[0] = s_now[1] = k_none;
+    if (need > s_spec_n && !s_spec_end)
+        while (s_active && !s_spec_end && s_spec_n < need + SPEC_CUSHION) wait_some();
+    if (!s_active) return;
+    if (need && need <= s_spec_n) memcpy(s_now, s_spec[need - 1], sizeof s_now);
+    no_pause();
+    uint32_t behind = s_spec_n > need ? s_spec_n - need : 0;
+    g_start_fast = behind > 400 ? 2 : behind > SPEC_CUSHION + 40 ? 1 : behind > SPEC_CUSHION + 8 && g_start_fast ? 1 : 0;
+    s_start_held = raw & 0x0800u ? s_start_held + 1 : 0;
+    if (s_start_held > 20) fail(NP_LOST, "You stopped watching.");
+    else if (s_spec_end && need > s_spec_n) fail(NP_LOST, "The fight is over.");
+}
+
+static uint32_t leave_pad(uint32_t t) {
+    if (t < 60) return 0;
+    t = (t - 60) % 240;
+    /* down, down, Cross; then "Quit the current battle?", on NO: up, Cross */
+    return t < 4 || (t >= 20 && t < 24) ? 0x4000u : t >= 90 && t < 94 ? 0x1000u : (t >= 40 && t < 44) || (t >= 110 && t < 114) ? 0x0040u : 0;
+}
+/* (pad.c, tasks.c) a single fight, or one being watched, whose match is gone: there is nothing to go on with alone */
+int np_leaving(void) { return np_left() && ((s_flags & 1) || s_watch); }
+uint32_t np_leave_buttons(int menu) { if (!menu) { s_leave_at = 0; return 0; } return leave_pad(s_leave_at++); }
+
+/* A single fight cannot be paused: the game never sees START in one. And when it is over nobody chooses in the game's
+   "Continue" menu: Main Menu, its third row, is pressed for both. (the same steps in both games, and for who watches) */
+static void no_pause(void) {
+    if (s_menu_up) { s_now[0] = s_now[1] = k_none; return; }      /* (the arrows do not go by the pads) */
+    if (!(s_flags & 1)) return;
+    if (s_fight_on == 1) s_now[0].buttons &= ~0x0800u, s_now[1].buttons &= ~0x0800u;
+    if (!s_leave_from) return;
+    s_now[0] = s_now[1] = k_none;
+    s_now[0].buttons = leave_pad(s_step - s_leave_from);
+}
+
 /* Steps 0 to delay - 1 have nobody's pads. After that each step takes what was pressed delay steps before it. */
 void netplay_step(void) {
     if (!s_active) return;
     PadMsg q = {s_step, {plat_pad_buttons(), {0}}};
     plat_pad_sticks(q.pad.sticks);
     LOCK;
-    if (s_active) {
+    if (s_active && s_watch) watch_step(q.pad.buttons);
+    else if (s_active) {
         uint32_t n = s_step++;
         s_mine[n % RING] = q.pad;
-        if (!send_msg(M_PAD, &q, sizeof q)) fail(NP_LOST, "The connection was lost.");
-        static const Pad none = {0, {0x80, 0x80, 0x80, 0x80}};
-        Pad me = none, them = none;
+        if (s_sock != INVALID_SOCKET && !send_msg(M_PAD, &q, sizeof q)) lost("The connection was lost.");
+        Pad me = k_none, them = k_none;
         if (n >= s_delay) {
             uint32_t from = n - s_delay;
             while (s_active && s_got <= from) wait_some();
@@ -851,9 +1347,41 @@ void netplay_step(void) {
         }
         s_now[0] = s_hosting ? me : them;
         s_now[1] = s_hosting ? them : me;
+        no_pause();
+        /* (a single fight has no pause: START held for three seconds gives it up) */
+        s_start_held = (s_flags & 1) && s_fight_on == 1 && (q.pad.buttons & 0x0800u) ? s_start_held + 1 : 0;
+        if (s_active && s_hosting && !s_by_server) judge_look();
+        if (s_active && s_start_held > 180) { send_msg(M_BYE, NULL, 0); fail(NP_LOST, "You left the fight."); }
     }
     UNLOCK;
 }
+
+/* (tasks.c) a step of a fight, the game's own words of it. state: 4 and 5 decided (the jingle, the winner's scene).
+   Both games come to the same end at the same step and tell the server, which compares what they say. */
+void np_fight(int on, int state, int winner, int kind, int c0, int c1, int stage, float hp0, float hp1, uint32_t hash) {
+    if (!s_active) return;
+    static int last = -1;
+    if (on && state != last) rt_log("online: step %u, fight state %d (winner %d, kind %d, health %.0f %.0f, fighters %d %d, stage %d)", s_step, state, winner, kind, hp0, hp1, c0, c1, stage);
+    last = on ? state : -1;
+    s_menu_up = on && votes() && s_results && state == 6;
+    if (!on) { s_fight_on = 0; return; }
+    if ((s_flags & 1) && !votes() && s_results && state == 6 && !s_leave_from) s_leave_from = s_step;
+    LOCK;
+    if (!s_fight_on && state < 4) {
+        struct { uint32_t step; int16_t c[2]; } f = {s_step, {(int16_t)c0, (int16_t)c1}};
+        s_fight_on = 1, s_fight_from = s_step;
+        if (!s_watch && s_by_server && s_active && s_sock != INVALID_SOCKET) send_msg(M_FIGHT, &f, sizeof f);
+    } else if (s_fight_on == 1 && state == 5) {
+        s_result = (Result){s_step, s_step - s_fight_from, hash, {hp0, hp1}, {(int16_t)c0, (int16_t)c1}, (int8_t)(winner < 0 || winner > 1 ? -1 : winner), (uint8_t)kind, (int16_t)stage};
+        s_fight_on = 2, s_results++;
+        rt_log("online: the fight's end at step %u: winner %d, health %.0f %.0f, state %08x", s_step, winner, hp0, hp1, hash);
+        if (!s_watch && s_by_server && s_active && s_sock != INVALID_SOCKET) send_msg(M_RESULT, &s_result, sizeof s_result);
+        if (s_hosting && !s_by_server) judge_open((uint8_t)(s_results - 1));
+    }
+    UNLOCK;
+}
+int np_winner(void) { return s_result.winner; }
+int np_in_fight(void) { return s_fight_on == 1; }
 uint32_t netplay_buttons(int port) { return s_active ? s_now[port & 1].buttons : 0; }
 void netplay_sticks(int port, uint8_t out[4]) {
     if (s_active) memcpy(out, s_now[port & 1].sticks, 4);
@@ -868,6 +1396,16 @@ int np_pause(int running, int paused) {
 
 void np_note_state(uint32_t hash) {
     if (!s_active || s_step % 60u) return;
+    if (s_watch) {
+        uint32_t their = s_step / 60u < 4096u ? s_spec_hash[s_step / 60u] : 0;
+        if (their && their != hash) {
+            s_desync = s_step;
+            LOCK;
+            fail(NP_LOST, "The broadcast went apart\nfrom the fight.");
+            UNLOCK;
+        } else if (their && ++s_spec_same % 10 == 0) rt_log("online: watching, %u states equal to the players' (step %u, %d steps in hand)", s_spec_same, s_step, (int)(s_spec_n - s_step));
+        return;
+    }
     LOCK;
     HashMsg q = {s_step, hash};
     s_my_hash[(q.step / 60u) & 15].step = q.step;

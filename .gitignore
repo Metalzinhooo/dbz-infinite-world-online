@@ -21,3 +21,7 @@ logs/
 /launcher-error.txt
 /backups/
 /config.json
+
+# o banco de dados do servidor (contas dos jogadores)
+Servidor/dados/
+Servidor/ajustes.json

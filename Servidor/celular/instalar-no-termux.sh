@@ -3,7 +3,7 @@
 #  - servicos em runit (termux-services): ligam no boot e voltam sozinhos se cairem;
 #  - SSH na porta 8022, so com chave (sem senha);
 #  - o servidor de salas do jogo como o primeiro servico.
-# Pode rodar de novo a vontade. Espera em $1 a pasta com salas.py, servico e chave.pub.
+# Pode rodar de novo a vontade. Espera em $1 a pasta com os .py e o config.json do servidor, servico e chave.pub.
 set -eu
 SRC=${1:?pasta com os arquivos}
 export DEBIAN_FRONTEND=noninteractive
@@ -33,7 +33,11 @@ B
 chmod 700 ~/.termux/boot/00-servicos
 
 mkdir -p ~/servidores/salas
-install -m 644 "$SRC/salas.py" ~/servidores/salas/salas.py
+for f in admin banco decisao legado lobby partida ranque rede salas sessao; do
+    install -m 644 "$SRC/$f.py" ~/servidores/salas/$f.py
+done
+# (as regras vem novas; o que se mudou fica em ajustes.json, por cima delas; as contas ficam em ~/servidores/salas/dados)
+install -m 644 "$SRC/config.json" ~/servidores/salas/config.json
 servico novo salas "python -u salas.py --port 7780"
 servico novo sshd "$PREFIX/bin/sshd -D -e" "$HOME"
 echo PRONTO

@@ -42,6 +42,11 @@ static const Glyph k_glyph[] = {
     {'X', 14, "M0,0L14,20M14,0L0,20"},
     {'Y', 15, "M0,0L7.5,10.5L15,0M7.5,10.5L7.5,20"},
     {'Z', 13, "M0,0L13,0L0,20L13,20"},
+    {'\xC1', 16, "M0,20L8,0L16,20M3,13.5L13,13.5M7,-3L10,-6.5"},                /* (accents, as Latin-1) */
+    {'\xC3', 16, "M0,20L8,0L16,20M3,13.5L13,13.5M3.5,-3L6.5,-5L9.5,-3L12.5,-5"},
+    {'\xC7', 16, "A8.5,10,8.5,10,-42,-318M9,20L7,25"},
+    {'\xCD', 0, "M0,0L0,20M-0.5,-3L2.5,-6.5"},
+    {'\x01', 19, "M9.5,0L12,7L19,7.3L13.3,11.6L15.4,18.6L9.5,14.5L3.6,18.6L5.7,11.6L0,7.3L7,7L9.5,0"},   /* a star */
     {'0', 13, "A6.5,10,6.5,10,0,360"},
     {'1', 6, "M0,4L6,0L6,20"},
     {'2', 13, "A6.5,5.8,6.3,5.8,-165,35L0,20L13,20"},
@@ -106,6 +111,7 @@ static const Style k_style[OT_STYLES] = {
     [OT_TITLE] = {2.95f, 20.2f, 2.3f, 0, 0.95f, 3.0f, 38.0f, 0, 0, 0, 104},
     [OT_HELP] = {0.98f, 13.8f, 0, 0, 0.66f, 1.3f, 3.0f, 26.0f, 0, 1, 78},
     [OT_SMALL] = {1.6f, 11.0f, 1.8f, 2.0f, 0.84f, 2.2f, 13.5f, 0, 1, 0, 40},
+    [OT_TINY] = {0.98f, 9.4f, 1.5f, 0, 0.80f, 1.6f, 6.5f, 0, 0, 0, 24},
 };
 
 /* the palette: 0 clear; 1.. the gradient (GRADS steps) over black (LEVELS amounts); then black; black over the halo;
@@ -119,12 +125,13 @@ static void put(uint8_t *p, float r, float g, float b, float a) {
     p[0] = (uint8_t)(r + 0.5f), p[1] = (uint8_t)(g + 0.5f), p[2] = (uint8_t)(b + 0.5f), p[3] = (uint8_t)(a * 128.0f + 0.5f);
 }
 
-void online_text_palette(uint8_t pal[1024]) {
+void online_text_palette(uint8_t pal[1024], int style) {
     memset(pal, 0, 1024);
     for (int g = 0; g < GRADS; g++)
         for (int l = 0; l < LEVELS; l++) {
             float t = (float)g / (GRADS - 1), k = (float)(l + 1) / LEVELS;
-            put(pal + 4 * (P_FILL + g * LEVELS + l), k * (255 - 8 * t), k * (145 - 133 * t), k * (134 - 102 * t), 1);
+            if (style == OT_TINY) put(pal + 4 * (P_FILL + g * LEVELS + l), k * (255 - 40 * t), k * (255 - 22 * t), k * 255, 1);
+            else put(pal + 4 * (P_FILL + g * LEVELS + l), k * (255 - 8 * t), k * (145 - 133 * t), k * (134 - 102 * t), 1);
         }
     put(pal + 4 * P_BLACK, 0, 0, 0, 1);
     for (int l = 0; l < LINES; l++) {      /* black, k of it, over the halo */

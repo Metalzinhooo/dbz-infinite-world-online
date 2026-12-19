@@ -418,10 +418,16 @@ def split_server(s):
     return host, int(port or 7780)
 
 
+PROTO = 5                    # NP_VERSION em runtime/netplay.c: o jogo e o servidor precisam do mesmo
+VERSION = '1.1'              # a desta cópia; as publicadas são as tags do GitHub
+REPO = 'Metalzinhooo/dbz-infinite-world-online'
+REGIONS = (('', '—'), ('SA', 'SA'), ('NA', 'NA'), ('EU', 'EU'), ('AF', 'AF'), ('AS', 'AS'), ('OC', 'OC'))
+
+
 def ask_server(s):
-    """Pede a lista de salas, como o jogo faz: (quantas, milissegundos)"""
+    """Pergunta a situação, como o jogo se conecta -> {ms, proto, oldest, players, rooms, lobbies, matches, season, end}; ValueError com o motivo"""
     host, port = split_server(s)
-    t0, data = time.perf_counter(), b''
+    data, ask = b'', b'STATUS\n'
     try:
         with socket.create_connection((host, port), 5) as c:
             if s.startswith('wss://'):
@@ -433,22 +439,19 @@ def ask_server(s):
                     head += b
                 if b' 101 ' not in head.split(b'\r\n')[0]:
                     raise ValueError('O endereço existe, mas o servidor de salas está desligado.')
-                c.sendall(b'\x82\x87\0\0\0\0LIST 4\n')
-                size = (c.recv(1) + c.recv(1))[1:]                # (a lista vem num quadro só)
-                size = int.from_bytes(c.recv(1) + c.recv(1) if size == b'\x7e' else size, 'big')
-                while len(data) < size and (b := c.recv(size - len(data))):
-                    data += b
-            else:
-                c.sendall(b'LIST 4\n')
-            while not data.endswith(b'END\n'):
+                ask = b'\x82' + bytes([0x80 | len(ask)]) + b'\0\0\0\0' + ask      # (um quadro, com a máscara zero)
+            t0 = time.perf_counter()
+            c.sendall(ask)
+            while b'\n' not in data and len(data) < 512:
                 left = 5 - (time.perf_counter() - t0)
                 if left <= 0:
                     raise TimeoutError
                 c.settimeout(left)
-                part = c.recv(4096)
+                part = c.recv(512)
+                if not part:
+                    break
                 data += part
-                if not part or len(data) > 65536:
-                    raise ValueError('Algo responde nesse endereço, mas não é o servidor de salas.')
+            ms = round((time.perf_counter() - t0) * 1000)
     except (socket.gaierror, UnicodeError):
         raise ValueError('Endereço não encontrado: ' + host) from None
     except TimeoutError:
@@ -457,10 +460,24 @@ def ask_server(s):
         raise ValueError('O computador responde, mas não há servidor na porta %d.' % port) from None
     except OSError as e:
         raise ValueError('Não consegui conectar: %s' % (e.strerror or e)) from None
-    rooms = data.decode('ascii', 'replace').split('\n')[:-2]
-    if not all(re.match(r'R [0-9A-F]{8} [01] ', r) for r in rooms):
-        raise ValueError('Algo responde nesse endereço, mas não é o servidor de salas.')
-    return len(rooms), round((time.perf_counter() - t0) * 1000)
+    m = re.search(rb'STATUS (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)', data)
+    if not m:
+        raise ValueError('Responde, mas não diz a situação: é um servidor de salas antigo, ou não é um.')
+    return dict(zip(('proto', 'oldest', 'players', 'rooms', 'lobbies', 'matches', 'season', 'end'), map(int, m.groups())), ms=ms)
+
+
+def newer_release():
+    """A versão publicada mais nova que esta, ou None; ValueError com o motivo"""
+    try:
+        q = urllib.request.Request('https://api.github.com/repos/%s/releases/latest' % REPO, headers={'User-Agent': 'InfiniteWorld'})
+        with urllib.request.urlopen(q, timeout=8) as f:
+            tag = str(json.loads(f.read(1 << 20))['tag_name']).lstrip('v')
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError('Não consegui ver as versões no GitHub agora.') from None
+
+    def parts(v):
+        return [int(n) for n in re.findall(r'\d+', v)]
+    return tag if parts(tag) > parts(VERSION) else None
 
 
 class Spot:
@@ -1254,13 +1271,15 @@ class App:
             return make
         h, fw = H - 24 - y, 590
         self.card(X0, y, fw, h)
-        self.online = on = {'delay': num('delay', 3, 1, 8), 'visible': o.get('visible', '1').strip() != '0'}
-        x, w, at, rh = X0 + 24, fw - 48, y + 8, 62
+        self.online = on = {'delay': num('delay', 3, 1, 8), 'visible': o.get('visible', '1').strip() != '0', 'region': o.get('region', '').strip()}
+        x, w, at, rh = X0 + 24, fw - 48, y + 6, 54
         self.online_help = {}
         for key, title, desc, control in (
-                ('name', 'Seu nome', 'Até 11 letras. É o que o outro jogador vê.', field('name', o.get('name', 'PLAYER')[:11], 170, 11, True)),
+                ('name', 'Seu nome', 'Usado na rede local e ao criar a conta.', field('name', o.get('name', 'PLAYER')[:11], 170, 11, True)),
                 ('delay', 'Atraso dos controles', 'Mais alto aguenta conexão pior.',
                  lambda xr, cy: self.choice(xr, cy, [(i, str(i)) for i in range(1, 9)], on['delay'], lambda v: on.update(delay=v))),
+                ('region', 'Sua região', 'Rivais perto vêm primeiro.',
+                 lambda xr, cy: self.choice(xr, cy, REGIONS, on['region'], lambda v: on.update(region=v))),
                 ('port', 'Porta', 'TCP, de 1024 a 65535. O padrão é 7777.', field('port', str(num('port', 7777, 1024, 65535)), 100, 5)),
                 ('visible', 'Mostrar minha sala', 'Nas listas de quem procura partida.',
                  lambda xr, cy: self.switch(xr, cy, on['visible'], lambda v: on.update(visible=v)))):
@@ -1286,12 +1305,27 @@ class App:
         x, w, at, ok = x + 22, w - 44, y + 18, game_ready()
         self.txt(x, at, 'VERSÃO ONLINE PRONTA' if ok else 'VERSÃO ONLINE NÃO COMPILADA', 'tag', GREEN if ok else HOT, w=w)
         at += 28
-        for title, text in (('Mesma rede', 'QUICK MATCH nos dois, ou CREATE ROOM em um e FIND MATCH no outro.'),
-                            ('Internet, com servidor', 'O mesmo endereço de servidor nos dois. Depois é igual à rede local.'),
-                            ('Internet, sem servidor', 'Quem cria a sala abre a porta TCP no roteador. O outro usa JOIN ROOM com o IP.'),
-                            ('Se não conectar', 'Os dois precisam da mesma versão compilada. Libere o jogo no firewall do Windows.')):
+        self.txt(x, at, 'Servidor', 'bb', TEXT, w=w)
+        self.state_dot = self.txt(x + w, at, '', 'bb', DIM, 'ne')
+        at += 24
+        self.state_ids = {}
+        for key, title in (('ms', 'Resposta'), ('proto', 'Versão da rede'), ('players', 'Jogadores conectados'), ('matches', 'Lutas agora'),
+                           ('rooms', 'Salas e lobbies'), ('season', 'Temporada')):
+            self.txt(x, at, title, 's', DIM)
+            self.state_ids[key] = self.txt(x + w, at, '—', 's', TEXT, 'ne')
+            at += 21
+        self.rule(x, at + 4, w)
+        at += 14
+        for title, text in (('Partida pela internet', 'RANKED MATCH vale patente. QUICK MATCH é casual. Não precisa abrir portas.'),
+                            ('Com um amigo', 'CREATE ROOM e passe o código, ou encontrem-se em LOBBIES.')):
             self.txt(x, at, title, 'bb', TEXT, w=w)
-            at = self.para(x, at + 21, text, w, 's', DIM) + 14
+            at = self.para(x, at + 20, text, w, 's', DIM) + 8
+        self.txt(x, at + 2, 'Versão %s' % VERSION, 's', DIM)
+        self.update_id = self.txt(x, at + 22, '', 's', DIM, wrap=w)
+        uw = math.ceil(self.width('Procurar atualização', 's') + 28)
+        self.update_btn = self.button(x + w - uw, at - 4, 'Procurar atualização', self.check_update, w=uw, h=26, style='s')
+        if o.get('server', SERVER).strip():
+            self.test_server(False)
         if ok:
             self.button(x, by, 'Iniciar jogo', self.play, icon='play')
         else:
@@ -1318,24 +1352,54 @@ class App:
         else:
             try:
                 os.makedirs(JOGO, exist_ok=True)
-                write_kv(ONLINE, {'name': name, 'port': int(port), 'delay': on['delay'], 'visible': int(on['visible']), 'server': server})
+                write_kv(ONLINE, {'name': name, 'port': int(port), 'delay': on['delay'], 'visible': int(on['visible']), 'region': on['region'], 'server': server})
                 self.toast('Dados do ONLINE salvos.')
             except OSError as e:
                 self.toast('Não consegui gravar online.txt: %s' % (e.strerror or e), RED)
 
-    def test_server(self):
-        server, button, i = self.online['server'].get().strip(), self.test_btn, self.test_id
+    def test_server(self, loud=True):
+        server, button, i, ids, dot = self.online['server'].get().strip(), self.test_btn, self.test_id, self.state_ids, self.state_dot
 
         def say(text, color, done=True):      # (a página pode já ter sido trocada: aí nada existe mais e nada muda)
             self.canvas.itemconfig(i, text=text, fill=color)
             button.set(done)
+
+        def good(r):
+            fits = r['proto'] == PROTO
+            days = max(0, (r['end'] - time.time()) / 86400)
+            for k, t in (('ms', '%d ms' % r['ms']), ('proto', '%d, compatível' % PROTO if fits else 'servidor %d, jogo %d' % (r['proto'], PROTO)), ('players', r['players']),
+                         ('matches', r['matches']), ('rooms', '%d e %d' % (r['rooms'], r['lobbies'])), ('season', '%d, faltam %d dias' % (r['season'], days))):
+                self.canvas.itemconfig(ids[k], text=str(t), fill=TEXT)
+            self.canvas.itemconfig(ids['proto'], fill=GREEN if fits else RED)
+            self.canvas.itemconfig(dot, text='no ar' if fits else 'incompatível', fill=GREEN if fits else RED)
+            say('' if fits else 'O jogo está mais novo que o servidor.' if r['proto'] < PROTO else 'O servidor é mais novo: atualize o jogo e recompile.', RED)
+
+        def bad(e):
+            for k in ids.values():
+                self.canvas.itemconfig(k, text='—', fill=TEXT)
+            self.canvas.itemconfig(dot, text='fora do ar', fill=RED)
+            say(str(e), RED)
         if not server:
             say('Escreva o endereço do servidor primeiro.', HOT)
             return
-        say('Conectando…', DIM, False)
-        self.work(lambda: ask_server(server),
-                  lambda r: say('Servidor respondeu, %d %s, %d ms.' % (r[0], 'sala aberta' if r[0] == 1 else 'salas abertas', r[1]), GREEN),
-                  lambda e: say(str(e), RED))
+        self.canvas.itemconfig(dot, text='conectando…', fill=DIM)
+        say('', DIM, False)
+        self.work(lambda: ask_server(server), good, bad)
+
+    def check_update(self):
+        i, button = self.update_id, self.update_btn
+        button.set(False)
+
+        def done(v):
+            button.set(True)
+            self.canvas.itemconfig(i, text='Você tem a mais nova.' if not v else 'Saiu a %s. Abri a página dela.' % v, fill=GREEN if not v else HOT)
+            if v:
+                os.startfile('https://github.com/%s/releases' % REPO)
+
+        def bad(e):
+            button.set(True)
+            self.canvas.itemconfig(i, text=str(e), fill=RED)
+        self.work(newer_release, done, bad)
 
     # ---- página Configurações
     def set_cfg(self, key, v):

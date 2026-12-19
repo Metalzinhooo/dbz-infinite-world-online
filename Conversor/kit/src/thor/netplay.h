@@ -9,14 +9,59 @@ enum { NP_IDLE, NP_HOSTING, NP_JOINING, NP_CONNECTED, NP_PLAYING, NP_FAILED, NP_
 #define NP_ROOMS 32
 #define NP_SERVER "wss://domestic-reassure-improvise.ngrok-free.dev"   /* the rooms' server of who has not set one */
 
-typedef struct { char name[NP_NAME], addr[16]; int port; uint32_t id; int net; } NpRoom;   /* net: the server's, no address */
+typedef struct { char name[NP_NAME], addr[16]; int port; uint32_t id; } NpRoom;   /* (of the local network) */
 typedef struct { uint32_t addr, len; } NpRegion;
 
 void np_name(const char *name);                          /* this player's name, for the rooms and the other player */
-void np_delay(int steps);                                /* the host's: steps between a press and its effect, 1 to 8 */
-void np_host(int port, int visible);                     /* opens a room (returns at once; np_state tells) */
+void np_delay(int steps);                                /* the host's: steps between a press and its effect, 1 to 8 (the server sets its own) */
+void np_host(int port, int visible, const char *title, const char *pass);   /* opens a room (returns at once; np_state tells) */
 void np_join(const char *addr, int port);                /* asks for a room (the same) */
-void np_join_net(uint32_t id);                           /* asks for a room of the server's */
+void np_join_net(const char *room, const char *pass);    /* asks for a room of the server's: its id or its code */
+void np_ranked(void);                                    /* waits for a ranked fight */
+void np_enter(const char *mid, const char *token);       /* goes to the fight a lobby gave */
+void np_watch(const char *mid);                          /* watches a fight */
+int np_waited(int *others);                              /* seconds in the queue; how many are in it */
+const char *np_code(void);                               /* our room's code at the server, "": it has none yet */
+const char *np_player(int i);                            /* (watching) the two names */
+const char *np_side_name(int side);                      /* who is 1P (0) and 2P (1) */
+void np_near(int on);                                    /* the queues: rivals of this player's region only */
+const char *np_mid(void);                                /* the match's number at the server */
+int np_watching(void);
+int np_watchers(void);
+int np_by_server(void);      /* the match goes by the server */
+int np_one_fight(void);                                  /* the match is a single fight: after it, the main menu */
+int np_is_ranked(void);
+int np_leaving(void);
+uint32_t np_leave_buttons(int menu);
+int np_fight_over(void);      /* runtime/tasks.c */
+int rematch_up(void);         /* runtime/rematch.c */
+int np_finished(void);                                   /* the match is over: nothing to go back to the characters for */
+/* After each fight, one menu for both players (runtime/rematch.c). The server decides (Servidor/decisao.py); in a room
+   of the local network, the host's game does. */
+enum { NV_REMATCH, NV_CHANGE, NV_LOBBY, NV_MAIN, NV_NONE = 255 };
+typedef struct {
+    int known;                                           /* this menu's board came: the rest is the judge's word */
+    int side, row[2], ok[2], open[2];                    /* side: this game's, -1 who watches */
+    int secs, left, allowed;                             /* left: rematches, NV_NONE no limit; allowed: a bit for each row */
+    int flow, now, choice[2];                            /* flow -1: not decided yet; now: this is the step it takes effect */
+} NpVote;
+int np_votes(void);
+void np_vote(NpVote *v);
+void np_vote_set(int row, int ok);                       /* this player's arrow, each step: told when it changes */
+void np_vote_done(int flow);                             /* the decision is carried out */
+int np_winner(void);                                     /* 0, 1, -1 (none) of the last fight */
+int np_in_fight(void);
+int np_away(void);                                       /* seconds left for the other player to come back; below 0: for us */
+void np_fight(int on, int state, int winner, int kind, int c0, int c1, int stage, float hp0, float hp1, uint32_t hash);
+/* the server, for the menus (runtime/netses.c): a connection with this player known to it, -1: err says why; lines of text */
+int64_t np_login(char *err, int n);
+int np_has_server(void);
+int np_has_account(void);       /* this computer has a key to an account at the server */
+void np_forget_account(void);
+int np_account(int make, char name[NP_NAME], const char *password, char *err, int n);   /* waits for the server */
+int np_say(int64_t s, const char *t);
+int np_line(int64_t s, char *out, int max, uint32_t ms);   /* 1: a line, 0: nothing in that time, -1: gone */
+void np_hang_up(int64_t s);
 void np_server(const char *host_port);                   /* the rooms' server (Servidor/salas.py), "": none */
 int np_server_state(void);                               /* 0: none, 1: not heard yet, 2: it answers, -1: it does not */
 void np_quick(int port);                                 /* joins a room (local network or server), or opens one and waits */
@@ -26,7 +71,7 @@ int np_is_host(void);
 const char *np_error(void);                              /* what went wrong, for NP_FAILED and NP_LOST */
 const char *np_peer(void);                               /* the other player's name, once connected */
 int np_ping_ms(void);                                    /* -1: not known */
-void np_browse(int on);                                  /* looks for rooms on the local network and the server */
+void np_browse(int on);                                  /* looks for rooms on the local network */
 int np_rooms(NpRoom *out, int max);
 const char *np_local_addr(void);
 /* Both players' game threads, at the same place of the game: waits for the other, the host's regions of main memory

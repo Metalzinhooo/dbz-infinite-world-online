@@ -1,0 +1,328 @@
+"""A conexao dos menus: perfil, listas, lobby e chat. Um comando por linha; respostas de varias linhas acabam em END.
+Nada aqui muda RP, patente ou resultado: isso so acontece em banco.py, pelo que as partidas contam."""
+import inspect
+import logging
+import re
+import time
+
+from banco import check_pass, hash_pass
+from lobby import Lobby
+from rede import line
+
+QUIET_S = 45
+NAME = re.compile(r'[A-Z0-9 ._!\-]{1,11}\Z')
+PASSWORD = re.compile(r'[!-{}~]{8,24}\Z')                         # (letras, numeros e sinais; sem espaco nem |)
+TITLE = re.compile(r'[A-Z0-9 ._!\-]{1,15}\Z')
+REGIONS = ('--', 'SA', 'NA', 'EU', 'AF', 'AS', 'OC')
+log = logging.getLogger('salas')
+
+
+def good_name(name):
+    """Sem espacos que nao se veem: dois nomes iguais na tela nao podem ser duas contas."""
+    return bool(NAME.match(name)) and name == ' '.join(name.split())
+
+
+class Session:
+    """Uma por jogador; a nova derruba a antiga."""
+    def __init__(self, server, conn, p, token):
+        self.s, self.conn, self.p, self.b, self.token = server, conn, p, server.bank, token
+        self.tokens, self.at = 40.0, time.monotonic()
+        self.chat, self.chat_at = float(server.cfg['lobby']['chat_rajada']), self.at
+
+    def send(self, text):
+        if self.conn.backlog() > 1 << 18:
+            self.conn.close()
+            return
+        self.conn.write(text.encode('ascii', 'replace'))
+
+    async def run(self, text):
+        p, old = self.p, self.p.session
+        p.session = self
+        if old:
+            old.send('ERR ELSEWHERE\n')
+            old.conn.close()
+        if p.lobby:                                               # (voltou a tempo: continua onde estava)
+            p.lobby.join(p)
+        try:
+            while True:
+                now = time.monotonic()
+                self.tokens = min(40, self.tokens + (now - self.at) * 10) - 1
+                self.at = now
+                if self.tokens < 0:
+                    self.send('ERR SPAM\n')
+                    return
+                word, _, rest = text.partition(' ')
+                fn = getattr(self, 'do_' + word.lower(), None) if re.fullmatch('[A-Z]{1,9}', word) else None
+                try:
+                    out = fn(rest) if fn else 'NO COMMAND\n'
+                    if inspect.isawaitable(out):
+                        out = await out
+                except (ValueError, IndexError, KeyError):
+                    out = 'NO BAD\n'
+                if out:
+                    self.send(out)
+                await self.conn.drain()
+                text = await line(self.conn.r, QUIET_S)
+        finally:
+            if p.session is self:
+                p.session = None
+                if p.lobby:
+                    p.lobby.members[p.pid].away, p.lobby.dirty = time.monotonic(), True
+
+    def do_p(self, _):
+        return 'P\n'
+
+    # ---- perfil
+    def do_prof(self, pid):
+        b, pid = self.b, pid or self.p.pid
+        p = b.player(pid)
+        if not p:
+            return 'NO GONE\n'
+        r = b.one('SELECT * FROM ranks WHERE season=? AND player=?', b.season, pid)
+        rp = r['rp'] if r and r['placed'] else -1
+        k, l, floor, nxt = b.rank(rp) if rp >= 0 else (-1, 0, 0, 0)
+        pk = b.rank(p['peak'])[:2] if p['peak'] >= 0 else (-1, 0)
+        z = r or dict.fromkeys(('w', 'l', 'd', 'streak', 'best', 'games'), 0)
+        f = (pid, p['name'], p['title'], p['region'], k, l, rp, floor, nxt, *pk, b.position(r), b.position(r, p['region']) if r else 0, z['w'], z['l'],
+             z['d'], z['streak'], z['best'], z['games'], b.cfg['rating']['colocacao'], p['w'], p['l'], p['d'], int(pid in self.s.players),
+             int(pid in b.links(self.p.pid, 'F')), int(pid in self.p.blocked), b.season, b.locked(pid) if pid == self.p.pid else 0)
+        return 'PROF ' + '|'.join(map(str, f)) + '\n' + ''.join(self.hist(pid, m) for m in b.history(pid)) + 'END\n'
+
+    def hist(self, pid, m):
+        i = 0 if m['p0'] == pid else 1
+        other = m['p%d' % (1 - i)]
+        o = self.b.player(other)
+        return 'H %s|%s|%d|%d|%d|%s|%s|%d|%s\n' % (
+            m['kind'], 'D' if m['winner'] < 0 else 'W' if m['winner'] == i else 'L', m['d%d' % i], m['c%d' % i], m['c%d' % (1 - i)], other,
+            o['name'] if o else '?', self.b.now() - m['at'], m['reason'])
+
+    def do_last(self, _):
+        """A ultima ranqueada: o que mudou. O jogo pergunta depois da luta."""
+        m, b = self.b.one('SELECT * FROM matches WHERE kind=\'R\' AND (p0=? OR p1=?) ORDER BY at DESC, rowid DESC LIMIT 1', self.p.pid, self.p.pid), self.b
+        if not m:
+            return 'NO GONE\n'
+        i, need = 0 if m['p0'] == self.p.pid else 1, b.cfg['rating']['colocacao']
+        r, after, d = b.rating(self.p.pid), m['a%d' % i], m['d%d' % i]
+        new = b.rank(after) if after >= 0 else (-1, 0, 0, 0)
+        old = b.rank(after - d)[:2] if after >= 0 and r['games'] > need else (-1, 0)
+        return 'LAST %s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s|%d\n' % (
+            m['id'], 'V' if m['winner'] == -2 else 'D' if m['winner'] < 0 else 'W' if m['winner'] == i else 'L', d, after, *old, *new,
+            r['games'], need, m['reason'], b.player(m['p%d' % (1 - i)])['name'], r['streak'])
+
+    def do_top(self, rest):
+        region, page, *past = rest.split(' ')
+        page, b = max(0, min(10000, int(page))), self.b
+        if region not in REGIONS:
+            raise ValueError
+        region = None if region == '--' else region
+        o = []
+        past = int(past[0]) if past else 0
+        if past and past != b.season:                             # (uma temporada encerrada)
+            sql = 'FROM finals f JOIN players p ON p.id=f.player WHERE f.season=?' + (' AND p.region=?' if region else '')
+            args = [past] + ([region] if region else [])
+            for r in b.all('SELECT f.*, p.name %s ORDER BY f.pos LIMIT 6 OFFSET ?' % sql, *args, page * 6):
+                o.append('R %d|%s|%s|%d|%d|%d|%d|%d\n' % (r['pos'], r['player'], r['name'], r['rank'], r['level'], r['rp'], r['w'], r['l']))
+            return 'TOP %s|%d|%d\n' % (region or '--', page, b.one('SELECT COUNT(*) ' + sql, *args)[0]) + ''.join(o) + 'END\n'
+        for n, r in enumerate(b.top(region, page), 1):
+            k = b.rank(r['rp'])
+            o.append('R %d|%s|%s|%d|%d|%d|%d|%d\n' % (page * 6 + n, r['player'], r['name'], k[0], k[1], r['rp'], r['w'], r['l']))
+        total = b.one('SELECT COUNT(*) FROM ranks WHERE season=? AND placed=1' + (' AND region=?' if region else ''), b.season, *([region] if region else []))[0]
+        return 'TOP %s|%d|%d\n' % (region or '--', page, total) + ''.join(o) + 'END\n'
+
+    def do_season(self, _):
+        b, p = self.b, self.p.pid
+        s = b.one('SELECT * FROM seasons WHERE n=?', b.season)
+        out = 'SEASON %d|%d|%d\n' % (s['n'], s['end'] - b.now(), b.cfg['temporada']['dias'])
+        for f in b.all('SELECT * FROM finals WHERE player=? ORDER BY season DESC LIMIT 5', p):
+            out += 'F %d|%d|%d|%d|%d\n' % (f['season'], f['pos'], f['rp'], f['rank'], f['level'])
+        return out + ''.join('W %s\n' % r[0] for r in b.all('SELECT title FROM rewards WHERE player=? ORDER BY season DESC LIMIT 12', p)) + 'END\n'
+
+    def do_name(self, name):
+        if not good_name(name):
+            return 'NO NAME\n'
+        if no := self.b.rename(self.p.pid, name):
+            return 'NO %s\n' % no
+        self.p.name = name
+        if self.p.lobby:
+            self.p.lobby.dirty = True
+        return 'OK NAME\n'
+
+    async def do_passwd(self, rest):
+        """Outra senha. Os outros aparelhos saem da conta."""
+        old, new = rest.split('|')
+        s, c = self.s, self.s.cfg['contas']
+        kept, key = self.b.player(self.p.pid)['pass'], ('conta', self.p.name)
+        if not PASSWORD.match(new) or new.upper() == self.p.name or len(set(new)) < 4:
+            return 'NO WEAK\n'
+        if s.tries(key, c['erros_conta']):
+            return 'NO SPAM\n'
+        s.wrong[key].append(time.monotonic())
+        if kept and not await s.slow(check_pass, old, kept):
+            return 'NO WRONG\n'
+        s.wrong.pop(key, None)
+        self.b.set_pass(self.p.pid, await s.slow(hash_pass, new, c['scrypt_n']))
+        self.b.drop_keys(self.p.pid, self.token)
+        return 'OK PASSWD\n'
+
+    def do_logout(self, _):
+        self.b.drop_key(self.token)
+        return 'OK LOGOUT\n'
+
+    def do_region(self, region):
+        if region not in REGIONS:
+            raise ValueError
+        self.b.set_region(self.p.pid, region)
+        self.p.region = region
+        return 'OK REGION\n'
+
+    def do_title(self, title):
+        if title and not self.b.one('SELECT 1 FROM rewards WHERE player=? AND title=?', self.p.pid, title):
+            return 'NO TITLE\n'
+        self.b.run('UPDATE players SET title=? WHERE id=?', title, self.p.pid)
+        return 'OK TITLE\n'
+
+    def link(self, rest, kind):
+        on, _, pid = rest.partition(' ')
+        if pid == self.p.pid or not self.b.player(pid):
+            raise ValueError
+        self.b.link(self.p.pid, pid, kind, on == '1')
+
+    def do_friend(self, rest):
+        self.link(rest, 'F')
+        return 'OK FRIEND\n'
+
+    def do_block(self, rest):
+        self.link(rest, 'B')
+        self.p.blocked = self.b.links(self.p.pid, 'B')
+        return 'OK BLOCK\n'
+
+    def do_friends(self, _):
+        o = []
+        for pid in self.b.links(self.p.pid, 'F'):
+            on, name = self.s.players.get(pid), self.b.player(pid)['name']
+            o.append((not on, name, 'R %s|%s|%d|%s\n' % (pid, name, bool(on), on.lobby.code if on and on.lobby and not on.lobby.private else '-')))
+        return 'FRIENDS\n' + ''.join(x[2] for x in sorted(o)[:60]) + 'END\n'
+
+    # ---- salas e partidas abertas
+    def do_rooms(self, _):
+        o = []
+        for x in self.s.rooms.values():
+            h, busy = x.seat.p, bool(x.match)
+            if x.public and h is not self.p:
+                o.append((busy, 'R %s|%d|%d|%d|%d|%s|%s|%s|%s\n' % (x.rid, bool(x.password), 1 + busy, 2, h.rtt, h.region, h.name, x.name,
+                                                                  x.match.mid if busy and x.match.watchable() else '-')))
+        return 'ROOMS\n' + ''.join(t for _, t in sorted(o, key=lambda x: x[0])[:50]) + 'END\n'
+
+    def do_matches(self, _):
+        """As lutas que se pode assistir."""
+        o = [m for m in self.s.matches.values() if m.watchable(self.p.lobby)]
+        return 'MATCHES\n' + ''.join('R %s|%s|%s|%s|%d|%d|%d|%d|%s\n' % (
+            m.mid, m.kind, *m.names(), m.chars[0], m.chars[1], m.seconds(), len(m.watchers), m.title or '-') for m in o[:50]) + 'END\n'
+
+    # ---- lobby
+    def do_lobbies(self, _):
+        o = sorted((l for l in self.s.lobbies.values() if not l.private), key=lambda l: -len(l.members))
+        return 'LOBBIES\n' + ''.join('R %s|%s|%d|%d|%d|%s\n' % (l.code, l.name, len(l.members), l.size, sum(bool(s.match) for s in l.stations), l.region)
+                                     for l in o[:50]) + 'END\n'
+
+    def do_lmake(self, rest):
+        private, size, name = rest.split('|')
+        if not TITLE.match(name) or not name.strip():
+            return 'NO NAME\n'
+        if self.p.occupied() or len(self.s.lobbies) >= self.s.cfg['lobby']['total']:
+            return 'NO FULL\n'
+        l = Lobby(self.s, name, self.p.pid, private == '1', int(size), self.p.region)
+        log.info('lobby %s (%s) criado por %s', l.code, name, self.p.name)
+        l.join(self.p)
+
+    def do_ljoin(self, code):
+        l = self.s.lobbies.get(code)
+        no = l.join(self.p) if l else 'GONE'
+        return 'NO %s\n' % no if no else ''
+
+    def do_lleave(self, _):
+        if self.p.lobby:
+            self.p.lobby.leave(self.p)
+        return 'LX\n'
+
+    def in_lobby(self):
+        if not self.p.lobby:
+            raise ValueError
+        return self.p.lobby
+
+    def do_chat(self, text):
+        c, now = self.s.cfg['lobby'], time.monotonic()
+        self.chat = min(c['chat_rajada'], self.chat + (now - self.chat_at) / c['chat_s'])
+        self.chat_at = now
+        text = text.strip()
+        if not text or len(text) > c['chat_letras'] or not text.isprintable() or '|' in text:
+            return 'NO BAD\n'
+        if self.chat < 1:
+            return 'NO SPAM\n'
+        self.chat -= 1
+        no = self.in_lobby().say(self.p, text)
+        return 'NO %s\n' % no if no else ''
+
+    def do_sit(self, rest):
+        n, mode, private, wins = rest.split(' ')
+        if mode not in ('D', 'K'):
+            raise ValueError
+        no = self.in_lobby().sit(self.p, int(n), mode, private == '1', int(wins))
+        return 'NO %s\n' % no if no else 'OK SIT\n'
+
+    def do_stand(self, _):
+        self.in_lobby().stand(self.p)
+        return 'OK STAND\n'
+
+    def do_chal(self, rest):
+        pid, _, private = rest.partition(' ')
+        no = self.in_lobby().challenge(self.p, pid, private == '1')
+        return 'NO %s\n' % no if no else 'OK CHAL\n'
+
+    def do_acc(self, pid):
+        no = self.in_lobby().accept(self.p, pid)
+        return 'NO %s\n' % no if no else 'OK ACC\n'
+
+    def do_dec(self, pid):
+        l = self.in_lobby()
+        if l.challenges.pop((pid, self.p.pid), None) and pid in l.members:
+            l.members[pid].p.send('NO DECLINED\n')
+        l.dirty = True
+        return 'OK DEC\n'
+
+    def do_canc(self, pid):
+        l = self.in_lobby()
+        l.challenges.pop((self.p.pid, pid), None)
+        l.dirty = True
+        return 'OK CANC\n'
+
+    def do_inv(self, pid):
+        l, o = self.in_lobby(), self.s.players.get(pid)
+        if not o or not o.session or self.p.pid in o.blocked:
+            return 'NO GONE\n'
+        o.send('INV %s|%s|%s\n' % (l.code, self.p.name, l.name))
+        return 'OK INV\n'
+
+    def do_thrones(self, n):
+        """Quem dominou uma estacao."""
+        l = self.in_lobby()
+        rows = self.b.all('SELECT t.*, p.name FROM thrones t JOIN players p ON p.id=t.player WHERE lobby=? AND station=? ORDER BY points DESC LIMIT 5', l.name, int(n))
+        return 'THRONES %d\n' % int(n) + ''.join('R %s|%d|%d|%d\n' % (r['name'], r['wins'], r['best'], r['points']) for r in rows) + 'END\n'
+
+    def owned(self, pid):
+        l = self.in_lobby()
+        if l.owner != self.p.pid or pid == self.p.pid:
+            raise ValueError
+        return l, l.members[pid]
+
+    def do_silence(self, pid):
+        l, m = self.owned(pid)
+        m.silenced, l.dirty = not m.silenced, True
+        return 'OK SILENCE\n'
+
+    def do_kick(self, pid):
+        l, m = self.owned(pid)
+        l.kicked.add(pid)
+        l.leave(m.p)
+        m.p.send('LX KICKED\n')
+        return 'OK KICK\n'

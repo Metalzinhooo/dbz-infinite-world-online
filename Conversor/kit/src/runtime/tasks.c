@@ -165,7 +165,28 @@ static void step_hash(const uint8_t *m, uint32_t gp) {
 
 /* (a match online, netplay.c) the fight's state as step_hash has it, for the two games to compare; 0 out of a fight.
    IW_NET_TRACE=file: each step's, and every 64 KB of main memory's, to see where two games part */
-static void online_step(const uint8_t *m, uint32_t gp) {
+/* a single fight whose match is gone ends at once: the game's state after one (6: its menu, where pad.c leaves) */
+static int s_fight_over;
+int np_fight_over(void) { return s_fight_over; }
+static void leaving_step(uint8_t *m, uint32_t gp) {
+    uint32_t base = gw(m, gp - 0x7380u), six = 6;
+    s_fight_over = 0;
+    if (!np_leaving() || !base || base >= IW_RAM_SIZE - 0x9000u || (int32_t)gw(m, base + 0x8b68u) < 1) return;
+    uint32_t state = gw(m, base + 0x8b8cu);
+    if (state == 3) memcpy(m + base + 0x8b8cu, &six, 4);
+    uint32_t menus = gw(m, gp - 0x7e30u);
+    if ((state == 3 || state == 6) && menus && menus < IW_RAM_SIZE - 0x2000u && !rematch_up()) {
+        static const uint16_t out = 3;       /* (what its menu was told: the main menu; nothing told is "again") */
+        memcpy(m + menus + 0x10c4u, &out, 2);
+        /* and how the fight ended (gp-0x737c, which the winner's scene sets): 2 goes on to the main menu, anything
+           else back to the characters (0x2acb30), and one screen behind the other never ends loading */
+        static const uint32_t how = 2;
+        memcpy(m + gp - 0x737cu, &how, 4);
+    }
+    s_fight_over = state == 6;
+}
+#define ONE_FIGHT_S 180   /* a single fight's length: after it the one with more health wins (the game's rule) */
+static void online_step(uint8_t *m, uint32_t gp) {
     static FILE *trace;
     static int on = -1;
     if (on < 0) { const char *e = getenv("IW_NET_TRACE"); on = e && *e && (trace = fopen(e, "w")) != NULL; }
@@ -181,6 +202,15 @@ static void online_step(const uint8_t *m, uint32_t gp) {
         }
         h = (uint32_t)(v ^ v >> 32) | 1u;
     }
+    if (h) {
+        float hp[2];
+        static uint32_t limit;
+        if (!limit) { const char *e = getenv("IW_NET_FIGHT_S"); limit = 60u * (uint32_t)(e && atoi(e) > 0 ? atoi(e) : ONE_FIGHT_S); }   /* (tests: short ones) */
+        memcpy(hp, m + 0x5306e0u, 4), memcpy(hp + 1, m + 0x5306e0u + 0x20d0u, 4);      /* (cheats.c) */
+        /* the fight's limit, in steps (0: none; 0x20b800 compares the clock with it): no single fight goes on for ever */
+        if ((np_one_fight() || getenv("IW_NET_FIGHT_S")) && gw(m, base + 0x8b8cu) < 4u) memcpy(m + base + 0x7ccu, &limit, 4);
+        np_fight(1, (int)gw(m, base + 0x8b8cu), (int)gw(m, base + 0x8b94u), (int)gw(m, base + 0x8b90u), m[0x5d7f84u], m[0x5d7f86u], 0, hp[0], hp[1], h);
+    } else np_fight(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     np_note_state(h);
     if (!on) return;
     if (h && getenv("IW_NET_BLOCKS")) {       /* (and the fighters themselves, whole, in a file beside it) */
@@ -517,7 +547,7 @@ static void start_fast_step(uint32_t target) {
             s_fast_t0 = rt_now_us();
         }
         g_start_fast = fast;
-    } else if (g_start_fast && (g_task_steps > 20000u || rt_now_us() - s_fast_t0 > 8000000u)) {
+    } else if (g_start_fast && !np_watching() && (g_task_steps > 20000u || rt_now_us() - s_fast_t0 > 8000000u)) {
         g_start_fast = 0;
         rt_start_mark("no logo after 8 s: the fast steps end");
     }
@@ -558,6 +588,7 @@ void gs_fight_end_sync(void);
 void gs_frame_stamp(uint64_t us);
 uint64_t kernel_dec_nominal_us(void);
 volatile uint32_t g_task_cur;   /* (ux.c) the task being run */
+uint32_t g_task_node;           /* (secret.c) and its block */
 void ux_step(uint8_t *m, int fight);              /* (ux.c) */
 void ux_task_start(uint8_t *m, uint32_t target);
 void GsGpu_MemInfo(char *buf, int n);   /* (gs_gles.c: the GPU's memory left, for the planet scene's log line) */
@@ -566,6 +597,10 @@ void task_call(CPU *c, uint8_t *m, uint32_t target, GuestFn f) {
     g_task_cur = target;
     ux_task_start(m, target);   /* (ux.c: the fight's popups) */
     uint32_t node = c->r[4].w[0];
+    g_task_node = node;
+    static uint32_t hid_at;        /* (the other player's fighter in character select, put far away while its task draws it) */
+    static float hid_x;
+    if (IW_UNLIKELY(hid_at)) memcpy(m + hid_at, &hid_x, 4), hid_at = 0;
     if (node == gw(m, TASK_HEAD)) {   /* a new step */
         if (s_hash) step_hash(m, c->r[28].w[0]);
 #ifdef IW_PC_DEBUG
@@ -645,6 +680,7 @@ void task_call(CPU *c, uint8_t *m, uint32_t target, GuestFn f) {
         }
         g_task_steps++;
         if (netplay_active()) online_step(m, c->r[28].w[0]);
+        else if (np_left()) leaving_step(m, c->r[28].w[0]);
         s_timing = s_on && !(g_task_steps & 7);
         {   /* the decimation's choice for this step */
             g_in_fight = in_fight(m, c->r[28].w[0]);
@@ -912,6 +948,17 @@ void task_call(CPU *c, uint8_t *m, uint32_t target, GuestFn f) {
     if (target == 0x2be530u) {   /* (character select's "# MODEL #") */
         s_md_scene_step = g_task_steps;
         model_slide_wide(m, node);
+        extern int secret_hides(int side, uint32_t step);
+        uint32_t w = gw(m, node + 0x30u) & (IW_RAM_SIZE - 1u);
+        if (w && secret_hides(m[w + 0xb2u] != 0, g_task_steps)) {
+            float far = 5000;
+            hid_at = w + 0xc0u;
+            memcpy(&hid_x, m + hid_at, 4), memcpy(m + hid_at, &far, 4);
+        }
+    } else if (target == 0x2b9c60u || target == 0x2b9fd0u) {   /* (character select's two sides) */
+        uint32_t w = gw(m, node + 0x30u) & (IW_RAM_SIZE - 1u);
+        extern void secret_side(int side, uint32_t work, uint32_t step);
+        secret_side(m[w + 7u] != 0, w, g_task_steps);
     } else if (target == 0x2d9420u || target == 0x2d9270u || target == 0x2d9a80u)   /* (stage select's wheel) */
         s_ss_scene_step = g_task_steps;
 #ifdef IW_PC_DEBUG

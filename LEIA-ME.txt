@@ -16,13 +16,29 @@ para cancelar. O executável instalado só é trocado depois que o novo passa
 na validação; o anterior fica em "Jogo Online\anterior". Se algo falhar, a
 tela diz o quê, e "Ver log" abre a saída completa (pasta "logs").
 
+SUA CONTA
+Ao abrir o jogo: LOG IN (entrar), CREATE ACCOUNT (criar, com nome e senha de
+8 a 24 caracteres) ou PLAY OFFLINE (sem conta). Escreva pelo teclado e aperte
+Enter em cada campo. O PC lembra de você; para sair: ONLINE > PLAYER PROFILE >
+LOG OUT. Patente, RP, histórico e amigos ficam na conta, em qualquer PC. Não
+use a senha de outro site: não há e-mail para recuperar, só quem cuida do
+servidor cria uma nova.
+
 JOGAR ONLINE (menu principal > ONLINE, a última opção)
-- QUICK MATCH: entra na primeira sala que achar; se não houver, abre uma.
-- FIND MATCH: lista as salas da rede local e da internet (pelo servidor, que já vem configurado).
-- CREATE ROOM: abre uma sala e mostra o endereço deste PC.
-- JOIN ROOM: entra pelo endereço IP do outro jogador.
-- PLAYER PROFILE: seu nome (até 11 letras) e as partidas jogadas.
-- SETTINGS: porta, atraso dos controles e se a sala aparece na lista.
+- RANKED MATCH: procura um rival do seu nível. 5 lutas de colocação e
+  depois 13 patentes; vencer dá RP, perder tira, abandonar tira mais.
+- QUICK MATCH: luta casual com quem estiver procurando.
+- FIND MATCH / CREATE ROOM / JOIN ROOM: salas, com código ou senha.
+- LOBBIES: até 16 pessoas, estações de duelo e rei do morro, desafios e chat.
+- WATCH: assiste a uma luta em andamento.
+- RANKING, PLAYER PROFILE, FRIENDS, SETTINGS: ranking, histórico, amigos,
+  nome, região e atraso dos controles.
+
+Online todos lutam com o mesmo progresso padrão e todos os lutadores: o seu
+save não conta e não muda. Na seleção você não vê nem ouve o que o oponente escolhe. Depois da luta
+aparece um menu único com duas setas: a sua e a do outro (1P azul, 2P
+vermelha). Revanche só começa se os dois quiserem; na ranqueada, uma só.
+Se a conexão cair, há 20 segundos para voltar à mesma luta.
 
 Ao conectar, os dois vão direto para a seleção de personagens. Quem criou
 a sala é o 1P. Os dois precisam da MESMA versão compilada.

@@ -108,7 +108,9 @@ HLE(hle_scePadRead) {
         else memset(sticks, 0x80, 4);
         if (port == 0 && np_left()) {                /* the other player is gone: START, until the fight waits */
             int paused, run = fight_runs(&paused);
-            if (np_pause(run, paused)) b |= 0x0800u;
+            if (rematch_up()) b = 0;                                      /* (rematch.c takes the way out) */
+            else if (np_leaving()) b = np_leave_buttons(np_fight_over());      /* (a single fight: back to the main menu) */
+            else if (np_pause(run, paused)) b |= 0x0800u;
         }
     }
     if (port == 0) b = intro_pad(b);   /* (tasks.c: Cross or START at the start skips to the title) */

@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include "art.h"
+#include "netplay.h"
 
 /* runtime/cheats.c */
 int cheats_count(void);
@@ -162,7 +163,7 @@ void panel_step(uint8_t *m, int fight) {
     uint32_t battle = rdw(m, kernel_main_gp() - 0x7380u);
     if (battle < 0x100000u || battle > RAM - 0x20000u) battle = 0;
     s.paused = fight && battle && m[battle + 0x8c15u] && rdw(m, battle + 0x8b7cu) == 1;
-    if (fight) {
+    if (fight && !netplay_active()) {
         if (battle) {   /* the time gone by */
             float t = rdf(m, battle + 0x8b9cu);
             if (!s_no_clock || clock < 0 || t < clock) clock = t;
@@ -813,6 +814,7 @@ uint32_t panel_menu_pad(uint32_t b) {   /* the buttons the game gets; a short SE
         }
         return until(until_start) && s_menu ? 0x0800u : 0;
     }
+    if (netplay_active()) return b;          /* (no cheats in a match online) */
     if (hit & 0x0100u) { since = now; held = 1; }
     if (held && !(b & 0x0100u)) { held = 0; tap = (now + 100) | 1; }
     if (held && now - since >= 600) {

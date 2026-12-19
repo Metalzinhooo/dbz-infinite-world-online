@@ -30,9 +30,11 @@ STAGES = (('verificar', 'Verificar arquivos e ambiente'),
           ('ligar', 'Ligar e gerar o executável'),
           ('validar', 'Validar o executável'),
           ('instalar', 'Instalar em "Jogo Online"'))
-SOURCES = ('runtime/online_menu.c', 'runtime/online_text.c', 'runtime/online_text.h', 'runtime/netplay.c', 'runtime/netsync.c', 'runtime/pad.c',
-           'thor/netplay.h', 'thor/app_sdl.c', 'thor/win/win.c', 'thor/prepare_game.py', 'tools/iwrecomp/emit.py', 'config/hle.txt')
-HOOKS = ('F_002c58a0', 'F_002c5800', 'F_002c64f0', 'F_0014cff0', 'F_001425f0', 'F_002debd0')      # runtime/online_menu.c e runtime/netsync.c as envolvem
+SOURCES = ('runtime/online_menu.c', 'runtime/online_text.c', 'runtime/online_text.h', 'runtime/emblems.h', 'runtime/online_gfx.c', 'runtime/online_gfx.h', 'runtime/rematch.c', 'runtime/secret.c', 'runtime/netplay.c', 'runtime/netses.c', 'runtime/netsync.c', 'runtime/pad.c',
+           'thor/netplay.h', 'thor/netses.h', 'thor/app_sdl.c', 'thor/win/win.c', 'thor/prepare_game.py', 'tools/iwrecomp/emit.py', 'config/hle.txt')
+HOOKS = ('F_002c58a0', 'F_002c5800', 'F_002c64f0', 'F_0014cff0', 'F_001425f0', 'F_002debd0', 'F_0020ae70', 'F_0024f890', 'F_0024cf10', 'F_002c3fa0',
+         'F_0013f0f0', 'F_0013f2b0')
+# runtime/online_menu.c, runtime/netsync.c e runtime/rematch.c as envolvem
 MARK = b'online: the match begins'                      # um texto do modo ONLINE: tem de estar no executavel
 
 
@@ -264,7 +266,7 @@ class Build:
         libs = [core.kit('win', 'lib', n) for n in ('libSDL3.dll.a', 'libEGL.lib', 'libGLESv2.lib')]
         rsp = self.new + '.rsp'
         with open(rsp, 'w', encoding='utf-8', newline='\n') as f:
-            for item in ['-o', self.new] + [o for _, o in self.jobs] + libs + ['-lwinmm', '-luser32', '-lgdi32', '-lws2_32', '-lwinhttp',
+            for item in ['-o', self.new] + [o for _, o in self.jobs] + libs + ['-lwinmm', '-luser32', '-lgdi32', '-lws2_32', '-lwinhttp', '-lcrypt32',
                                                                              '-Wl,--subsystem,windows', '-s']:
                 f.write('"%s"\n' % item.replace('\\', '/'))
         code, out = self.run([core.zig(), 'cc', '-target', 'x86_64-windows-gnu', '-mcpu=x86_64_v2',

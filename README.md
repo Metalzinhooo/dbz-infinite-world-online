@@ -18,13 +18,19 @@ o Windows pode mostrar um aviso.
 
 ## Modo online
 
-- Partidas 1 contra 1 na rede local ou pela internet, sem abrir portas no roteador.
-- **CREATE ROOM** em um jogo e **FIND MATCH** no outro. Os dois precisam da mesma versão.
-- Só os controles viajam pela rede: os dois jogos calculam a mesma luta (lockstep).
-- O servidor padrão é pequeno, mantido por voluntário, sem garantia e sem senha. Para ter o seu, veja
-  [`Servidor/`](Servidor/LEIA-ME.txt) e troque o endereço na página Online do launcher.
+- **Conta** com nome e senha: o jogo pede antes do menu principal (dá para jogar offline).
+- **RANKED MATCH**: 13 patentes com três níveis, temporadas, ranking e perfil.
+- **QUICK MATCH, salas e LOBBIES**: estações de duelo e rei do morro, desafios, chat, amigos e espectadores.
+- Depois da luta, um menu para os dois, com uma seta para cada jogador.
+- Só os controles viajam pela rede: os dois jogos calculam a mesma luta (lockstep). Não precisa abrir portas no roteador.
+- O save não conta no online: os dois jogam com o mesmo progresso, com todos os lutadores.
+- Os dois precisam da mesma versão.
+- O servidor padrão é pequeno, mantido por voluntário e sem garantia. Não há recuperação de senha por e-mail: guarde a
+  sua, e não use uma que você usa em outro lugar. Para ter o seu servidor, veja [`Servidor/`](Servidor/LEIA-ME.txt) e troque
+  o endereço na página Online do launcher.
 
-Testado entre duas cópias do jogo no mesmo PC, inclusive passando pela internet. Detalhes em [ONLINE.md](ONLINE.md).
+Testado entre duas e três cópias do jogo no mesmo PC, inclusive passando pela internet; ainda não entre duas casas.
+Detalhes em [ONLINE.md](ONLINE.md).
 
 ## O que está neste repositório
 
@@ -32,7 +38,7 @@ Testado entre duas cópias do jogo no mesmo PC, inclusive passando pela internet
 |---|---|
 | `launcher.py`, `builder.py` | A janela e as etapas do build |
 | `Conversor/kit/src` | O port: runtime, tradutor do código e o modo ONLINE |
-| `Servidor` | Servidor de salas (Python, só biblioteca padrão) e instalação em Android |
+| `Servidor` | Servidor de contas, ranqueada, lobbies e salas (Python, só biblioteca padrão) e instalação em Android |
 
 O conversor e o compilador zig são grandes e vêm só no `.zip` de Releases.
 

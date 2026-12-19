@@ -3,10 +3,10 @@
 #define ONLINE_TEXT_H
 #include <stdint.h>
 
-enum { OT_MENU, OT_TITLE, OT_HELP, OT_SMALL, OT_STYLES };   /* a menu row, the page's title, the help bubble, a value in a row */
+enum { OT_MENU, OT_TITLE, OT_HELP, OT_SMALL, OT_TINY, OT_STYLES };   /* a menu row, the page's title, the help bubble, a value in a row, a line of the side panel */
 
 /* pal: 256 entries r g b a (a as the GS has it: 128 is opaque), in order */
-void online_text_palette(uint8_t pal[1024]);
+void online_text_palette(uint8_t pal[1024], int style);
 /* the width the text takes in texels, margins included */
 int online_text_width(const char *s, int style);
 /* s ('\n': another line, each centred) into an 8-bit picture of w x h; narrowed to fit w. Returns the width used. */

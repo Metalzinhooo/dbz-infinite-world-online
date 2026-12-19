@@ -24,6 +24,7 @@
  */
 #include <stdlib.h>
 #include <string.h>
+#include "netplay.h"
 #include "rt.h"
 #include "target.h"
 
@@ -519,7 +520,7 @@ void ux_step(uint8_t *m, int fight) {
     }
     static int bare = -1;   /* IW_BARE=1 (tests): no cheats, no bottom screen's step */
     if (bare < 0) bare = getenv("IW_BARE") != NULL;
-    if (!bare) cheats_step(m, fight);
+    if (!bare && !netplay_active()) cheats_step(m, fight);
 #ifdef IW_THOR
     if (!bare) {   /* (thor/panel.c: the bottom screen) */
         extern void panel_step(uint8_t *m, int fight);
@@ -545,6 +546,26 @@ void ux_step(uint8_t *m, int fight) {
         if (sl & (1 << s)) unlock_apply(m, SL_BASE + SL_SIZE * s, SL_CAPS, SL_MONEY, n, story);
     if (!g_ux_unlock_applied++)
         rt_log("Unlock All: every capsule (%u) owned, %u Zenni (the progress and memory card slots %d; the story from %u)", n, ZENNI_MAX, sl, story);
+}
+
+/* (online_menu.c) the progress every match by the server begins with, in both games: a new game's, as the game itself
+   leaves it (its options the ones of the disc, no skill set of anybody's), and every fighter. What a player's save
+   holds is not looked at, so a save that was tampered with changes nothing online. */
+void ux_own_all(uint8_t *m) {
+    static const struct { uint16_t at; uint8_t n; const char *b; } k[] = {
+        {0x8eb, 1, "\x02"}, {0x8f1, 7, "\x80\x63\x44\x00\x00\x43\x44"}, {0x3ffd, 1, "\x02"},
+        {0x4002, 53, "\x2b\x44\x00\x80\xe7\x43\x00\x00\x20\x03\x10\x40\x02\x08\x04\x01\x00\x00\x20\x03\x10\x40\x02\x08\x04\x01\x01\x00\x01\x00\xff\xff\x01\x01\x00\x00"
+                     "\x20\x03\x10\x40\x02\x08\x04\x01\x00\x00\x20\x03\x10\x40\x02\x08\x04"},
+        {0x4037, 2, "\x01"}, {0x4042, 1, "\x1a"}, {0x404c, 1, "\x01"}, {0x4052, 10, "\x80\x3f\x00\x00\x80\x3f\x00\x00\x80\x3f"}};
+    uint8_t *p = m + ST_BASE, screen[2] = {p[0], p[1]};
+    memset(p, 0, 0x4070);
+    memcpy(p, screen, 2);                     /* (the screen the game is in, not the player's) */
+    p[0x25] = 0xff;
+    memset(p + 0x646, 0xff, 672);
+    for (uint32_t at = 0x95c; at <= 0x3cf4; at += 0x68) memset(p + at, 0xff, 6);
+    memset(p + 0x3cfd, 0xff, 768);
+    for (unsigned i = 0; i < sizeof k / sizeof *k; i++) memcpy(p + k[i].at, k[i].b, k[i].n);
+    unlock_apply(m, ST_BASE, ST_CAPS, ST_MONEY, CAPS_ALL, story_caps(m));
 }
 
 /* (thor/panel.c) the save loaded already has everything */

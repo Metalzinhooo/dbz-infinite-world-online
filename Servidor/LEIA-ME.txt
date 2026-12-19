@@ -1,10 +1,11 @@
-SERVIDOR NUM CELULAR ANTIGO (Android com Termux e Termux:Boot)
-==============================================================
+SERVIDOR NO CELULAR (realme Note 50, Android 13, Termux)
+========================================================
 Liga sozinho com o celular. Mantenha-o na tomada, no Wi-Fi e sem senha de
 tela (com senha, os servidores só sobem depois do primeiro desbloqueio).
 
-ENTRAR NELE (do PC, com a sua chave SSH)
-  ssh -i CHAVE -p 8022 servidor@IP_DO_CELULAR
+ENTRAR NELE (do PC; troque o IP se mudar)
+  ssh -i "%USERPROFILE%\.ssh\servidor_celular" -p 8022 servidor@IP_DO_CELULAR
+A chave não tem senha: quem tiver esse arquivo entra no celular.
 
 COMANDOS (lá dentro)
   servico lista                  o que está rodando
@@ -17,15 +18,25 @@ COMANDOS (lá dentro)
   pkg install PACOTE             mais programas (nodejs, nginx, mariadb...)
 
 TÚNEL PARA A INTERNET (ngrok grátis, serviço "ngrok")
-  Crie a conta grátis no ngrok, ponha o programa deles (Linux ARM64) e o
-  arquivo celular/tunel em ~/servidores/ngrok, rode guardar-token e depois:
-    servico novo ngrok "$HOME/servidores/ngrok/tunel"
-  No jogo, use wss://SEU-ENDERECO (launcher, página Online). Limite do plano: 1 GB e 20.000 conexões por mês.
+  Endereço fixo: wss://domestic-reassure-improvise.ngrok-free.dev
+  Já vem no jogo. Limite do plano: 1 GB e 20.000 conexões por mês.
   Desligar o acesso de fora:  servico para ngrok   (volta com: servico liga ngrok)
   O código da conta fica só no celular, em ~/.ngrok-token. Trocar: guardar-token
 
 PORTAS: 7780 salas do jogo | 8022 SSH (não abra esta para a internet)
 
-INSTALAR: copie salas.py, celular\servico, celular\instalar-no-termux.sh e
-a chave pública (como chave.pub) para uma pasta do celular e rode, no Termux:
+CONTAS E RANKING (em ~/servidores/salas/dados/online.db)
+  cd ~/servidores/salas
+  python admin.py ver NOME | avisos | partida ID | banir ID | desbanir ID
+                  | liberar ID | senha NOME | temporada fim
+  (senha: para quem esqueceu a sua; mostra uma provisória)
+Regras e limites: config.json. Para mudar, escreva só o que muda em
+ajustes.json, ao lado dele, ex.: {"revanche": {"ranqueada": 2}}
+(depois: servico reinicia salas).
+Senhas e chaves ficam embaralhadas: nem você consegue lê-las.
+Cópia de segurança: copie a pasta dados com o serviço parado.
+
+REINSTALAR: copie os .py e o config.json desta pasta, celular\servico,
+celular\instalar-no-termux.sh e a chave pública (como chave.pub) para uma
+pasta do celular e rode, no Termux:
   bash PASTA/instalar-no-termux.sh PASTA
