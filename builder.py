@@ -1,0 +1,329 @@
+"""Motor de build do launcher: do .iso ao executavel ONLINE, por etapas.
+
+Cada etapa faz um trabalho de verdade e informa o que mediu (arquivos gerados, arquivos compilados...). Nenhum numero
+de progresso e estimado: onde nao ha o que contar, o andamento e None e a tela mostra so "em andamento".
+O executavel atual so e trocado no fim, depois de o novo passar na validacao; o anterior fica em "anterior".
+"""
+import os
+import re
+import shutil
+import struct
+import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+import core  # do conversor (DBZ Converter.exe --run)
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(ROOT, 'Jogo Online')
+LOGS = os.path.join(ROOT, 'logs')
+EXE_NAME = 'Dragon Ball Z Infinite World.exe'
+GAME = 'infinite-world'
+BOOT = 'SLUS_218.42'
+NEED_FREE = 4 << 30
+
+STAGES = (('verificar', 'Verificar arquivos e ambiente'),
+          ('mudancas', 'Identificar mudanças pendentes'),
+          ('preparar', 'Traduzir o jogo e aplicar os ganchos do menu ONLINE'),
+          ('compilar', 'Compilar o que mudou'),
+          ('ligar', 'Ligar e gerar o executável'),
+          ('validar', 'Validar o executável'),
+          ('instalar', 'Instalar em "Jogo Online"'))
+SOURCES = ('runtime/online_menu.c', 'runtime/online_text.c', 'runtime/online_text.h', 'runtime/netplay.c', 'runtime/netsync.c', 'runtime/pad.c',
+           'thor/netplay.h', 'thor/app_sdl.c', 'thor/win/win.c', 'thor/prepare_game.py', 'tools/iwrecomp/emit.py', 'config/hle.txt')
+HOOKS = ('F_002c58a0', 'F_002c5800', 'F_002c64f0', 'F_0014cff0', 'F_001425f0', 'F_002debd0')      # runtime/online_menu.c e runtime/netsync.c as envolvem
+MARK = b'online: the match begins'                      # um texto do modo ONLINE: tem de estar no executavel
+
+
+class BuildError(Exception):
+    """message: para a pessoa; detail: a saida da ferramenta, para o log"""
+    def __init__(self, message, detail=''):
+        super().__init__(message)
+        self.detail = detail
+
+
+class Cancelled(Exception):
+    pass
+
+
+class Build:
+    """on_event(kind, data): 'stage' (indice, situacao), 'progress' (feito, total) e 'log' (linha)"""
+    def __init__(self, iso, on_event=lambda *_: None, out=OUT):
+        self.iso, self.emit, self.out = os.path.abspath(iso), on_event, out
+        self.cancelled = threading.Event()
+        self.procs, self.lock = set(), threading.Lock()
+        self.stage = 0
+        self.safe_to_cancel = True
+        os.makedirs(LOGS, exist_ok=True)
+        self.log_path = os.path.join(LOGS, time.strftime('build-%Y%m%d-%H%M%S.log'))
+        self.result = {}
+        self.t0 = time.time()
+
+    # ---- a conversa com a tela e o log
+    def log(self, line, show=True):
+        with self.lock, open(self.log_path, 'a', encoding='utf-8') as f:
+            f.write('[%7.1fs] %s\n' % (time.time() - self.t0, line))
+        if show:
+            self.emit('log', line.splitlines()[0] if line else '')
+
+    def cancel(self):
+        """Pede a parada. So durante a instalacao (segundos) ela espera o fim."""
+        self.cancelled.set()
+        if self.safe_to_cancel:
+            with self.lock:
+                for p in self.procs:
+                    try:
+                        p.kill()
+                    except OSError:
+                        pass
+
+    def check(self):
+        if self.cancelled.is_set() and self.safe_to_cancel:
+            raise Cancelled()
+
+    def run(self, cmd, on_line=None):
+        """Um programa do kit. A saida inteira volta; se falhar, BuildError com ela."""
+        self.check()
+        p = subprocess.Popen(cmd, cwd=core.SRC, env=core._env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, **core.QUIET)
+        with self.lock:
+            self.procs.add(p)
+        out = []
+        try:
+            for raw in p.stdout:
+                line = raw.decode('utf-8', 'replace').rstrip()
+                out.append(line)
+                if on_line:
+                    on_line(line)
+            p.wait()
+        finally:
+            with self.lock:
+                self.procs.discard(p)
+        self.check()
+        return p.returncode, '\n'.join(out)
+
+    # ---- as etapas
+    def go(self):
+        work = [getattr(self, 'do_' + key) for key, _ in STAGES]
+        for i, (_, title) in enumerate(STAGES):
+            self.stage = i
+            self.check()
+            self.emit('stage', (i, 'run'))
+            self.log('== %d/%d %s' % (i + 1, len(STAGES), title))
+            t = time.time()
+            try:
+                work[i]()
+            except Cancelled:
+                self.log('Cancelado.')
+                self.emit('stage', (i, 'cancel'))
+                raise
+            except BuildError as e:
+                self.log('ERRO: %s' % e)
+                if e.detail:
+                    self.log(e.detail, show=False)
+                self.emit('stage', (i, 'error'))
+                raise
+            except Exception as e:
+                self.log('ERRO inesperado: %r' % e)
+                self.emit('stage', (i, 'error'))
+                raise BuildError('Erro inesperado na etapa "%s": %s' % (title, e)) from e
+            self.log('   concluída em %.1fs' % (time.time() - t))
+            self.emit('stage', (i, 'done'))
+        self.result.update(exe=os.path.join(self.out, EXE_NAME), seconds=round(time.time() - self.t0), log=self.log_path)
+        return self.result
+
+    def do_verificar(self):
+        if not os.path.isfile(self.iso):
+            raise BuildError('Não encontrei o .iso: ' + self.iso)
+        missing = [p for p in (core.zig(), core.kit('win', 'lib', 'libSDL3.dll.a'), core.kit('win', 'lib', 'libEGL.lib'),
+                               core.kit('win', 'lib', 'libGLESv2.lib')) if not os.path.isfile(p)]
+        missing += [f for f in SOURCES if not os.path.isfile(os.path.join(core.SRC, f))]
+        if missing:
+            raise BuildError('Faltam arquivos do kit:\n' + '\n'.join(missing[:6]))
+        code, out = self.run([core.zig(), 'version'])
+        if code:
+            raise BuildError('O compilador não abre. Um antivírus pode tê-lo bloqueado.', out)
+        self.log('Compilador zig ' + out.strip())
+        code, out = self.run(core.PY + [os.path.join(core.SRC, 'thor', 'prepare_game.py'), '--which', self.iso])
+        if code or out.split()[-1:] != [GAME]:
+            raise BuildError('Este .iso não é Dragon Ball Z: Infinite World (USA, SLUS-21842).', out)
+        self.log('Disco: Dragon Ball Z: Infinite World (USA), %.2f GB' % (os.path.getsize(self.iso) / (1 << 30)))
+        for where in (self.out, core.home()):
+            os.makedirs(where, exist_ok=True)
+            free = shutil.disk_usage(where).free
+            if free < NEED_FREE:
+                raise BuildError('Pouco espaço em %s: %.1f GB livres, são precisos 4 GB.' % (os.path.splitdrive(where)[0], free / (1 << 30)))
+
+    def do_mudancas(self):
+        gen = core.home('gen-' + GAME)
+        self.fresh = not os.path.isfile(os.path.join(gen, '.done'))
+        if self.fresh:
+            self.log('Código do jogo: ainda não traduzido (build completo)')
+            return
+        n = len(self.pending(core._objects('win', GAME)))
+        self.log('Código do jogo: já traduzido; %d arquivo(s) a compilar' % n)
+
+    def do_preparar(self):
+        tools = ('emit.py', 'vurecomp.py', 'vunative.py', 'vuwords.py')      # (o que prepare_game.py chama, em ordem)
+
+        def line(l):
+            for i, t in enumerate(tools):
+                if l[:1] == '>' and t in l:
+                    self.emit('progress', (i, len(tools)))
+            if l[:1] == '>':
+                self.log('tradutor: ' + next((t for t in tools if t in l), l[2:80]))
+        code, out = self.run(core.PY + [os.path.join(core.SRC, 'thor', 'prepare_game.py'), self.iso], line)
+        if code:
+            m = re.findall(r'Error: (.*)', out)
+            raise BuildError('A tradução do jogo falhou' + (': ' + m[-1] if m else '.'), out)
+        gen = core.home('gen-' + GAME)
+        found = set()      # (cada gancho: a funcao do jogo renomeada, para a nossa a envolver)
+        for f in os.listdir(gen):
+            if re.match(r'code_\d+\.c$', f):
+                with open(os.path.join(gen, f), encoding='utf-8') as h:
+                    t = h.read()
+                found.update(k for k in HOOKS if '\nvoid __real_' + k + '(' in t)
+                if 'IW ONLINE' in t:
+                    raise BuildError('O código gerado ainda tem o patch antigo do menu (%s). Use Configurações > Limpar cache.' % f)
+        if found != set(HOOKS):
+            raise BuildError('Ganchos do menu ONLINE ausentes no código gerado: ' + ', '.join(sorted(set(HOOKS) - found)))
+        self.log('Ganchos conferidos: ' + ', '.join(HOOKS))
+
+    # o que cada .c inclui, para recompilar quando um .h muda (o conversor so olha o proprio .c)
+    def newest(self, path, dirs, memo):
+        if path in memo:
+            return memo[path]
+        memo[path] = 0
+        try:
+            t = os.path.getmtime(path)
+            with open(path, encoding='utf-8', errors='replace') as f:
+                names = re.findall(r'^\s*#\s*include\s+"([^"]+)"', f.read(), re.M)
+        except OSError:
+            return 0
+        for n in names:
+            for d in [os.path.dirname(path)] + dirs:
+                p = os.path.normpath(os.path.join(d, n))
+                if os.path.isfile(p):
+                    t = max(t, self.newest(p, dirs, memo))
+                    break
+        memo[path] = t
+        return t
+
+    def pending(self, jobs):
+        todo, memo = [], {}
+        for cmd, obj in jobs:
+            src = cmd[-3]
+            dirs = [a[2:] for a in cmd if a.startswith('-I')]
+            try:
+                with open(obj + '.cmd', encoding='utf-8') as f:
+                    same = f.read() == '\n'.join(cmd)
+                if same and os.path.getmtime(obj) >= self.newest(src, dirs, memo):
+                    continue
+            except OSError:
+                pass
+            todo.append((cmd, obj))
+        return todo
+
+    def do_compilar(self):
+        self.jobs = core._objects('win', GAME)
+        todo = self.pending(self.jobs)
+        total = len(todo)
+        self.log('%d de %d arquivos a compilar' % (total, len(self.jobs)))
+        self.result['compiled'] = total
+        if not total:
+            return
+        self.emit('progress', (0, total))
+
+        def one(job):
+            cmd, obj = job
+            if os.path.exists(obj + '.cmd'):
+                os.remove(obj + '.cmd')
+            code, out = self.run(cmd)
+            if code:
+                raise BuildError('Não compilou: ' + os.path.basename(cmd[-3]), ' '.join(cmd) + '\n\n' + out)
+            with open(obj + '.cmd', 'w', encoding='utf-8') as f:
+                f.write('\n'.join(cmd))
+            return os.path.basename(cmd[-3])
+        workers = max(1, int(os.environ.get('IW_JOBS', 0)) or (os.cpu_count() or 2) - 1)
+        with ThreadPoolExecutor(workers) as pool:
+            futures = [pool.submit(one, j) for j in todo]
+            try:
+                for n, f in enumerate(as_completed(futures), 1):
+                    self.log('[%d/%d] %s' % (n, total, f.result()))
+                    self.emit('progress', (n, total))
+            except BaseException:
+                for f in futures:
+                    f.cancel()
+                raise
+
+    def do_ligar(self):
+        self.new = core.home('obj', 'win-' + GAME, 'novo.exe')
+        if os.path.exists(self.new):
+            os.remove(self.new)
+        libs = [core.kit('win', 'lib', n) for n in ('libSDL3.dll.a', 'libEGL.lib', 'libGLESv2.lib')]
+        rsp = self.new + '.rsp'
+        with open(rsp, 'w', encoding='utf-8', newline='\n') as f:
+            for item in ['-o', self.new] + [o for _, o in self.jobs] + libs + ['-lwinmm', '-luser32', '-lgdi32', '-lws2_32', '-lwinhttp',
+                                                                             '-Wl,--subsystem,windows', '-s']:
+                f.write('"%s"\n' % item.replace('\\', '/'))
+        code, out = self.run([core.zig(), 'cc', '-target', 'x86_64-windows-gnu', '-mcpu=x86_64_v2',
+                              '-L' + core.kit('win', 'lib').replace('\\', '/'), '@' + rsp.replace('\\', '/')])
+        if code or not os.path.isfile(self.new):
+            m = re.findall(r'undefined symbol: (\S+)', out)
+            raise BuildError('A ligação falhou' + (': falta ' + ', '.join(sorted(set(m))[:4]) if m else '.'), out)
+        self.log('Executável ligado: %.1f MB' % (os.path.getsize(self.new) / (1 << 20)))
+
+    def do_validar(self):
+        with open(self.new, 'rb') as f:
+            d = f.read()
+        pe = struct.unpack_from('<I', d, 0x3c)[0] if d[:2] == b'MZ' else 0
+        if not pe or d[pe:pe + 4] != b'PE\0\0' or struct.unpack_from('<H', d, pe + 4)[0] != 0x8664:
+            raise BuildError('O arquivo gerado não é um executável de Windows 64 bits.')
+        sections, opt = struct.unpack_from('<H', d, pe + 6)[0], struct.unpack_from('<H', d, pe + 20)[0]
+        for i in range(sections):
+            at = pe + 24 + opt + 40 * i
+            size, off = struct.unpack_from('<II', d, at + 16)
+            if off + size > len(d):
+                raise BuildError('O executável gerado está incompleto.')
+        for mark, what in ((MARK, 'o modo ONLINE'), (b'QUICK MATCH', 'o submenu ONLINE'), (b'libGLESv2.dll', 'o vídeo'), (b'SDL3.dll', 'a SDL3')):
+            if mark not in d:
+                raise BuildError('O executável gerado não tem ' + what + '.')
+        self.log('PE x64 íntegro, com o modo ONLINE, o submenu, SDL3 e GLES')
+
+    def do_instalar(self):
+        self.check()
+        self.safe_to_cancel = False          # (segundos; parar no meio deixaria a pasta pela metade)
+        exe, old = os.path.join(self.out, EXE_NAME), os.path.join(self.out, 'anterior')
+        kit = core.kit('win')
+        for name in os.listdir(kit):
+            if name.lower().endswith('.dll'):
+                to = os.path.join(self.out, name)
+                if not os.path.exists(to) or os.path.getsize(to) != os.path.getsize(os.path.join(kit, name)):
+                    shutil.copy2(os.path.join(kit, name), to)
+        core._disc(self.iso, os.path.join(self.out, 'disc.iso'))
+        tmp = exe + '.novo'
+        shutil.copy2(self.new, tmp)
+        try:
+            if os.path.isfile(exe):
+                os.makedirs(old, exist_ok=True)
+                shutil.copy2(exe, os.path.join(old, EXE_NAME))
+                self.log('Executável anterior guardado em "anterior"')
+            os.replace(tmp, exe)
+        except PermissionError as e:
+            os.remove(tmp)
+            raise BuildError('O jogo está aberto. Feche-o e compile de novo.', repr(e)) from e
+        for leftover in ('build_mode.txt', 'netplay.ok', 'link.rsp'):      # (dos launchers anteriores)
+            if os.path.exists(os.path.join(self.out, leftover)):
+                os.remove(os.path.join(self.out, leftover))
+        self.log('Instalado: ' + exe)
+
+
+def ready(out=OUT):
+    return os.path.isfile(os.path.join(out, EXE_NAME)) and os.path.isfile(os.path.join(out, 'disc.iso'))
+
+
+def clear_cache():
+    """O codigo traduzido e os objetos; o proximo build e completo. O jogo pronto fica."""
+    for d in (core.home('gen-' + GAME), core.home('obj', 'win-' + GAME)):
+        shutil.rmtree(d, ignore_errors=True)

@@ -1,0 +1,3 @@
+*.sh text eol=lf
+servico text eol=lf
+celular/* text eol=lf

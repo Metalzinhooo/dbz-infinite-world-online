@@ -1,0 +1,31 @@
+SERVIDOR NUM CELULAR ANTIGO (Android com Termux e Termux:Boot)
+==============================================================
+Liga sozinho com o celular. Mantenha-o na tomada, no Wi-Fi e sem senha de
+tela (com senha, os servidores só sobem depois do primeiro desbloqueio).
+
+ENTRAR NELE (do PC, com a sua chave SSH)
+  ssh -i CHAVE -p 8022 servidor@IP_DO_CELULAR
+
+COMANDOS (lá dentro)
+  servico lista                  o que está rodando
+  servico log salas              últimas linhas do servidor de salas
+  servico reinicia salas
+  servico para NOME | liga NOME | remove NOME
+  servico novo NOME "COMANDO"    cria outro servidor, na pasta
+                                 ~/servidores/NOME, com início automático,
+                                 reinício em caso de queda e log limitado
+  pkg install PACOTE             mais programas (nodejs, nginx, mariadb...)
+
+TÚNEL PARA A INTERNET (ngrok grátis, serviço "ngrok")
+  Crie a conta grátis no ngrok, ponha o programa deles (Linux ARM64) e o
+  arquivo celular/tunel em ~/servidores/ngrok, rode guardar-token e depois:
+    servico novo ngrok "$HOME/servidores/ngrok/tunel"
+  No jogo, use wss://SEU-ENDERECO (launcher, página Online). Limite do plano: 1 GB e 20.000 conexões por mês.
+  Desligar o acesso de fora:  servico para ngrok   (volta com: servico liga ngrok)
+  O código da conta fica só no celular, em ~/.ngrok-token. Trocar: guardar-token
+
+PORTAS: 7780 salas do jogo | 8022 SSH (não abra esta para a internet)
+
+INSTALAR: copie salas.py, celular\servico, celular\instalar-no-termux.sh e
+a chave pública (como chave.pub) para uma pasta do celular e rode, no Termux:
+  bash PASTA/instalar-no-termux.sh PASTA

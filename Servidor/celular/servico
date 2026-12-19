@@ -1,0 +1,34 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# servico: cuida dos servidores deste celular.
+#   servico novo NOME "COMANDO" [PASTA]   cria (ou troca) e liga; PASTA: padrao ~/servidores/NOME
+#   servico lista | status NOME | reinicia NOME | para NOME | liga NOME | log NOME | remove NOME
+set -eu
+P=/data/data/com.termux/files/usr
+export SVDIR=$P/var/service
+export LOGDIR=$P/var/log
+cmd=${1:-lista}
+nome=${2:-}
+case "$cmd" in lista) ;; *) [[ $nome =~ ^[a-z0-9-]+$ ]] || { echo "nome: letras minusculas, numeros e -"; exit 1; } ;; esac
+case "$cmd" in
+novo)
+    pasta=${4:-$HOME/servidores/$nome}
+    mkdir -p "$SVDIR/$nome/log" "$LOGDIR/sv/$nome" "$pasta"
+    printf '#!%s/bin/sh\ncd "%s" || exit 1\nexec 2>&1\nexec %s\n' "$P" "$pasta" "${3:?comando}" > "$SVDIR/$nome/run.novo"
+    chmod 755 "$SVDIR/$nome/run.novo"
+    mv "$SVDIR/$nome/run.novo" "$SVDIR/$nome/run"
+    # (log rotativo: 5 arquivos de 1 MB)
+    printf 's1000000\nn5\n' > "$LOGDIR/sv/$nome/config"
+    printf '#!%s/bin/sh\nexec svlogd -tt "%s"\n' "$P" "$LOGDIR/sv/$nome" > "$SVDIR/$nome/log/run"
+    chmod 755 "$SVDIR/$nome/log/run"
+    rm -f "$SVDIR/$nome/down"
+    for _ in 1 2 3 4 5 6 7 8; do [ -p "$SVDIR/$nome/supervise/ok" ] && break; sleep 1; done
+    if [ -p "$SVDIR/$nome/supervise/ok" ]; then sv restart "$nome"; else echo "$nome: liga junto com os servicos"; fi ;;
+lista) for d in "$SVDIR"/*/; do d=$(basename "$d"); [ -e "$SVDIR/$d/down" ] || sv status "$d" || true; done ;;
+status) sv status "$nome" ;;
+reinicia) sv restart "$nome" ;;
+para) touch "$SVDIR/$nome/down"; sv down "$nome" ;;
+liga) rm -f "$SVDIR/$nome/down"; sv up "$nome" ;;
+log) tail -n "${3:-40}" "$LOGDIR/sv/$nome/current" ;;
+remove) sv down "$nome" || true; rm -r "${SVDIR:?}/${nome:?}"; echo "removido (arquivos em ~/servidores/$nome continuam)" ;;
+*) sed -n '2,5p' "$0"; exit 1 ;;
+esac

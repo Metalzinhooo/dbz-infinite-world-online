@@ -1,0 +1,7 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# le o token do ngrok sem mostrar na tela e guarda so para este usuario
+echo; echo "Cole o token do ngrok aqui (botao direito) e aperte Enter."
+echo "Nada aparece enquanto voce cola. E normal."
+read -rs T; T=$(printf '%s' "$T" | tr -d '[:space:]')
+if [ ${#T} -lt 30 ]; then echo "Isso nao parece um token (${#T} letras). Tente de novo."; exit 1; fi
+umask 077; printf '%s' "$T" > ~/.ngrok-token; echo "Token guardado. Pode voltar ao chat."

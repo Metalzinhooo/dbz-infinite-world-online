@@ -1,0 +1,23 @@
+# dados do jogo e saidas de build: nunca versionar
+/Jogo/
+/Jogo Online/
+/ISO/
+/_backup_cache/
+/assets/
+*.iso
+*.exe
+*.dll
+*.log
+__pycache__/
+/Conversor/_internal/
+/Conversor/kit/zig/
+/Conversor/kit/android/
+/Conversor/kit/win/
+/Conversor/kit/include/
+/_*
+logs/
+/capturas/
+/estado.json
+/launcher-error.txt
+/backups/
+/config.json

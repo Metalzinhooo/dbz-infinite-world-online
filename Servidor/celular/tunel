@@ -1,0 +1,7 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# tunel gratuito do ngrok (HTTPS, sem cartao) ate o servidor de salas, so a porta 7780
+[ -s ~/.ngrok-token ] || { echo "falta o token: rode guardar-token"; sleep 60; exit 1; }
+export NGROK_AUTHTOKEN=$(cat ~/.ngrok-token)
+cd ~/servidores/ngrok
+# (proot da ao ngrok o DNS e os certificados que o Android nao tem em /etc; sem inspecao: nao guarda o que passa)
+exec proot --kill-on-exit -b $PREFIX/etc/resolv.conf:/etc/resolv.conf -b $PREFIX/etc/tls:/etc/ssl ./ngrok http 7780 --inspect=false --log stdout --log-format logfmt

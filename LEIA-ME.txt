@@ -1,0 +1,57 @@
+DBZ: INFINITE WORLD — LAUNCHER (VERSÃO ONLINE)
+==============================================
+
+O launcher recompila o jogo a partir da SUA cópia em .iso (USA, SLUS-21842)
+e gera um executável nativo de Windows com a opção ONLINE no menu principal.
+Nada do jogo vem junto: só o conversor (compilador zig + código do port).
+
+COMO USAR
+1. Coloque o .iso na pasta "ISO".
+2. Abra o Iniciar.exe e clique em "Compilar versão ONLINE". O primeiro
+   build leva vários minutos; os seguintes só recompilam o que mudou.
+3. Clique em "Iniciar".
+
+A tela mostra as sete etapas do build, com contagem real de arquivos, e dá
+para cancelar. O executável instalado só é trocado depois que o novo passa
+na validação; o anterior fica em "Jogo Online\anterior". Se algo falhar, a
+tela diz o quê, e "Ver log" abre a saída completa (pasta "logs").
+
+JOGAR ONLINE (menu principal > ONLINE, a última opção)
+- QUICK MATCH: entra na primeira sala que achar; se não houver, abre uma.
+- FIND MATCH: lista as salas da rede local e da internet (pelo servidor, que já vem configurado).
+- CREATE ROOM: abre uma sala e mostra o endereço deste PC.
+- JOIN ROOM: entra pelo endereço IP do outro jogador.
+- PLAYER PROFILE: seu nome (até 11 letras) e as partidas jogadas.
+- SETTINGS: porta, atraso dos controles e se a sala aparece na lista.
+
+Ao conectar, os dois vão direto para a seleção de personagens. Quem criou
+a sala é o 1P. Os dois precisam da MESMA versão compilada.
+
+Pela internet: CREATE ROOM em um e FIND MATCH no outro, sem configurar nada.
+Se o servidor estiver fora do ar, quem cria a sala redireciona a TCP 7777
+(ou usa uma VPN como Radmin/ZeroTier) e o outro usa JOIN ROOM. Na primeira
+vez, permita o jogo no firewall do Windows.
+
+CONTROLES (teclado)
+Setas = direcional | W A S D = analógico esquerdo
+I / L / K / J = triângulo / círculo / X / quadrado
+Q / E = L1 / R1 | U / O = L2 / R2 | Enter = START | Backspace = SELECT
+F = tela cheia | gamepad funciona como controle de PS2
+
+O QUE FICA ONDE
+- Jogo Online\   o jogo compilado, disc.iso e saves (mc0\)
+- ISO\           sua cópia .iso
+- logs\          log de cada build
+- Conversor\     o conversor (aynthor-recomps v1.1) e o código do port
+- launcher.py    a janela       - builder.py   as etapas do build
+- Servidor\      servidor de salas para jogar pela internet (opcional)
+- ONLINE.md      como o modo online funciona por dentro
+- Cache do build: %LOCALAPPDATA%\aynthor-recomps\converter
+  (Configurações > Limpar cache build)
+
+PARA COMPARTILHAR COM OUTRA PESSOA
+Compacte esta pasta SEM "Jogo Online", "ISO", "logs", "estado.json" e
+"config.json". Cada pessoa usa a própria cópia .iso.
+
+REQUISITOS
+Windows 10/11 64 bits, processador x64 com SSE4.2, 4 GB livres.
