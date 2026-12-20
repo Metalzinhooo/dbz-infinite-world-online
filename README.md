@@ -8,7 +8,7 @@ cópia** em `.iso` e gera um executável nativo, com uma opção **ONLINE** nova
 
 ## Como usar
 
-1. Baixe o `.zip` em **Releases** e extraia numa pasta.
+1. Baixe em [**Releases**](https://github.com/Metalzinhooo/dbz-infinite-world-online/releases/latest) o pacote **PC** e extraia numa pasta.
 2. Ponha a sua `.iso` (versão USA) na pasta `ISO`.
 3. Abra `Iniciar.exe` e clique em **Compilar versão ONLINE**. O primeiro build leva vários minutos.
 4. Clique em **Iniciar jogo**.
@@ -18,8 +18,9 @@ o Windows pode mostrar um aviso.
 
 ## No celular (Android 9 ou mais novo, arm64)
 
-No launcher: **Config > Launcher > Gerar .apk**. Copie para o celular o `Infinite World Online.apk` (fica em `Jogo Online`) e a
-sua `.iso`, instale e escolha a `.iso` na primeira vez. Botões na tela com desenho de soco, chute, ki e esquiva, que você
+Baixe em Releases o pacote **Android**: ele roda no PC e gera o `.apk`. Ponha a sua `.iso` na pasta `ISO`, abra `Iniciar.exe` e
+clique em **Gerar .apk**. Copie para o celular o `Infinite World Online.apk` (fica em `Jogo Online`) e a sua `.iso`, instale e
+escolha a `.iso` na primeira vez. Botões na tela com desenho de soco, chute, ki e esquiva, que você
 move, aumenta ou esconde no editor do app, ou um controle bluetooth. Conta e partidas são as mesmas do PC, e os dois jogam entre si.
 
 O `.apk` não é publicado aqui porque leva o código do jogo: cada um gera o seu, e ele também não deve ser compartilhado.
@@ -67,5 +68,5 @@ salas e launcher):
 
 Projeto de fãs, sem ligação com os donos de Dragon Ball ou do jogo, e sem fins lucrativos.
 
-**English:** Windows launcher that recompiles your own copy of the game (USA `.iso`) and adds a native ONLINE menu. It can also build an Android `.apk` (Config > Launcher), for your own use only. No
+**English:** Windows launcher that recompiles your own copy of the game (USA `.iso`) and adds a native ONLINE menu. A second package builds an Android `.apk` on your PC, for your own use only. No
 game files are included. Get the `.zip` from Releases, put your `.iso` in `ISO`, run `Iniciar.exe`.

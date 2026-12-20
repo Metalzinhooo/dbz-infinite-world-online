@@ -230,6 +230,9 @@ rodando no mesmo PC.
 
 ## Celular (Android)
 
+Saem dois pacotes: o do PC vai sem `Conversor/kit/android`, o do Android sem `Conversor/kit/win` nem `Servidor`, e o launcher
+se adapta ao que encontra (`FAZ_APK`, `SO_APK`). Com as duas pastas, como aqui, faz os dois.
+
 `builder.BuildApk` (launcher: Config > Launcher > Gerar .apk; sem janela: `--build --apk`) compila o mesmo código traduzido
 para arm64 e assina `Jogo Online/Infinite World Online.apk`. O .apk leva o código do jogo: é só de quem tem o disco, nunca
 se publica.

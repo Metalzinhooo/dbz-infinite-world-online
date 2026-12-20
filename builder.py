@@ -142,8 +142,8 @@ class Build:
     def do_verificar(self):
         if not os.path.isfile(self.iso):
             raise BuildError('Não encontrei o .iso: ' + self.iso)
-        missing = [p for p in (core.zig(), core.kit('win', 'lib', 'libSDL3.dll.a'), core.kit('win', 'lib', 'libEGL.lib'),
-                               core.kit('win', 'lib', 'libGLESv2.lib')) if not os.path.isfile(p)]
+        missing = [p for p in [core.zig()] + [core.kit('win', 'lib', n) for n in ('libSDL3.dll.a', 'libEGL.lib', 'libGLESv2.lib') if self.TARGET == 'win']
+                   if not os.path.isfile(p)]
         missing += [f for f in SOURCES if not os.path.isfile(os.path.join(core.SRC, f))]
         if missing:
             raise BuildError('Faltam arquivos do kit:\n' + '\n'.join(missing[:6]))

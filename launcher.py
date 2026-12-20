@@ -419,6 +419,9 @@ def split_server(s):
 
 
 PROTO = 6                    # NP_VERSION em runtime/netplay.c: o jogo e o servidor precisam do mesmo
+KIT = os.path.join(LAUNCH, 'Conversor', 'kit')     # o pacote do PC vem sem kit/android; o do Android, sem kit/win
+FAZ_APK = os.path.isfile(os.path.join(KIT, 'android', 'infinite-world.apk'))
+SO_APK = FAZ_APK and not os.path.isdir(os.path.join(KIT, 'win'))
 VERSION = '1.2'              # a desta cópia; as publicadas são as tags do GitHub
 REPO = 'Metalzinhooo/dbz-infinite-world-online'
 REGIONS = (('', '—'), ('SA', 'SA'), ('NA', 'NA'), ('EU', 'EU'), ('AF', 'AF'), ('AS', 'AS'), ('OC', 'OC'))
@@ -889,7 +892,7 @@ class App:
         self.spots['side'] = []
         c.create_rectangle(0, self.px(BAR), self.px(SB), self.px(H), fill=SIDE, outline='', tags='sidebar')
         self.put(SB / 2, 82, self.ball(44), 'center', 'sidebar')
-        for i, (key, label, icon) in enumerate((('jogo', 'Jogo', 'play'), ('mods', 'Mods', 'mods'), ('online', 'Online', 'online'), ('config', 'Config', 'config'))):
+        for i, (key, label, icon) in enumerate((('jogo', 'Jogo', 'play'), ('mods', 'Mods', 'mods'), ('online', 'Online', 'online'), ('config', 'Config', 'config'))[:1 if SO_APK else None]):
             y, tag, here = 126 + i * 78, 'nav_' + key, self.page_name == key
             bg = c.create_image(self.px(8), self.px(y), anchor='nw', tags=('sidebar', tag))
             ic = c.create_image(self.px(SB / 2), self.px(y + 26), tags=('sidebar', tag))
@@ -927,6 +930,9 @@ class App:
     def draw_jogo(self):
         iso = next(iter(self.isos()), None)
         self._last_iso_seen = iso
+        if SO_APK:
+            self.draw_so_apk(iso)
+            return
         ok = game_ready()
         y, h, ball = BAR + 24, 264, 190
         self.card(X0, y, CW, h, '#1F2A68', '#10173A', EDGE2, 20)
@@ -982,6 +988,36 @@ class App:
             self.put(kx, cy - 13, self.box_pic(kw, 26, 7, CARD2, None, EDGE2))
             self.txt(kx + kw / 2, cy, key, 'sb', TEXT, 'center')
             self.txt(kx + kw + 10, cy, what, 's', SOFT, 'w', w=cw - kw - 22)
+
+    def draw_so_apk(self, iso):
+        """O pacote do Android: daqui so sai o .apk"""
+        apk = os.path.join(JOGO, builder.APK_NAME) if builder else ''
+        ok = os.path.isfile(apk)
+        y, h, ball = BAR + 24, 264, 190
+        self.card(X0, y, CW, h, '#1F2A68', '#10173A', EDGE2, 20)
+        self.put(X1 - 38, y + h / 2, self.ball(ball), 'e')
+        x, room = X0 + 34, CW - 34 - ball - 38 - 30
+        self.txt(x, y + 32, 'VERSÃO PARA CELULAR' if iso else 'FALTA O .ISO', 'tag', GREEN if ok else HOT)
+        self.txt(x, y + 52, 'Infinite World Online', 'h1', TEXT, w=room)
+        self.para(x, y + 100, 'O .apk está pronto. Gere de novo se trocar de versão.' if ok else 'O .apk é gerado aqui, a partir do seu .iso. Leva uns 10 minutos na primeira vez.' if iso
+                  else 'Coloque sua cópia do jogo (USA, SLUS-21842) na pasta ISO ou escolha o arquivo.', room, 'b', SOFT, maxh=44)
+        make = (lambda: self.start_build(iso, True)) if iso else self.pick
+        self.default = (lambda: self.open_path(JOGO)) if ok else make
+        b = self.button(x, y + h - 84, 'Abrir pasta do .apk' if ok else 'Gerar .apk' if iso else 'Escolher .iso', self.default, 'pri', h=50, style='go').box
+        if ok and iso:
+            self.button(b[0] + b[2] + 12, y + h - 84, 'Gerar de novo', make, h=50)
+        y += h + 16
+        self.card(X0, y, CW, 96)
+        right = self.buttons(X1 - 24, y + 29, ((('Escolher .iso', self.pick),) if iso else ()) + (('Abrir pasta ISO', self.open_iso_dir),), right=True)
+        room = right - X0 - 24 - 24
+        self.txt(X0 + 24, y + 14, 'SUA CÓPIA DO JOGO', 'tag', MUTED, w=room)
+        self.txt(X0 + 24, y + 34, os.path.basename(iso) if iso else 'Nenhum .iso encontrado', 'bb', TEXT, w=room, mid=True)
+        self.txt(X0 + 24, y + 57, os.path.dirname(iso) if iso else 'Procuro em ' + (self.cfg.get('iso_dir') or ISO_DIR), 's', DIM, w=room, mid=True)
+        y += 112
+        self.card(X0, y, CW, H - 24 - y)
+        self.txt(X0 + 24, y + 16, 'DEPOIS, NO CELULAR (ANDROID 9 OU MAIS NOVO, 64 BITS)', 'tag', MUTED)
+        self.para(X0 + 24, y + 44, '1. Copie para ele o .apk e o seu .iso, na pasta Downloads.\n2. Abra o .apk, aceite instalar e escolha o .iso. É só na primeira vez.\n'
+                  '3. O .apk leva o código do jogo: é só seu, não publique nem mande para ninguém.', CW - 48, 'b', SOFT, maxh=100)
 
     def pick(self):
         p = filedialog.askopenfilename(title='Escolha sua cópia do jogo (.iso)', filetypes=[('ISO de PS2', '*.iso'), ('Todos', '*.*')])
@@ -1508,9 +1544,8 @@ class App:
              self.btns(*([('Usar automática', drop('iso'))] if iso else []), ('Escolher', self.pick))),
             ('Pasta onde procuro .iso', folder or ISO_DIR,
              self.btns(*([('Usar a padrão', drop('iso_dir'))] if folder else []), ('Escolher', lambda: self.pick_dir('iso_dir')), ('Abrir', self.open_iso_dir))),
-            ('Versão para celular', 'Um .apk para Android 9 ou mais novo, com botões na tela. A primeira vez leva uns minutos.',
-             self.btns(('Gerar .apk', lambda: self.start_build(iso or auto, True)))),
-        ]
+        ] + ([('Versão para celular', 'Um .apk para Android 9 ou mais novo, com botões na tela. A primeira vez leva uns minutos.',
+               self.btns(('Gerar .apk', lambda: self.start_build(iso or auto, True))))] if FAZ_APK else [])
 
     def pick_dir(self, key):
         p = filedialog.askdirectory(title='Escolha a pasta', mustexist=True)
@@ -1650,6 +1685,7 @@ def main(argv=None):
     p.add_argument('--build', action='store_true', help='compila sem janela e sai')
     p.add_argument('--apk', action='store_true', help='com --build: o .apk para Android, no lugar do jogo do PC')
     args = p.parse_args(sys.argv[1:] if argv is None else argv)
+    args.apk = args.apk or SO_APK
     iso = args.iso or args.iso_pos
     if args.build:
         cfg = load_json(CONFIG, {})
