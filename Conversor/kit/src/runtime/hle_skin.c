@@ -667,6 +667,15 @@ static void skin_run_jobs(uint8_t *m) {
     g_skin_par_calls++;
 }
 
+/* ---- (runtime/skins3d.c) A fighter's bones and where his vertices went, kept with the picture of them: which of the
+   poses a strip on its way to the screen belongs to is told by the places of its vertices. Nothing is kept unless one
+   of the two wears something of ours. ---- */
+void pose_node(int at, int parent, const float M[16]);
+void pose_probe(uint32_t out);
+int pose_begin(const uint8_t *m, uint32_t gp, uint32_t who);
+void pose_end(const uint8_t *m);
+static int s_pose, s_pose_n, s_pose_up;
+
 /* 0x139150: a chain of sibling nodes from a0 and everything below them; M: the parent's world matrix (VF28-31),
    left as it came */
 static void chain(uint8_t *m, uint32_t a0, uint32_t *s0, Mat *M, uint32_t gp) {
@@ -688,6 +697,8 @@ static void chain(uint8_t *m, uint32_t a0, uint32_t *s0, Mat *M, uint32_t gp) {
             a3 += 16;
             const Mat S = *M;   /* vf24-27 */
             for (; t0; t0--, a3 += 32) {
+                if (__builtin_expect(s_pose, 0) && LW(m, a3 + 4))
+                    pose_probe(LW(m, LW(m, a3 + 8) + 12));
                 float f12 = LWC1(m, a3);
                 VV q = ld(m, a0), q2 = ld(m, a1 + 64), wv = ld(m, a3);
                 if (f12 == 1.0f) {
@@ -743,8 +754,16 @@ static void chain(uint8_t *m, uint32_t a0, uint32_t *s0, Mat *M, uint32_t gp) {
             matrix_node(m, M, a1, vf8, 1, 0);
         }
         uint32_t child = LW(m, a0 + 56);
+        const int up = s_pose_up;
+        if (__builtin_expect(s_pose, 0)) {
+            float w[16];
+            memcpy(w, M->c, 64);
+            pose_node(s_pose_n, up, w);
+            s_pose_up = s_pose_n++;
+        }
         if (child)
             chain(m, child, s0, M, gp);
+        s_pose_up = up;
         a0 = LW(m, a0 + 60);
         *M = P;
         if (!a0)
@@ -765,6 +784,9 @@ static void native(CPU *restrict c, uint8_t *restrict m) {
     for (int i = 0; i < 4; i++)
         M.c[i] = VLD(&c->vf[28 + i]);
     uint32_t s0 = c->r[16].w[0];
+    s_pose = c->r[18].w[0] && c->r[18].w[0] == c->r[20].w[0] && pose_begin(m, c->r[28].w[0], c->r[18].w[0]);
+    s_pose_n = 0;
+    s_pose_up = -1;
     static int parchk = -1;
     if (parchk < 0) parchk = getenv("IW_SKIN_PAR_CHECK") ? atoi(getenv("IW_SKIN_PAR_CHECK")) : 0;
     static uint8_t *m2;
@@ -828,6 +850,11 @@ static void native(CPU *restrict c, uint8_t *restrict m) {
     } else {
         hle_skin_sync();
         chain(m, c->r[4].w[0], &s0, &M, c->r[28].w[0]);
+    }
+    if (s_pose) {
+        hle_skin_sync();
+        pose_end(m);
+        s_pose = 0;
     }
     c->r[16].w[0] = s0;
     c->r[16].w[1] = SX(s0);

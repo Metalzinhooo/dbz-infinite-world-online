@@ -29,6 +29,7 @@
 #include "lang.h"
 #include "ui.h"
 #include "ui_gl.h"
+#include "cursor.h"
 
 
 void thor_view_fit(void *view, void *layer, int w, int h);   /* macos.m, win/win.c */
@@ -290,6 +291,7 @@ uint32_t plat_pad_buttons(void) {
     s_script = pad_script_buttons();
     uint32_t b = s_buttons | s_script;
     if ((int32_t)(s_mouse_until - (uint32_t)SDL_GetTicks()) > 0) b |= s_mouse_b;
+    b |= pointer_pad();
     b = panel_menu_pad(ui_pad(b));
     return b | panel_buttons();
 }
@@ -483,13 +485,42 @@ static int where(float px, float py, float *x, float *y) {            /* a windo
     *x = (px - ((float)w - fw) / 2) / fw, *y = (py - ((float)h - fh) / 2) / fh;
     return *x >= 0 && *x < 1 && *y >= 0 && *y < 1;
 }
+static int s_mouse_down;
+static void cursor_step(void) {                          /* its picture, made again for a window of another size */
+    static SDL_Cursor *cur[CUR_N];
+    static int made, shown = -1;
+    static Uint64 pressed;
+    int w = 0, h = 0;
+    SDL_GetWindowSize(s_top, &w, &h);
+    const int n = h < 560 ? 40 : h > 1700 ? 128 : h / 14 & ~3;
+    if (n != made) {
+        uint8_t *px = malloc((size_t)(n * n * 4));
+        SDL_Cursor *old[CUR_N];
+        memcpy(old, cur, sizeof old);
+        for (int i = 0; px && i < CUR_N; i++) {
+            cursor_draw(px, n, i);
+            SDL_Surface *s = SDL_CreateSurfaceFrom(n, n, SDL_PIXELFORMAT_RGBA32, px, n * 4);
+            cur[i] = s ? SDL_CreateColorCursor(s, (int)((float)n * CURSOR_HOT), (int)((float)n * CURSOR_HOT)) : NULL;
+            SDL_DestroySurface(s);
+        }
+        free(px);
+        made = n, shown = -1;
+        if (cur[CUR_PLAIN]) SDL_SetCursor(cur[CUR_PLAIN]);
+        for (int i = 0; i < CUR_N; i++) if (old[i]) SDL_DestroyCursor(old[i]);
+    }
+    if (s_mouse_down) pressed = SDL_GetTicks();
+    const int k = pressed && SDL_GetTicks() - pressed < 130 ? CUR_PRESS : !ui_up() && (pointer_over() > 0 || ui_game_exact()) ? CUR_OVER : CUR_PLAIN;
+    if (k != shown && cur[k]) SDL_SetCursor(cur[k]), shown = k;
+}
+static int fighting(void) { return panel_fight() == 1 && !pointer_window(); }
 static void mouse_to(float x, float y, int down, int hit) {
     s_mouse_at = SDL_GetTicks();
     if (ui_up()) { ui_mouse(x * UI_W, y * UI_H, down); return; }
-    if (!g_cfg[CF_MOUSE] || panel_fight() == 1) return;
+    if (!g_cfg[CF_MOUSE] || fighting()) return;
     if (g_ux_menu43 || !iw_wide()) x = (x - .5f) * 4 / 3 + .5f;      /* (the menus in 4:3) */
-    if (hit && !ui_game_exact()) mouse_means(0x40u);
-    else ui_game_point(x, y, hit);
+    const int own = ui_game_exact();                     /* (a menu of the port's asks for it itself) */
+    ui_game_point(x, y, hit && own);
+    if (!own) pointer_at(x, y, down, hit);
 }
 static int window_event(const SDL_Event *e) {                         /* 1: it was for here */
     float x, y;
@@ -527,18 +558,19 @@ static int window_event(const SDL_Event *e) {                         /* 1: it w
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
         if (s_bot && e->button.windowID == SDL_GetWindowID(s_bot)) return 0;
         int on = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN, in = where(e->button.x, e->button.y, &x, &y);
+        if (e->button.button == SDL_BUTTON_LEFT) s_mouse_down = on;
         if (e->button.button == SDL_BUTTON_LEFT) { if (in || !on) down = on, mouse_to(x, y, on, on); }
         else if (e->button.button == SDL_BUTTON_RIGHT && on) {
             if (ui_up()) ui_key(UK_BACK);
-            else if (g_cfg[CF_MOUSE] && panel_fight() != 1) mouse_means(0x10u);
-        }
+            else if (g_cfg[CF_MOUSE] && !fighting()) mouse_means(0x10u);
+        } else if (e->button.button == SDL_BUTTON_MIDDLE && on && !ui_up() && g_cfg[CF_MOUSE] && !fighting()) mouse_means(0x2000u);   /* (the next outfit) */
         return 1;
     }
     case SDL_EVENT_MOUSE_WHEEL: {
         int by = e->wheel.y > 0 ? 1 : e->wheel.y < 0 ? -1 : 0;
         if (!by) return 1;
         if (ui_up()) ui_wheel(by);
-        else if (g_cfg[CF_MOUSE] && panel_fight() != 1) mouse_means(by > 0 ? 0x1000u : 0x4000u);
+        else if (g_cfg[CF_MOUSE] && !fighting()) mouse_means(by > 0 ? 0x1000u : 0x4000u);
         return 1;
     }
     }
@@ -560,8 +592,9 @@ static void window_step(void) {
         }
     }
     g_mute = g_cfg[CF_BACKMUTE] && !(SDL_GetWindowFlags(s_top) & SDL_WINDOW_INPUT_FOCUS);
-    int hide = SDL_GetTicks() - s_mouse_at > 3000 || (panel_fight() == 1 && !ui_up());
+    int hide = SDL_GetTicks() - s_mouse_at > 3000 || (fighting() && !ui_up());
     if (hide != hidden) { hidden = hide; if (hide) SDL_HideCursor(); else SDL_ShowCursor(); }
+    if (!hide) cursor_step();
     int type = g_ses_typing || ui_typing();
     if (type != typing) { typing = type; if (type) SDL_StartTextInput(s_top); else SDL_StopTextInput(s_top); }
     if (ui_tick()) s_ui_fresh = s_ui_ready = 1;

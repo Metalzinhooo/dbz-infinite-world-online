@@ -248,7 +248,7 @@ static uint32_t pad_now(uint8_t st[4]) {
     }
     return s_glass | t | mapped(s_keys, st) | pad_script_buttons();
 }
-uint32_t plat_pad_buttons(void) { uint8_t st[4]; return ui_pad(pad_now(st)); }
+uint32_t plat_pad_buttons(void) { uint8_t st[4]; return ui_pad(pad_now(st) | pointer_pad()); }
 void plat_pad_sticks(uint8_t out[4]) { if (ui_up()) memset(out, 0x80, 4); else pad_now(out); }
 JNI(pad)(JNIEnv *e, jclass k, jint glass, jint keys, jint st) {
     (void)e; (void)k;
@@ -268,7 +268,9 @@ JNI(touch)(JNIEnv *e, jclass k, jfloat x, jfloat y, jint how) {   /* how: 1 down
     if (ui_up()) { ui_mouse(x * UI_W, y * UI_H, how); was = 0; return; }
     extern volatile int g_ux_menu43;          /* runtime/ux.c */
     if (g_ux_menu43 || !iw_wide()) x = (x - .5f) * 4 / 3 + .5f;
-    ui_game_point(x, y, was && !how && ui_game_exact());
+    const int own = ui_game_exact(), hit = was && !how;
+    ui_game_point(x, y, hit && own);
+    if (!own && (panel_fight() != 1 || pointer_window())) pointer_at(x, y, how, hit);
     was = how;
 }
 /* what the app is to show: 1 a screen of the port's is up, 2 a fight is being fought */

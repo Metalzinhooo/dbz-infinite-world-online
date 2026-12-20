@@ -592,4 +592,10 @@ void F_002c7550(CPU *restrict c, uint8_t *restrict m);
 void hle_opt_screen_page(CPU *restrict c, uint8_t *restrict m) { F_002ca3a0(c, m); }
 void hle_tex_render(CPU *restrict c, uint8_t *restrict m) { F_001b87e0(c, m); }
 void hle_help_set(CPU *restrict c, uint8_t *restrict m) { F_002c6f90(c, m); }
-void hle_cursor_step(CPU *restrict c, uint8_t *restrict m) { F_002c7550(c, m); }
+void F_002c7430(CPU *restrict c, uint8_t *restrict m);
+void F_002b1230(CPU *restrict c, uint8_t *restrict m);
+void pointer_list(uint32_t at);            /* (pointer.c) */
+void pointer_card(void);
+void hle_cursor_step(CPU *restrict c, uint8_t *restrict m) { pointer_list(c->r[5].w[0]); F_002c7550(c, m); }
+void hle_cursor_side(CPU *restrict c, uint8_t *restrict m) { pointer_list(c->r[5].w[0]); F_002c7430(c, m); }
+void hle_card_yesno(CPU *restrict c, uint8_t *restrict m) { pointer_card(); F_002b1230(c, m); }

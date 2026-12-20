@@ -2369,7 +2369,9 @@ static void reg_write(uint32_t addr, uint64_t d) {
     case 0x18: case 0x19: gs.xyoffset[addr - 0x18] = d; break;
     case 0x1A: gs.prmodecont = d; prim_update(); break;
     case 0x1B: gs.prmode = d; prim_update(); break;
-    case 0x3B: SETR(gs.texa, d); break;
+    case 0x3B: SETR(gs.texa, (d & ~0x7FFF0000ull) | (gs.texa & 0x7FFF0000ull)); break;   /* (bits 16-30: 0x7D's) */
+    case 0x7D: SETRI(0x3B, gs.texa, (gs.texa & ~0x7FFF0000ull) | (d & 0x7FFF) << 16); break;   /* not a GS register: the skin the textures are read for (skins3d.c) */
+    case 0x7C: if (sGpu) { extern void GsGpu_Aura(uint32_t n); GsGpu_Aura((uint32_t)d); } break;   /* nor this: an aura here (aura.h) */
     case 0x40: case 0x41: SETR(gs.scissor[addr - 0x40], d); break;
     case 0x42: case 0x43: SETR(gs.alpha[addr - 0x42], d); break;
     case 0x47: case 0x48: SETR(gs.test[addr - 0x47], d); break;
@@ -3768,6 +3770,7 @@ void GsRef_Vif1(const uint32_t *w, uint32_t count) {
 }
 /* (gs.c: the VIF waiting for no data, so that a DMA tag's two NOP codes may be passed over unseen: ~4 tags without
    data an object of the effects' kind, each a call through vif before) */
+int gs_vif_clean(void) { return (s_vif_direct | s_vif_need) == 0; }
 int GsRef_Vif1Idle(void) {
 #ifdef IW_THOR
     extern int skin_vif_waits(void);

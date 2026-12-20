@@ -44,6 +44,7 @@ class Match:
         self.away, self.away_total, self.tasks = [0, 0], [0, 0], [None, None]
         self.chunks, self.spec_n, self.spec_prev, self.spec_buf = [], 0, [NONE_PAD, NONE_PAD], bytearray()
         self.hello, self.watchers, self.ended = b'', set(), 0
+        self.looks = [server.bank.shop.look(p.pid) for p in players]   # (o traje e a aura de cada conta: daqui, nunca do que um jogo diz)
         server.matches[self.mid] = self
         for p in players:
             p.match = self
@@ -62,7 +63,9 @@ class Match:
 
     def flags(self):
         # (8: este servidor passa PEER, o endereco de um jogo para o outro: os controles vao tambem direto, por UDP)
-        return self.one_fight | (self.kind == 'R') << 1 | self.votes << 2 | 8
+        # (dos bits 8 em diante, 4 para cada um: traje e aura do primeiro, traje e aura do segundo; jogos antigos nao olham)
+        (s0, a0), (s1, a1) = self.looks
+        return self.one_fight | (self.kind == 'R') << 1 | self.votes << 2 | 8 | (s0 | a0 << 4 | s1 << 8 | a1 << 12) << 8
 
     def line_go(self, side):
         o = self.players[1 - side]

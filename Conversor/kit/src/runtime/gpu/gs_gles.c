@@ -125,7 +125,7 @@ typedef struct DState {
     uint16_t sx0, sx1, sy0, sy1;
 } DState;
 
-enum { OP_DRAW, OP_UPLOAD, OP_COPY_TO_TARGET, OP_FREE, OP_SNAPSHOT };
+enum { OP_DRAW, OP_UPLOAD, OP_COPY_TO_TARGET, OP_FREE, OP_SNAPSHOT, OP_AURA };
 #define TEX_MOVIE (-100000)      /* the movie player's picture (movie.h) */
 
 typedef struct Op {
@@ -704,7 +704,10 @@ extern void Gs_IdentityExplain(uint64_t t0);
 extern uint64_t Gs_TextureUploadHash(uint64_t t0);
 extern int Gs_TextureUploadSize(uint64_t t0, uint32_t *w, uint32_t *h);
 extern int tex_patch_decoded(uint32_t *px, uint32_t tw, uint32_t th);
+extern uint32_t skin_variant(uint64_t hash, uint32_t v);   /* (runtime/skins.c) */
 static int texture_slot(uint64_t t0, uint64_t texa) {
+    uint32_t sv = (uint32_t)(texa >> 16) & 0x7FFF;   /* (the skin it is read for: gs_core.c's 0x7D) */
+    texa &= ~0x7FFF0000ull;
     uint32_t tbp = t0 & 0x3FFF, tbw = (t0 >> 14) & 0x3F, psm = (t0 >> 20) & 0x3F;
     uint32_t tw = 1u << ((t0 >> 26) & 15), th = 1u << ((t0 >> 30) & 15), cbp = (t0 >> 37) & 0x3FFF;
     if (tw > 1024) tw = 1024;
@@ -723,7 +726,7 @@ static int texture_slot(uint64_t t0, uint64_t texa) {
     uint32_t pgen = page_gen_sum(tbp, tbw, psm, th, cbp) ^ 0x80000000u;
     static int nomemo = -1;
     if (nomemo < 0) nomemo = getenv("IW_NO_TMEMO") != NULL;
-    if (!nomemo && memo[mh].gen == pgen && memo[mh].key == mkey && memo[mh].texa == ktexa) {
+    if (!nomemo && !sv && memo[mh].gen == pgen && memo[mh].key == mkey && memo[mh].texa == ktexa) {
         Slot *s = &s_slots[memo[mh].slot];
         if (s->used && s->key_tex0 == key && s->key_texa == ktexa && s->chash == memo[mh].ch) {   /* (not since taken by another) */
             s->last_frame = s_frame;
@@ -754,6 +757,10 @@ static int texture_slot(uint64_t t0, uint64_t texa) {
         ch = (ch ^ ((uint64_t)tbp << 20 | cbp)) * 0x9E3779B97F4A7C15ull;   /* (pages read from this place) */
         ch |= 1;   /* (never equal to an identity: those are even) */
     }
+    const uint64_t upload = bits <= 8 ? Gs_TextureUploadHash(t0) : 0;
+    sv = sv ? skin_variant(upload, sv) : 0;
+    if (sv)
+        ch = (ch ^ sv) * 0x9E3779B97F4A7C15ull, pgen = 0;   /* (a picture of its own; not remembered) */
     uint32_t h = (uint32_t)((key ^ (key >> 29) ^ ktexa ^ ch) * 0x9E3779B97F4A7C15ull >> 40) % SLOTS;
     int free_slot = -1, oldest = -1;
     for (int k = 0; k < 8; k++) {
@@ -814,8 +821,8 @@ static int texture_slot(uint64_t t0, uint64_t texa) {
     }
 #ifdef IW_THOR
     if (bits <= 8) {   /* (runtime/skins.c) */
-        extern void skin_texture(uint64_t hash, uint32_t *px, uint32_t n);
-        skin_texture(Gs_TextureUploadHash(t0), o->pixels, tw * th);
+        extern void skin_texture(uint64_t hash, uint32_t v, uint32_t *px, uint32_t w, uint32_t h);
+        if (sv) skin_texture(upload, sv, o->pixels, tw, th);
     }
     if (bits == 8 && tw == 512 && th == 256 && Gs_TextureUploadHash(t0) == 0xf7e0957ebd7f8bddull) {
         /* (Budokai 4's title: a picture the mod emptied, its colour left to whatever palette was there before) */
@@ -3950,6 +3957,8 @@ static int zbias(const Op *o, const DState *d) {
     int layer = !s_zb_layered ? (d->zmsk ? 1 : 0) : d->zmsk ? 3 : d->date ? 1 : d->abe ? 2 : 0;
     return (o->hv < 3 ? 1 : 0) + 2 * layer;
 }
+#include "../skins.h"
+#include "aura.h"
 static void zofs(const Op *o, const DState *d, float *zsc, float *zof) {
     int n = zbias(o, d);
     if (s_zdirect) {   /* (z / w = d (1 + n r) + n u: zmap_init; u the GS's Z unit, zs / 2 its depth scale times 1 or 16, XYZ2's fraction) */
@@ -5506,6 +5515,33 @@ static void draw_list(List *L) {
             }
             continue;
         }
+        if (o->kind == OP_AURA) {
+            const DState *d = &L->st[o->state];
+            const AuraShot *a = &g_aura_shot[o->slot];
+            RTgt *t = rtarget(d->fbp, d->fbw, 1);
+            gc_reset();
+            glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+            glViewport(0, 0, t->pw, t->ph);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(rsx(d->sx0), rsy(d->sy0), rsx(d->sx1 + 1) - rsx(d->sx0), rsy(d->sy1 + 1) - rsy(d->sy0));
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(GL_GEQUAL);
+            float clip[4][4], zsc, zof;
+            zofs(o, d, &zsc, &zof);
+            const float ux = 2.0f / (float)target_width(d->fbw), uy = 2.0f / (float)TGT_H;
+            for (int k = 0; k < 4; k++) {
+                const float *v = a->v[k], w = v[3];
+                clip[k][0] = (v[0] - o->xo * w) * ux - w;
+                clip[k][1] = (v[1] - o->yo * w) * uy - w;
+                clip[k][2] = v[2] * zsc - w * zof;
+                clip[k][3] = w;
+            }
+            aura_draw(a, clip);
+            cur = NULL;
+            cur_fmt = -1;
+            cur_state = ~0u;
+            continue;
+        }
         if (o->kind == OP_SNAPSHOT) {   /* (GsGpu_ReadBack) the target's picture, rows 0 to the read's end, copied */
             uint64_t tx0 = rt_now_us();
             RTgt *src = rtarget((uint32_t)o->slot, 0, 0);
@@ -6999,3 +7035,22 @@ void GsGpu_FbUpload(int second) { (void)second; }
 void GsGpu_PagesMoved(uint32_t delta) { (void)delta; }
 int GsGpu_ReadFrame(uint32_t fbp, uint8_t *rgba) { (void)fbp; (void)rgba; return 0; }
 int GsGpu_Snapshot(uint32_t fbp) { (void)fbp; return 0; }
+
+/* an aura here (skins3d.c, through gs_core.c's 0x7C): drawn as the fighter's last strips are, the same target, offsets and
+   depth scale */
+void GsGpu_Aura(uint32_t n) {
+    List *L = &s_lists[s_fill];
+    for (uint32_t i = L->nop, t = 0; i-- && t < 64; t++) {
+        const Op *p = &L->op[i];
+        if (p->kind != OP_DRAW || !p->hv) continue;
+        Op q = *p;
+        GROW(L->op, L->nop, L->cap_op, Op);
+        q.kind = OP_AURA;
+        q.slot = (int)(n & 31);
+        q.hv = q.indexed = q.nk = 0;
+        q.count = q.icount = 0;
+        L->op[L->nop++] = q;
+        s_vc_op = ~0u;
+        return;
+    }
+}

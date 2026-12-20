@@ -35,6 +35,13 @@ void ui_game_point(float x, float y, int hit);
 int ui_game_mouse(float *x, float *y, int *moved, int *hit);
 int ui_game_exact(void);                     /* a menu asked for it just now: the click is its */
 
+/* (runtime/pointer.c) the pointer in all the others: as above; the buttons it presses; 1 it is over something, 0 over
+   nothing, -1 a screen without things of its own; a fight's window is up */
+void pointer_at(float x, float y, int down, int hit);
+uint32_t pointer_pad(void);
+int pointer_over(void);
+int pointer_window(void);
+
 /* given by the app */
 int plat_pad_kind(void);                     /* PK_*, -1 none connected */
 const char *plat_key_name(int scancode);

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "rt.h"
+#include "ui.h"
 
 extern volatile uint32_t g_task_steps;
 
@@ -35,6 +36,13 @@ void ps_task_list(char *buf, size_t sz) {
     }
 }
 
+static void ps_point(const char *at, int hit) {
+    float x, y;
+    if (sscanf(at, "%f %f", &x, &y) != 2) return;
+    x /= 800, y /= 450;
+    ui_game_point(x, y, hit && ui_game_exact());
+    if (!ui_game_exact()) pointer_at(x, y, hit, hit), pointer_at(x, y, 0, 0);
+}
 static uint32_t ps_buttons(const char *sc, size_t len) {
     static const struct { const char *n; uint32_t b; } names[] = {
         {"start", 0x0800}, {"select", 0x0100}, {"up", 0x1000}, {"right", 0x2000}, {"down", 0x4000},
@@ -275,6 +283,10 @@ static uint32_t pad_script_timed(void) {
                 for (int k = 0; k < 4; k++) o += snprintf(out + o, sizeof out - o, " %08x", ps_w(a + 4u * k));
                 fprintf(stderr, "pad cmd at frame %u: peek %08x:%s\n", (unsigned)g_frame_count, a, out);
                 line[0] = 0;
+            } else if (!strncmp(line, "point ", 6)) {  /* "point 400 225", "click 400 225": the pointer, over 800 x 450 */
+                cmdpos = ftell(cf), ps_point(line + 6, 0), line[0] = 0;
+            } else if (!strncmp(line, "click ", 6)) {
+                cmdpos = ftell(cf), ps_point(line + 6, 1), line[0] = 0;
             } else if (!strncmp(line, "tasks", 5)) {   /* "tasks": the game's task list, to the log */
                 cmdpos = ftell(cf);
                 char tl[1200];

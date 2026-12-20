@@ -190,7 +190,7 @@ class Server:
             self.refresh(p)
         p.ip, p.conns = ip, p.conns + 1
         try:
-            conn.write(('WELCOME %s|%d|%d|%d\n' % (p.name, p.rank, p.level, self.bank.season)).encode())
+            conn.write(('WELCOME %s|%d|%d|%d|%d|%d\n' % (p.name, p.rank, p.level, self.bank.season, *self.bank.shop.look(p.pid))).encode())
             await conn.drain()
             word = await line(conn.r, QUIET_S)
             kind, _, rest = word.partition(' ')
@@ -412,7 +412,7 @@ class Server:
             return
         p.watching = m
         try:
-            conn.write(('GO 2 %s - %d %d %s|%s\n' % (m.mid, m.delay, m.flags() & 5, *m.names())).encode())
+            conn.write(('GO 2 %s - %d %d %s|%s\n' % (m.mid, m.delay, m.flags() & ~10, *m.names())).encode())
             while await line(conn.r, 10) != 'READY':
                 pass
             conn.write(b'START\n')

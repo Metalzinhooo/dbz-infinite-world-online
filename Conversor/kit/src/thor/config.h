@@ -2,7 +2,7 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 #include <stdint.h>
-enum { CF_LANG, CF_FULL, CF_SIZE, CF_VSYNC, CF_FPS, CF_WIDE, CF_RES, CF_MIP, CF_SHARP, CF_DEFLICK, CF_SKIN, CF_GRADE, CF_BRIGHT, CF_CONTRAST, CF_COLOUR,
+enum { CF_LANG, CF_FULL, CF_SIZE, CF_VSYNC, CF_FPS, CF_WIDE, CF_RES, CF_MIP, CF_SHARP, CF_DEFLICK, CF_GRADE, CF_BRIGHT, CF_CONTRAST, CF_COLOUR,
        CF_MASTER, CF_MUSIC, CF_FX, CF_BACKMUTE, CF_DEAD, CF_RUMBLE, CF_OTHERPADS, CF_MOUSE, CF_N };
 extern volatile int g_cfg[CF_N];
 extern volatile uint32_t g_cfg_serial;              /* goes up with each change */

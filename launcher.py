@@ -401,7 +401,7 @@ PROTO = 6                    # NP_VERSION em runtime/netplay.c: o jogo e o servi
 KIT = os.path.join(LAUNCH, 'Conversor', 'kit')     # o pacote do PC vem sem kit/android; o do Android, sem kit/win
 FAZ_APK = os.path.isfile(os.path.join(KIT, 'android', 'infinite-world.apk'))
 SO_APK = FAZ_APK and not os.path.isdir(os.path.join(KIT, 'win'))
-VERSION = '1.4'              # a desta cópia; as publicadas são as tags do GitHub
+VERSION = '1.5'              # a desta cópia; as publicadas são as tags do GitHub
 REPO = 'Metalzinhooo/dbz-infinite-world-online'
 REGIONS = (('', '—'), ('SA', 'SA'), ('NA', 'NA'), ('EU', 'EU'), ('AF', 'AF'), ('AS', 'AS'), ('OC', 'OC'))
 
@@ -1042,7 +1042,7 @@ class App:
         env, window, have, new = self.cfg.get('env') or {}, self.cfg.get('window'), read_kv(GAME_CONFIG), {}
         if not env and not window:
             return
-        for k, key in (('IW_WIDE', 'wide'), ('IW_GRADE', 'colours'), ('IW_SKIN', 'skin')):
+        for k, key in (('IW_WIDE', 'wide'), ('IW_GRADE', 'colours')):
             if env.get(k):
                 new[key] = env[k]
         new.update({'1': {'resolution': '0'}, '4': {'resolution': '5'}}.get(env.get('IW_RES'), {}))

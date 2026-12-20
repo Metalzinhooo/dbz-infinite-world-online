@@ -1125,7 +1125,6 @@ class Economia(Base):
     async def test_comprar(self):
         a, b = await self.two()
         shop = self.s.bank.shop
-        self.assertEqual(self.s.cfg['loja']['itens'], [])                                          # (a loja abre vazia)
         self.s.cfg['loja']['itens'] = [{'id': 'ASTRO', 'cat': 'SKINS', 'nome': 'ASTRONAUTA', 'preco': 500}]
         self.assertEqual(await self.ma.ask('BUY ASTRO|500'), 'NO COINS')
         shop.adjust(a.pid, 900, 'teste')
@@ -1140,6 +1139,32 @@ class Economia(Base):
         self.assertIn('I ASTRO|SKINS|500|0|0|-|ASTRONAUTA', await self.mb.block('SHOP', 'SHOP'))
         self.assertEqual(await self.ma.ask('WEAR SKINS|'), 'OK WEAR ')
         self.assertEqual(shop.adjust(a.pid, -9999, 'teste'), 0)
+
+    async def test_itens_da_loja(self):
+        ids, icons = [i['id'] for i in self.s.cfg['loja']['itens']], [i['icone'] for i in self.s.cfg['loja']['itens']]
+        self.assertEqual((len(set(ids)), len(set(icons))), (len(ids), len(ids)))
+        for i in self.s.cfg['loja']['itens']:
+            self.assertIn(i['cat'], self.s.cfg['loja']['categorias'])
+            self.assertTrue(len(i['id']) <= 11 and len(i['nome']) <= 31 and i['preco'] > 0 and 0 < int(i['icone'][1:]) < 16)
+
+    async def test_traje_e_aura_vao_para_a_luta(self):
+        """Cada lado sabe, pelo servidor, o que os dois usam: so o que a conta comprou."""
+        a, b = await self.two()
+        shop = self.s.bank.shop
+        shop.adjust(a.pid, 50000, 'teste')
+        for x in ('SKINS|ASTRONAUT', 'AURAS|DIVINE'):
+            self.assertEqual(await self.ma.ask('WEAR ' + x), 'NO NOTYOURS')
+        self.assertEqual(await self.ma.ask('BUY ASTRONAUT|15000'), 'OK BUY ASTRONAUT')
+        self.assertEqual(await self.ma.ask('BUY DIVINE|30000'), 'OK BUY DIVINE')
+        self.assertEqual(shop.look(a.pid), (0, 0))
+        await self.ma.ask('WEAR SKINS|ASTRONAUT')
+        await self.ma.ask('WEAR AURAS|DIVINE')
+        self.assertEqual((shop.look(a.pid), shop.look(b.pid)), ((2, 8), (0, 0)))
+        x, y = await self.queue(a, b, 'C')
+        side = x.side
+        self.assertEqual(x.flags >> 8, 0x82 << 8 * side)
+        self.assertEqual(x.flags, y.flags)
+        self.assertEqual(x.flags & 15, 12)
 
     async def test_cartao_esconde_o_saldo(self):
         a, b = await self.two()

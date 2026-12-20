@@ -142,6 +142,9 @@ site 00132ab8 hle_mpk_lookup2
 0012b360 hle_cam_set2 asguest
 002f39d0 hle_mission_clock asguest
 002c7550 hle_cursor_step asguest
+# (the pointer in the game's menus, runtime/pointer.c)
+002c7430 hle_cursor_side asguest
+002b1230 hle_card_yesno asguest
 001b87e0 hle_tex_render asguest
 00262970 hle_skel_chain asguest
 002ca3a0 hle_opt_screen_page asguest

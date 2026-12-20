@@ -25,7 +25,6 @@ final class Options {
         new Options(S, "menus", null, "Menus em 16:9", "Esticados at\u00e9 as bordas ou no formato original.", new String[] {"Esticados", "Moldura", "Barras"}, new String[] {"stretched", "border", "black"}),
         new Options(S, "hud", null, "Barras de vida em 16:9", "Onde ficam vida, ki e tempo na luta.", new String[] {"Nas bordas", "No centro", "Esticadas"}, new String[] {"edges", "middle", "stretched"}),
         new Options(C, "colours", "IW_GRADE", "Cores", "Real\u00e7adas: mais contraste que no PS2.", new String[] {"Real\u00e7adas", "Originais"}, new String[] {"1", "0"}),
-        new Options(C, "skin", "IW_SKIN", "Skin de teste", "A primeira roupa do Goku. S\u00f3 voc\u00ea v\u00ea.", new String[] {"Nenhuma", "Preto e dourado", "Astronauta"}, new String[] {"0", "1", "2"}),
     };
     int now(MainActivity a) {
         String v = null;

@@ -250,18 +250,27 @@ Variáveis de ambiente: `IW_NET_TRACE=arquivo` grava um resumo da memória por p
 `IW_NET_DUMP=passo,passo` grava a memória inteira nesses passos; `IW_NET_BLOCKS=arquivo` grava um resumo por bloco; `IW_DATA=pasta` separa os dados de duas cópias
 rodando no mesmo PC.
 
-## Skins (teste)
+## Skins e auras (loja)
 
 `runtime/skins.c` troca a cor das roupas na textura já decodificada, reconhecida pelo hash do envio. `runtime/skins3d.c`
-acrescenta peças 3D: no caminho das palavras VIF, junta as tiras do cabelo num ponto (some) e põe as do capacete depois das
-da camisa, na posição da cabeça daquele quadro. Os programas do próprio jogo desenham tudo, com sombreado, contorno e sombra.
-É só desenho, neste computador; a luta e a sincronia não mudam.
+acrescenta peças 3D (`runtime/suit.h`): no caminho das palavras VIF, esconde as tiras do cabelo (`k_mesh`, por hash) e põe as
+do capacete e do traje depois das da camisa, nos ossos daquele quadro. Os programas do próprio jogo desenham tudo, com
+sombreado, contorno e sombra. É só desenho; a luta e a sincronia não mudam.
 
-Há duas, para a primeira roupa do Goku (launcher: Vídeo do jogo > Skin de teste): `IW_SKIN=1` preto e dourado, `IW_SKIN=2`
-astronauta. Ao virar Super Saiyajin, a roupa volta à do jogo e o capacete sai: são outras texturas e outro cabelo.
+- Skins (`runtime/skins.h`): 1 preto e dourado, 2 astronauta (um traje diferente em cada transformação: base, Kaioken,
+  SSJ, SSJ2, SSJ3 com juba de plasma, SSJ4 com braços de aço), 3 "Goku Demônio" (visual antigo guardado, fora da loja).
+- Auras (`runtime/gpu/aura.h`, tabela `k_aura`): uma chama de ki só, com cores, relâmpagos, segunda chama e faíscas por item;
+  desenhada por um shader, com borda suave. `thor/ui_items.h` desenha a mesma chama em CPU para a loja.
+- Cada conta tem o que comprou e o que veste no servidor (`owned`, `worn`); a partida leva as duas escolhas nas marcas
+  da luta (`GO`), então o adversário vê o mesmo. A luta com marcas diferentes continua igual nos dois lados.
+- Preços em `Servidor/config.json` (`loja`); mais caro quanto mais detalhado.
 
-Para virar prêmio falta: o servidor guardar de quem é cada uma e mandá-la na partida, para o adversário ver; a escolha no
-jogo; as outras formas; e separar os lados quando os dois usam a mesma roupa.
+## Mouse
+
+`runtime/pointer.c` transforma o mouse em apertos de botão para qualquer tela do jogo (menus, rodas de lutadores, mapa,
+missões, pausa, opções, cartão de memória) e nunca escreve na memória do jogo: é só um controle a mais, então não muda a
+sincronia. Clique do meio = próxima roupa. O cursor (`thor/cursor.h`) é uma seta de aço com borda dourada e brilho de ki.
+No celular o toque faz o mesmo. Para testes: `point X Y` e `click X Y` em `IW_PAD_CMD`.
 
 ## Celular (Android)
 

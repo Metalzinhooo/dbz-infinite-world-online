@@ -12,7 +12,7 @@ static const struct { const char *key; int def, max; const char *env; const char
     [CF_VSYNC] = {"vsync", 1, 1, NULL, {0}}, [CF_FPS] = {"show_fps", 0, 1, NULL, {0}},
     [CF_WIDE] = {"wide", 1, 1, "IW_WIDE", {"0", "1"}}, [CF_RES] = {"resolution", 4, 5, "IW_RES", {"1", "", "", "", "", "4"}},
     [CF_MIP] = {"texture_filter", 2, 2, "IW_MIP", {"0", "1", "2"}}, [CF_SHARP] = {"sharp_2d", 1, 1, "IW_SHARP", {"0", "1"}},
-    [CF_DEFLICK] = {"deflicker", 0, 1, "IW_DEFLICKER", {"0", "1"}}, [CF_SKIN] = {"skin", 0, 2, "IW_SKIN", {"0", "1", "2"}},
+    [CF_DEFLICK] = {"deflicker", 0, 1, "IW_DEFLICKER", {"0", "1"}},
     [CF_GRADE] = {"colours", 1, 1, "IW_GRADE", {"0", "1"}}, [CF_BRIGHT] = {"brightness", 10, 20, NULL, {0}}, [CF_CONTRAST] = {"contrast", 10, 20, NULL, {0}},
     [CF_COLOUR] = {"saturation", 10, 20, NULL, {0}}, [CF_MASTER] = {"volume", 20, 20, NULL, {0}}, [CF_MUSIC] = {"volume_music", 20, 20, NULL, {0}},
     [CF_FX] = {"volume_effects", 20, 20, NULL, {0}}, [CF_BACKMUTE] = {"mute_in_background", 0, 1, NULL, {0}}, [CF_DEAD] = {"dead_zone", 5, 10, NULL, {0}},

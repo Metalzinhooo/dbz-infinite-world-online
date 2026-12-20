@@ -1104,6 +1104,15 @@ static const char *login_no(const char *l) {
     for (unsigned i = 0; i < sizeof k / sizeof *k; i++) if (!strncmp(l + 4, k[i].word, strlen(k[i].word))) return k[i].say;
     return "The server said no.";
 }
+/* what the fighters wear (skins.h: a skin, and an aura 4 bits on), only for the eyes: this account's own, by what the server
+   says it has; in a match of the server's, each side's by what it says of both. Nobody's in a replay */
+static volatile int s_own_look;
+void np_own_look(int look) { s_own_look = look & 255; }
+int np_look(int side) {
+    if (s_rp.on) return 0;
+    if (s_active && s_by_server) return s_flags >> (side ? 16 : 8) & 255;
+    return side == (s_active && !s_hosting) ? s_own_look : 0;
+}
 /* (s_login_mx held) dials and says who it is: a connection this player is known in, or INVALID_SOCKET and err */
 static SOCKET enter(const char *server, const char *hello, char name[NP_NAME], char *err, size_t n, int *refused) {
     char id[8], key[40], l[256];
@@ -1116,6 +1125,10 @@ static SOCKET enter(const char *server, const char *hello, char name[NP_NAME], c
         if (sscanf(l, "ID %7s %39s", id, key) == 2) id_write(server, id, key);
         else if (!strncmp(l, "WELCOME ", 8)) {
             snprintf(name, NP_NAME, "%.*s", (int)strcspn(l + 8, "|") < NP_NAME ? (int)strcspn(l + 8, "|") : NP_NAME - 1, l + 8);
+            const char *p = l + 8;                                      /* (name, rank, level, season, what the account wears) */
+            for (int i = 0; p && i < 4; i++) p = strchr(p, '|'), p = p ? p + 1 : p;
+            int skin = 0, aura = 0;
+            if (p && sscanf(p, "%d|%d", &skin, &aura) == 2) np_own_look((skin & 15) | (aura & 15) << 4);
             s_server_ok = 2;
             return s;
         } else break;

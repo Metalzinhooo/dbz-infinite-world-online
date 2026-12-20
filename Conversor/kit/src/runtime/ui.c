@@ -175,14 +175,13 @@ static const Set k_graphics[] = {
     {CF_GRADE, "Colours", "Vivid: more contrast and colour than on the PlayStation 2.", {"Original", "Vivid"}},
     {CF_BRIGHT, "Brightness", "How light the picture is.", {0}},
     {CF_CONTRAST, "Contrast", "The distance between light and dark.", {0}},
-    {CF_COLOUR, "Saturation", "How strong the colours are.", {0}},
-    {CF_SKIN, "Goku's skin (test)", "Goku's first outfit. Only you see it.", {"None", "Black and gold", "Astronaut"}}};
+    {CF_COLOUR, "Saturation", "How strong the colours are.", {0}}};
 static const Set k_audio[] = {
     {CF_MASTER, "Volume", "Everything.", {0}},
     {CF_MUSIC, "Music", "The music and the films.", {0}},
     {CF_FX, "Effects and voices", "The blows, the menus and the voices of the fights.", {0}},
     {CF_BACKMUTE, "Silent in the background", "No sound while another window is in front.", {"Off", "On"}}};
-static const struct { const Set *set; int n; } k_sets[UT_N] = {[UT_VIDEO] = {k_video, 7}, [UT_GRAPHICS] = {k_graphics, 9}, [UT_AUDIO] = {k_audio, 4}};
+static const struct { const Set *set; int n; } k_sets[UT_N] = {[UT_VIDEO] = {k_video, 7}, [UT_GRAPHICS] = {k_graphics, 8}, [UT_AUDIO] = {k_audio, 4}};
 static const char *s_help;
 static void set_row(int i, const Set *s, int y) {
     const int k = s->key, v = k == S_MENUS ? ux_menus() : k == S_HUD ? ux_hud() : g_cfg[k], max = k < 0 ? 2 : config_max(k);
@@ -376,6 +375,8 @@ static void coin(float x, float y, float r) {
 }
 
 /* ---- the shop: Babidi's, as in the Warrior's Room */
+#include "ui_items.h"
+void np_own_look(int look);                       /* runtime/netplay.c */
 enum { CARD_W = 188, CARD_H = 236, PER_PAGE = 8 };
 static Img *s_babidi[2], *s_plate, *s_new_sign;
 static Img *shop_img(int k, int w, int h) {              /* w 0: as wide as its height asks */
@@ -466,7 +467,7 @@ static void shelf(const SesBlock *b, const char *cat) {
     static int page;
     int seen = 0, coins = ses_int(b->head, 0);
     const char *say = "Welcome, warrior! Look at what my magic brought you...";
-    char c[16], id[12], name[32];
+    char c[16], id[12], name[32], icon[8];
     for (int i = 0; i < b->n; i++) { ses_field(b->line[i] + 2, 1, c, sizeof c); seen += b->line[i][0] == 'I' && !strcmp(c, cat); }
     int pages = seen > PER_PAGE ? (seen + PER_PAGE - 1) / PER_PAGE : 1;
     if (page >= pages) page = 0;
@@ -477,12 +478,13 @@ static void shelf(const SesBlock *b, const char *cat) {
         int x = X0 + 290 + n % 4 * 200, y = TOP + n / 4 * 248, cx = x + CARD_W / 2, price = ses_int(l, 2), own = ses_int(l, 3), on = ses_int(l, 4), r = hot(100 + n++, x, y, CARD_W, CARD_H, 0);
         box(x, y, CARD_W, CARD_H, 14, on ? RGB(40, 110, 60) : RGB(66, 52, 104), RGB(28, 22, 48), 255, on ? C_GREEN : own ? C_SKY : RGB(150, 116, 220), 2);
         box(x + 12, y + 12, CARD_W - 24, 142, 10, RGB(96, 76, 150), RGB(44, 34, 78), 255, 0, 0);
-        star((float)cx, (float)(y + 84), 50, RGB(130, 104, 196)), ball((float)cx, (float)(y + 84), 34);
+        ses_field(l, 5, icon, sizeof icon);
+        if (!item_picture(icon, x + 14, y + 14, CARD_W - 28, 138)) star((float)cx, (float)(y + 84), 50, RGB(130, 104, 196)), ball((float)cx, (float)(y + 84), 34);
         if (!own) img(s_new_sign, x + 120, y - 6, 255);
         text((float)cx, (float)(y + 176), T(name), 16, C_WHITE, MID, CARD_W - 18);
         if (own) text((float)cx, (float)(y + 210), T(on ? "In use" : "Yours"), 15, on ? C_GREEN : C_SKY, MID, 160);
         else coin((float)(x + 58), (float)(y + 210), 13), text((float)(x + 78), (float)(y + 210), money(price), 17, coins >= price ? C_GOLD : C_RED, LEFT, 100);
-        if (r & W_FOCUS) lit(x, y, CARD_W, CARD_H, 14), say = own ? "Excellent taste! Press to wear it, or to take it off." : coins >= price ? "A fine choice... Press to buy it!" : "Not enough Zeni! Go fight online and come back.";
+        if (r & W_FOCUS) lit(x, y, CARD_W, CARD_H, 14), say = !strcmp(icon, "S2") && !own ? "For Goku's first outfit: a different suit for every transformation!" : own ? "Excellent taste! Press to wear it, or to take it off." : coins >= price ? "A fine choice... Press to buy it!" : "Not enough Zeni! Go fight online and come back.";
         if (r & W_PRESS) {
             if (own) ses_ask("WEAR %s|%s", c, on ? "" : id);
             else snprintf(s_sure, sizeof s_sure, "%s", id), s_sure_price = price, s_confirm = 1;
@@ -511,7 +513,16 @@ static void shop(void) {
     shop_art();
     if (b->serial) {
         cats = 0;
-        for (int i = 0; i < b->n && cats < 7; i++) if (b->line[i][0] == 'K') snprintf(cat[cats++], sizeof cat[0], "%.15s", b->line[i] + 2);
+        int look = 0;
+        for (int i = 0; i < b->n; i++) {
+            char icon[8];
+            if (b->line[i][0] == 'K' && cats < 7) snprintf(cat[cats++], sizeof cat[0], "%.15s", b->line[i] + 2);
+            if (b->line[i][0] != 'I' || !ses_int(b->line[i] + 2, 4)) continue;
+            ses_field(b->line[i] + 2, 5, icon, sizeof icon);
+            if (icon[0] == 'S') look |= atoi(icon + 1) & 15;
+            if (icon[0] == 'A') look |= (atoi(icon + 1) & 15) << 4;
+        }
+        np_own_look(look);                                /* (what the server says this account wears) */
     }
     t[n++] = T("Rewards");
     for (int i = 0; i < cats; i++) {
@@ -786,7 +797,7 @@ void ui_game_point(float x, float y, int hit) {
 int ui_game_mouse(float *x, float *y, int *moved, int *hit) {
     if (!g_cfg[CF_MOUSE] || ui_up()) return 0;
     IN_LOCK;
-    *x = s_gm.x, *y = s_gm.y, *moved = s_gm.moved, *hit = s_gm.hit && now_ms() - s_gm.hit < 300;
+    *x = s_gm.x, *y = s_gm.y, *moved = s_gm.moved, *hit = s_gm.hit && (int32_t)(now_ms() - s_gm.hit) < 300;
     s_gm.moved = 0, s_gm.hit = 0, s_gm.asked = now_ms();
     IN_UNLOCK;
     return 1;

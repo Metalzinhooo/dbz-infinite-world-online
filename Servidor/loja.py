@@ -164,5 +164,14 @@ class Shop:
         else:
             self.b.run('DELETE FROM worn WHERE player=? AND slot=?', pid, slot)
 
+    def look(self, pid):
+        """(traje, aura) que a conta usa, em numeros que o jogo conhece (o "icone" do item: S2, A6); 0: nenhum."""
+        worn, out = self.worn(pid), [0, 0]
+        for n, (slot, letter) in enumerate((('SKINS', 'S'), ('AURAS', 'A'))):
+            i = next((i for i in self.b.cfg['loja']['itens'] if i['id'] == worn.get(slot)), None)
+            if i and i.get('icone', '-')[0] == letter:
+                out[n] = int(i['icone'][1:]) & 15
+        return tuple(out)
+
     def worn(self, pid):
         return {r['slot']: r['item'] for r in self.b.all('SELECT * FROM worn WHERE player=?', pid)}

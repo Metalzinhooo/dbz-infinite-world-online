@@ -41,7 +41,8 @@ abaixo aparecem traduzidos)
   arquivos ficam na pasta "replays" do jogo e servem em outro PC com a
   mesma versão.
 - SHOP: recompensas e loja. Toda luta online dá Zeni; há presente diário e
-  objetivos do dia e da semana. Os produtos ainda não chegaram.
+  objetivos do dia e da semana. A loja vende skins (astronauta) e auras;
+  o que você compra e veste fica na sua conta e o adversário vê na luta.
 - PROFILE: perfil, ranking, amigos, conta e replays. Só você vê o seu Zeni.
 - Região, atraso e ligação direta: CONFIGURAÇÕES > ONLINE.
 - Não há pausa online. START segurado por 3 segundos desiste da luta.
@@ -72,7 +73,7 @@ CONTROLES (teclado)
 Setas = direcional | W A S D = analógico esquerdo
 I / L / K / J = triângulo / círculo / X / quadrado
 Q / E = L1 / R1 | U / O = L2 / R2 | Enter = START | Backspace = SELECT
-F11 = tela cheia | F1 = configurações | Mouse: clique escolhe, direito volta
+F11 = tela cheia | F1 = configurações | Mouse: clique escolhe em todos os menus, direito volta, meio troca a roupa
 Tudo pode ser trocado em CONFIGURAÇÕES > CONTROLES. Gamepad funciona como controle de PS2
 
 NO CELULAR (Android 9 ou mais novo)
