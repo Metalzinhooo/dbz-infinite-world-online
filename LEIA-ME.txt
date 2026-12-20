@@ -31,8 +31,15 @@ JOGAR ONLINE (menu principal > ONLINE, a última opção)
 - FIND MATCH / CREATE ROOM / JOIN ROOM: salas, com código ou senha.
 - LOBBIES: até 16 pessoas, estações de duelo e rei do morro, desafios e chat.
 - WATCH: assiste a uma luta em andamento.
+- REPLAYS: revê as suas lutas online. R1 acelera, START segurado sai. Os
+  arquivos ficam na pasta "replays" do jogo e servem em outro PC com a
+  mesma versão.
 - RANKING, PLAYER PROFILE, FRIENDS, SETTINGS: ranking, histórico, amigos,
   nome, região e atraso dos controles.
+
+REGRAS: o poder do L2 (Aura Burst) foi removido do jogo inteiro. Online
+todos têm 5 barras de vida, sem cápsulas verdes de vida; na ranqueada
+também não há cápsulas amarelas.
 
 Online todos lutam com o mesmo progresso padrão e todos os lutadores: o seu
 save não conta e não muda. Na seleção você não vê nem ouve o que o oponente escolhe. Depois da luta
@@ -53,6 +60,14 @@ Setas = direcional | W A S D = analógico esquerdo
 I / L / K / J = triângulo / círculo / X / quadrado
 Q / E = L1 / R1 | U / O = L2 / R2 | Enter = START | Backspace = SELECT
 F = tela cheia | gamepad funciona como controle de PS2
+
+NO CELULAR (Android 9 ou mais novo)
+Launcher: Config > Launcher > Gerar .apk. Copie para o celular o
+"Infinite World Online.apk" (fica em Jogo Online) e o seu .iso, instale e
+escolha o .iso na primeira vez. A conta é a mesma do PC.
+Quadrado = soco | triângulo = chute | círculo = ki | X = esquiva
+O Voltar do Android abre o menu: transparência dos botões e fechar.
+O .apk leva o código do jogo: não mande para ninguém.
 
 O QUE FICA ONDE
 - Jogo Online\   o jogo compilado, disc.iso e saves (mc0\)

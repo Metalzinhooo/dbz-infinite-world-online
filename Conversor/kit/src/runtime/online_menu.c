@@ -18,12 +18,14 @@
 #ifdef IW_ONLINE_MENU
 #include <stdarg.h>
 #include <stdio.h>
+#include <time.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "rt.h"
 #include "target.h"
 #include "netplay.h"
+#include "replay.h"
 #include "netses.h"
 #include "online_text.h"
 #include "online_gfx.h"
@@ -134,12 +136,12 @@ static const char *span(int s) {        /* a time, short */
 enum { ROWS = 7, ONLINE_ROW = 6, ALL_ROWS = 110, SIDE = 12 };
 enum { PG_NONE, PG_ONLINE, PG_FIND, PG_ROOM, PG_WAIT, PG_JOIN, PG_ADDR, PG_PASS, PG_PROFILE, PG_HISTORY, PG_SEASONS, PG_FRIENDS, PG_PLAYER, PG_RANKING,
        PG_RESULT, PG_LOBBIES, PG_LMAKE, PG_LOBBY, PG_STATION, PG_PEOPLE, PG_CHALS, PG_CHAL, PG_CHAT, PG_WATCH, PG_SETTINGS,
-       PG_LOGIN, PG_SIGN, PG_NEWPASS };
+       PG_LOGIN, PG_SIGN, PG_NEWPASS, PG_REPLAYS, PG_REPLAY };
 /* what a row does */
 enum { A_NO, A_BACK, A_PAGE, A_RANKED, A_QUICK, A_HOST, A_NET, A_LAN, A_EDIT, A_PUBLIC, A_DELAY, A_PORT, A_NEAR, A_PING, A_REGION, A_CODE, A_ADDR, A_PASS,
        A_CANCEL, A_PLAYER, A_TITLE, A_TOP_REGION, A_TOP_SEASON, A_TOP_PAGE, A_TOP_AT, A_LOBBY, A_INVITED, A_LPRIVATE, A_LSIZE, A_LMAKE, A_LLEAVE, A_STATION,
        A_MODE, A_SPRIVATE, A_WINS, A_SIT, A_STAND, A_WATCH, A_CHALLENGE, A_PRIVATE, A_PENDING, A_ACCEPT, A_REFUSE, A_WITHDRAW, A_INVITE, A_FRIEND, A_BLOCK,
-       A_SILENCE, A_KICK, A_SAY, A_SIGN, A_ENTER, A_OFFLINE, A_NEWPASS, A_LOGOUT };
+       A_SILENCE, A_KICK, A_SAY, A_SIGN, A_ENTER, A_OFFLINE, A_NEWPASS, A_LOGOUT, A_REPLAY, A_RSEE, A_RDEL };
 /* what can be written */
 enum { E_NAME, E_ROOM, E_PASS, E_CODE, E_ADDRESS, E_LOBBY, E_CHAT, E_USER, E_PW, E_PW2, E_OLD, E_N };
 typedef struct { char text[64]; int style, dim, act, arg; const char *help; } Row;
@@ -171,6 +173,8 @@ static int s_make, s_entering, s_local, s_sure, s_booted;   /* s_local: playing 
 static void secrets_wipe(void) { memset(s_pw, 0, sizeof s_pw), memset(s_pw2, 0, sizeof s_pw2), memset(s_old, 0, sizeof s_old); }
 static int account_page(int page) { return page == PG_LOGIN || page == PG_SIGN; }
 
+static RpItem s_rep[RP_LIST];
+static int s_reps, s_rep_at;
 static void note(const char *s) { snprintf(s_ui.note, sizeof s_ui.note, "%s", s); s_ui.note_until = og_draws + 260u; }
 static void show(int page, int row, int top) {
     if ((s_ui.page == PG_FIND) != (page == PG_FIND)) np_browse(page == PG_FIND);
@@ -352,6 +356,18 @@ static void card(const SesBlock *b, int full) {
     if (ses_int(h, 9) >= 0) side(T_WHITE, NULL, "BEST  %s %s", rank_name(ses_int(h, 9)), rank_level(ses_int(h, 9), ses_int(h, 10)));
     side(T_WHITE, num("%d", ses_int(h, 17)), "BEST STREAK");
     side(T_GREY, num("%d W  %d L", ses_int(h, 20), ses_int(h, 21)), "CASUAL");
+}
+
+static void replay_side(const RpHead *h) {
+    char t[32] = "";
+    time_t w = (time_t)h->when;
+    struct tm *l = localtime(&w);
+    if (l) strftime(t, sizeof t, "%d/%m/%Y  %H:%M", l);
+    side(T_GOLD, span((int)(h->steps / 60u)), h->flags & 2 ? "RANKED" : h->by_server ? "CASUAL" : "LOCAL NETWORK");
+    for (int i = 0; i < 2; i++) side(h->wins[i] > h->wins[!i] ? T_GREEN : T_WHITE, fighter(h->chars[i]), "%s", h->names[i]);
+    side(T_WHITE, num("%d - %d", h->wins[0], h->wins[1]), "RESULT");
+    side(T_GREY, NULL, "%s", t);
+    if (h->version != rp_version()) side(T_RED, NULL, "FROM ANOTHER VERSION");
 }
 
 static void station_side(const char *s) {
@@ -577,7 +593,7 @@ static void page_layout(void) {
     HELP(" ");
     switch (s_ui.page) {
     case PG_ONLINE:
-        row(OT_MENU, A_RANKED, 0, "For real! Win and your\nrank goes up!", "RANKED MATCH");
+        row(OT_MENU, A_RANKED, 0, "Win and your rank goes up!\nYellow capsules are out.", "RANKED MATCH");
         row(OT_MENU, A_QUICK, 0, "Let's go! I'll take you to the\nfirst opponent I find!", "QUICK MATCH");
         if (s_inv_code[0]) row(OT_SMALL, A_INVITED, 0, "They're calling you!", "JOIN %s", s_inv_from);
         if (in_lobby()) row(OT_MENU, A_PAGE, PG_LOBBY, "Back to your lobby!", "MY LOBBY");
@@ -586,6 +602,7 @@ static void page_layout(void) {
         row(OT_MENU, A_PAGE, PG_JOIN, "Got a code from a friend?\nGo right to their room!", "JOIN ROOM");
         if (!in_lobby()) row(OT_MENU, A_PAGE, PG_LOBBIES, "Places to meet, talk, fight\nand watch!", "LOBBIES");
         row(OT_MENU, A_PAGE, PG_WATCH, "See the others fight!", "WATCH");
+        row(OT_MENU, A_PAGE, PG_REPLAYS, "Let's see your old fights\nagain!", "REPLAYS");
         row(OT_MENU, A_PAGE, PG_PROFILE, "Tell everybody\nwho you are!", "PLAYER PROFILE");
         row(OT_MENU, A_PAGE, PG_RANKING, "Who's the strongest\nin the universe?", "RANKING");
         row(OT_MENU, A_PAGE, PG_SETTINGS, "Your region, the delay\nand the port.", "SETTINGS");
@@ -629,9 +646,11 @@ static void page_layout(void) {
         if (st == NP_CONNECTED) {
             if (np_watching()) row(OT_SMALL, A_NO, 0, "", "%s X %s", np_player(0), np_player(1));
             else row(OT_SMALL, A_NO, 0, "", "VS %s", np_peer());
-            side(T_GOLD, NULL, np_watching() ? "YOU ARE WATCHING" : "OPPONENT FOUND!");
+            side(T_GOLD, NULL, np_replaying() ? "REPLAY" : np_watching() ? "YOU ARE WATCHING" : "OPPONENT FOUND!");
             side(T_WHITE, np_watching() ? np_player(1) : np_peer(), "%s", np_watching() ? np_player(0) : s_set.name);
             if (np_is_ranked() && !np_watching()) side(T_WHITE, NULL, "THIS FIGHT COUNTS!");
+            if (np_is_ranked()) side(T_WHITE, NULL, "NO YELLOW CAPSULES");
+            side(T_WHITE, NULL, "5 HEALTH BARS EACH");
         }
         row(OT_MENU, A_CANCEL, 0, NULL, "CANCEL");
         s_ui.row = s_ui.n - 1;
@@ -844,6 +863,25 @@ static void page_layout(void) {
         BACK_ROW;
         break;
     }
+    case PG_REPLAYS:
+        TITLE("REPLAYS");
+        for (int i = 0; i < s_reps; i++) {
+            row(OT_SMALL, A_REPLAY, i, "Press to choose this one!", "%s X %s", s_rep[i].h.names[0], s_rep[i].h.names[1]);
+            if (s_ui.row == s_ui.n - 1) replay_side(&s_rep[i].h);
+        }
+        if (!s_reps) row(OT_SMALL, A_NO, 0, "", "NONE YET"), side(T_WHITE, NULL, "EVERY ONLINE FIGHT YOU"), side(T_WHITE, NULL, "PLAY OR WATCH IS KEPT"), side(T_WHITE, NULL, "HERE.");
+        BACK_ROW;
+        break;
+    case PG_REPLAY: {
+        int old = s_rep[s_rep_at].h.version != rp_version();
+        TITLE("REPLAY");
+        row(OT_MENU, A_RSEE, 0, old ? "This one is from another\nversion of the game." : "R1 goes faster.\nSTART held stops it.", "WATCH")->dim = old;
+        row(OT_MENU, A_RDEL, 0, s_sure ? "Sure? Press it again!" : "Throw this one away.", "DELETE");
+        if (s_ui.row != s_ui.n - 1) s_sure = 0;
+        BACK_ROW;
+        replay_side(&s_rep[s_rep_at].h);
+        break;
+    }
     case PG_LOGIN:
         TITLE("WELCOME!");
         row(OT_MENU, A_SIGN, 0, "You have an account?\nCome on in!", "LOG IN");
@@ -1001,7 +1039,20 @@ static int act(const Row *r, int by) {     /* by: left -1, right 1, pressed 0; w
         }
     switch (r->act) {
     case A_BACK: back(); return SND_BACK;
-    case A_PAGE: if (r->arg == PG_RANKING) s_top_season = s_top_page = s_top_at = 0; go(r->arg); return SND_OK;
+    case A_PAGE: if (r->arg == PG_RANKING) s_top_season = s_top_page = s_top_at = 0; if (r->arg == PG_REPLAYS) s_reps = rp_list(s_rep, RP_LIST); go(r->arg); return SND_OK;
+    case A_REPLAY: s_rep_at = r->arg, s_sure = 0; go(PG_REPLAY); return SND_OK;
+    case A_RSEE:
+        if (!np_replay(s_rep[s_rep_at].file)) { note("This replay can't be\nopened."); return SND_NO; }
+        open_wait(3);
+        return SND_OK;
+    case A_RDEL:
+        if (!s_sure) { s_sure = 1; return SND_MOVE; }
+        s_sure = 0;
+        rp_remove(s_rep[s_rep_at].file);
+        s_reps = rp_list(s_rep, RP_LIST);
+        back();
+        if (s_ui.row >= s_reps) s_ui.row = s_reps ? s_reps - 1 : 0;
+        return SND_OK;
     case A_RANKED: np_ranked(); open_wait(2); return SND_OK;
     case A_QUICK: np_quick(s_set.port); open_wait(1); return SND_OK;
     case A_HOST: set_save(); np_host(s_set.port, s_set.visible, s_set.title, s_pass); open_wait(0); return SND_OK;
@@ -1284,7 +1335,7 @@ static int match_begin(CPU *restrict c, uint8_t *restrict m) {
     if (np_by_server()) ux_own_all(m);               /* (nobody's save has a say, the host's neither) */
     if (np_is_host() && !np_by_server()) free(mine); /* (a room of the network has this game's progress: it goes on as after any duel) */
     else s_mine = mine;
-    s_after = np_watching() ? (in_lobby() ? PG_LOBBY : PG_WATCH) : np_is_ranked() ? PG_RESULT : in_lobby() && np_one_fight() ? PG_LOBBY : PG_ONLINE;
+    s_after = np_replaying() ? PG_REPLAYS : np_watching() ? (in_lobby() ? PG_LOBBY : PG_WATCH) : np_is_ranked() ? PG_RESULT : in_lobby() && np_one_fight() ? PG_LOBBY : PG_ONLINE;
     wr(rd(CTX) + C_ROW, 1);              /* DRAGON DUEL, as if chosen: the game's own way there */
     wr16(0x4ad6ceu, B_OK);
     wr16(0x4ad78au, 0);
@@ -1344,6 +1395,7 @@ void __wrap_F_002c64f0(CPU *restrict c, uint8_t *restrict m) {
     if (s_after) {
         wr(rd(CTX) + C_ROW, ONLINE_ROW);
         show(PG_ONLINE, 0, 0);
+        if (s_after == PG_REPLAYS) s_reps = rp_list(s_rep, RP_LIST);
         if (s_after != PG_ONLINE) go(s_after);
         again(SES_PROF);
         s_after = 0;

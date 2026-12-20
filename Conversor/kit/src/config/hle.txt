@@ -146,3 +146,8 @@ site 00132ab8 hle_mpk_lookup2
 00262970 hle_skel_chain asguest
 002ca3a0 hle_opt_screen_page asguest
 002c6f90 hle_help_set asguest
+# (the online version) the fight rules that are ours: runtime/balance.c; the window without health bars: secret.c
+00200e40 hle_step_may asguest
+0020f000 hle_fight_capsules asguest
+002bf040 hle_options_row asguest
+002bf410 hle_options_draw asguest

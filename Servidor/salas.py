@@ -7,9 +7,9 @@ precisa abrir porta no roteador. So usa a biblioteca padrao do Python (3.9 ou ma
 
 Uma conexao (TCP, ou WebSocket na mesma porta) comeca com uma linha:
   STATUS                      -> uma linha com a situacao do servidor
-  REG 5 NOME|SENHA            -> cria a conta: "ID id chave", depois WELCOME
-  LOGIN 5 NOME|SENHA          -> o mesmo, com uma chave nova para este aparelho
-  HELLO 5 ID CHAVE            -> WELCOME, ou ERR MOTIVO (a senha so passa nas duas de cima)
+  REG 6 NOME|SENHA            -> cria a conta: "ID id chave", depois WELCOME
+  LOGIN 6 NOME|SENHA          -> o mesmo, com uma chave nova para este aparelho
+  HELLO 6 ID CHAVE            -> WELCOME, ou ERR MOTIVO (a senha so passa nas duas de cima)
   LIST / HOST / JOIN 4 ...    -> a versao 1.0 do jogo (legado.py)
 Depois do WELCOME, a primeira linha diz para que ela serve:
   HOST id|publica|atraso|nome|senha, JOIN id-ou-codigo|senha, QUEUE C ou R [1], RESUME partida chave, WATCH partida
@@ -37,7 +37,7 @@ from partida import Match
 from rede import CHUNK, line, local, websocket
 from sessao import PASSWORD, QUIET_S, TITLE, Session, good_name
 
-PROTO = 5
+PROTO = 6
 FIRST_LINE_S = 8
 PASS = re.compile(r'[A-Z0-9]{0,8}\Z')
 here = os.path.dirname(os.path.abspath(__file__))

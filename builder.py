@@ -19,6 +19,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(ROOT, 'Jogo Online')
 LOGS = os.path.join(ROOT, 'logs')
 EXE_NAME = 'Dragon Ball Z Infinite World.exe'
+APK_NAME = 'Infinite World Online.apk'
 GAME = 'infinite-world'
 BOOT = 'SLUS_218.42'
 NEED_FREE = 4 << 30
@@ -30,7 +31,7 @@ STAGES = (('verificar', 'Verificar arquivos e ambiente'),
           ('ligar', 'Ligar e gerar o executável'),
           ('validar', 'Validar o executável'),
           ('instalar', 'Instalar em "Jogo Online"'))
-SOURCES = ('runtime/online_menu.c', 'runtime/online_text.c', 'runtime/online_text.h', 'runtime/emblems.h', 'runtime/online_gfx.c', 'runtime/online_gfx.h', 'runtime/rematch.c', 'runtime/secret.c', 'runtime/netplay.c', 'runtime/netses.c', 'runtime/netsync.c', 'runtime/pad.c',
+SOURCES = ('runtime/online_menu.c', 'runtime/online_text.c', 'runtime/online_text.h', 'runtime/emblems.h', 'runtime/online_gfx.c', 'runtime/online_gfx.h', 'runtime/rematch.c', 'runtime/secret.c', 'runtime/balance.c', 'runtime/replay.c', 'runtime/replay.h', 'runtime/netplay.c', 'runtime/netses.c', 'runtime/netsync.c', 'runtime/pad.c',
            'thor/netplay.h', 'thor/netses.h', 'thor/app_sdl.c', 'thor/win/win.c', 'thor/prepare_game.py', 'tools/iwrecomp/emit.py', 'config/hle.txt')
 HOOKS = ('F_002c58a0', 'F_002c5800', 'F_002c64f0', 'F_0014cff0', 'F_001425f0', 'F_002debd0', 'F_0020ae70', 'F_0024f890', 'F_0024cf10', 'F_002c3fa0',
          'F_0013f0f0', 'F_0013f2b0')
@@ -51,6 +52,8 @@ class Cancelled(Exception):
 
 class Build:
     """on_event(kind, data): 'stage' (indice, situacao), 'progress' (feito, total) e 'log' (linha)"""
+    TARGET, STAGES = 'win', STAGES
+
     def __init__(self, iso, on_event=lambda *_: None, out=OUT):
         self.iso, self.emit, self.out = os.path.abspath(iso), on_event, out
         self.cancelled = threading.Event()
@@ -107,12 +110,12 @@ class Build:
 
     # ---- as etapas
     def go(self):
-        work = [getattr(self, 'do_' + key) for key, _ in STAGES]
-        for i, (_, title) in enumerate(STAGES):
+        work = [getattr(self, 'do_' + key) for key, _ in self.STAGES]
+        for i, (_, title) in enumerate(self.STAGES):
             self.stage = i
             self.check()
             self.emit('stage', (i, 'run'))
-            self.log('== %d/%d %s' % (i + 1, len(STAGES), title))
+            self.log('== %d/%d %s' % (i + 1, len(self.STAGES), title))
             t = time.time()
             try:
                 work[i]()
@@ -132,7 +135,8 @@ class Build:
                 raise BuildError('Erro inesperado na etapa "%s": %s' % (title, e)) from e
             self.log('   concluída em %.1fs' % (time.time() - t))
             self.emit('stage', (i, 'done'))
-        self.result.update(exe=os.path.join(self.out, EXE_NAME), seconds=round(time.time() - self.t0), log=self.log_path)
+        self.result.setdefault('exe', os.path.join(self.out, EXE_NAME))
+        self.result.update(seconds=round(time.time() - self.t0), log=self.log_path)
         return self.result
 
     def do_verificar(self):
@@ -163,7 +167,7 @@ class Build:
         if self.fresh:
             self.log('Código do jogo: ainda não traduzido (build completo)')
             return
-        n = len(self.pending(core._objects('win', GAME)))
+        n = len(self.pending(core._objects(self.TARGET, GAME)))
         self.log('Código do jogo: já traduzido; %d arquivo(s) a compilar' % n)
 
     def do_preparar(self):
@@ -228,7 +232,7 @@ class Build:
         return todo
 
     def do_compilar(self):
-        self.jobs = core._objects('win', GAME)
+        self.jobs = core._objects(self.TARGET, GAME)
         todo = self.pending(self.jobs)
         total = len(todo)
         self.log('%d de %d arquivos a compilar' % (total, len(self.jobs)))
@@ -321,11 +325,51 @@ class Build:
         self.log('Instalado: ' + exe)
 
 
+class BuildApk(Build):
+    """O mesmo jogo para celular (Android): um .apk, so para quem tem o disco. A nossa parte (o runtime e os botoes) ja vem
+    compilada em kit/android, por Conversor/kit/src/thor/android/android_kit.py: aqui so se compila o codigo do jogo."""
+    TARGET = 'android'
+    STAGES = STAGES[:3] + (('compilar', 'Compilar o jogo para Android'), ('ligar', 'Ligar a biblioteca do jogo'),
+                           ('validar', 'Validar a biblioteca'), ('instalar', 'Montar e assinar o .apk'))
+
+    def do_verificar(self):
+        super().do_verificar()
+        missing = [n for n in (GAME + '.apk', 'lib%s.a' % GAME, os.path.join('lib', 'libc.so')) if not os.path.isfile(core.kit('android', n))]
+        if missing:
+            raise BuildError('Faltam arquivos do kit Android:\n' + '\n'.join(missing))
+
+    def do_ligar(self):
+        self.new = core.home('obj', 'android-' + GAME, 'libinfinite-world.so')
+        try:
+            core._link('android', GAME, [o for _, o in self.jobs], self.new)
+        except Exception as e:
+            m = re.findall(r'undefined symbol: (\S+)', str(e))
+            raise BuildError('A ligação falhou' + (': falta ' + ', '.join(sorted(set(m))[:4]) if m else '.'), str(e)) from e
+        self.log('Biblioteca ligada: %.1f MB' % (os.path.getsize(self.new) / (1 << 20)))
+
+    def do_validar(self):
+        with open(self.new, 'rb') as f:
+            d = f.read()
+        if d[:5] != b'\x7fELF\2' or struct.unpack_from('<H', d, 18)[0] != 183:
+            raise BuildError('O arquivo gerado não é uma biblioteca de Android 64 bits.')
+        if MARK not in d:
+            raise BuildError('A biblioteca gerada não tem o modo ONLINE.')
+        self.log('ELF arm64 íntegro, com o modo ONLINE')
+
+    def do_instalar(self):
+        self.check()
+        self.safe_to_cancel = False
+        out = os.path.join(self.out, APK_NAME)
+        core.apk.make(core.kit('android', GAME + '.apk'), {'lib/arm64-v8a/libinfinite-world.so': self.new}, out, core.apk.load_key(core.home('key.json')))
+        self.result['exe'] = out
+        self.log('Pronto: %s (%.1f MB)' % (out, os.path.getsize(out) / (1 << 20)))
+
+
 def ready(out=OUT):
     return os.path.isfile(os.path.join(out, EXE_NAME)) and os.path.isfile(os.path.join(out, 'disc.iso'))
 
 
 def clear_cache():
     """O codigo traduzido e os objetos; o proximo build e completo. O jogo pronto fica."""
-    for d in (core.home('gen-' + GAME), core.home('obj', 'win-' + GAME)):
+    for d in (core.home('gen-' + GAME), core.home('obj', 'win-' + GAME), core.home('obj', 'android-' + GAME)):
         shutil.rmtree(d, ignore_errors=True)

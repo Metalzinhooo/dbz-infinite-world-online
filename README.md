@@ -16,11 +16,21 @@ cópia** em `.iso` e gera um executável nativo, com uma opção **ONLINE** nova
 Requisitos: Windows 10/11 de 64 bits, processador x64 com SSE4.2 e 4 GB livres. Os programas não são assinados, então
 o Windows pode mostrar um aviso.
 
+## No celular (Android 9 ou mais novo, arm64)
+
+No launcher: **Config > Launcher > Gerar .apk**. Copie para o celular o `Infinite World Online.apk` (fica em `Jogo Online`) e a
+sua `.iso`, instale e escolha a `.iso` na primeira vez. Botões na tela com desenho de soco, chute, ki e esquiva, ou um
+controle bluetooth. Conta e partidas são as mesmas do PC, e os dois jogam entre si.
+
+O `.apk` não é publicado aqui porque leva o código do jogo: cada um gera o seu, e ele também não deve ser compartilhado.
+
 ## Modo online
 
 - **Conta** com nome e senha: o jogo pede antes do menu principal (dá para jogar offline).
 - **RANKED MATCH**: 13 patentes com três níveis, temporadas, ranking e perfil.
 - **QUICK MATCH, salas e LOBBIES**: estações de duelo e rei do morro, desafios, chat, amigos e espectadores.
+- Toda luta online tem cinco barras de vida. Cápsulas de vida não valem, nem as amarelas na ranqueada.
+- **REPLAYS**: as últimas 100 lutas online ficam guardadas para rever.
 - Depois da luta, um menu para os dois, com uma seta para cada jogador.
 - Só os controles viajam pela rede: os dois jogos calculam a mesma luta (lockstep). Não precisa abrir portas no roteador.
 - O save não conta no online: os dois jogam com o mesmo progresso, com todos os lutadores.
@@ -29,7 +39,10 @@ o Windows pode mostrar um aviso.
   sua, e não use uma que você usa em outro lugar. Para ter o seu servidor, veja [`Servidor/`](Servidor/LEIA-ME.txt) e troque
   o endereço na página Online do launcher.
 
-Testado entre duas e três cópias do jogo no mesmo PC, inclusive passando pela internet; ainda não entre duas casas.
+O poder do L2 (Aura Burst) foi tirado do jogo inteiro.
+
+Testado entre cópias do jogo no mesmo PC, inclusive passando pela internet, e entre um celular e o PC; ainda não entre duas
+casas.
 Detalhes em [ONLINE.md](ONLINE.md).
 
 ## O que está neste repositório
@@ -54,5 +67,5 @@ salas e launcher):
 
 Projeto de fãs, sem ligação com os donos de Dragon Ball ou do jogo, e sem fins lucrativos.
 
-**English:** Windows launcher that recompiles your own copy of the game (USA `.iso`) and adds a native ONLINE menu. No
+**English:** Windows launcher that recompiles your own copy of the game (USA `.iso`) and adds a native ONLINE menu. It can also build an Android `.apk` (Config > Launcher), for your own use only. No
 game files are included. Get the `.zip` from Releases, put your `.iso` in `ISO`, run `Iniciar.exe`.

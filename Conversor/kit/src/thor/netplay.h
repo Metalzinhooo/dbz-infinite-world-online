@@ -27,10 +27,14 @@ const char *np_side_name(int side);                      /* who is 1P (0) and 2P
 void np_near(int on);                                    /* the queues: rivals of this player's region only */
 const char *np_mid(void);                                /* the match's number at the server */
 int np_watching(void);
+int np_replay(const char *file);                         /* sees a kept fight (replay.h), as if watching it; 0: it cannot be */
+int np_replaying(void);
+int np_replay_fast(void);
 int np_watchers(void);
 int np_by_server(void);      /* the match goes by the server */
 int np_one_fight(void);                                  /* the match is a single fight: after it, the main menu */
 int np_is_ranked(void);
+#define ONLINE_BARS 5                                    /* the health every fighter has in a match (runtime/balance.c, secret.c) */
 int np_leaving(void);
 uint32_t np_leave_buttons(int menu);
 int np_fight_over(void);      /* runtime/tasks.c */

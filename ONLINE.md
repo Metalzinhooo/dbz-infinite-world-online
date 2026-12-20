@@ -11,6 +11,8 @@ Tudo é código nativo compilado no executável. Não há overlay nem janela aux
 | `runtime/emblems.h`, `runtime/cover.h` | os 13 emblemas e a arte que esconde o oponente; gerados por `tools/emblemas.py` e `tools/capa.py` |
 | `runtime/rematch.c` | o menu depois da luta, com as duas setas |
 | `runtime/secret.c` | a seleção de personagens que não mostra (nem toca) o que o outro escolhe |
+| `runtime/balance.c` | as regras que são nossas: sem Aura Burst, vida fixa, cápsulas fora |
+| `runtime/replay.[ch]` | grava e lê os replays |
 | `runtime/netses.c`, `thor/netses.h` | a sessão com o servidor: conta, perfil, ranking, amigos, lobbies, chat |
 | `runtime/netplay.c`, `thor/netplay.h` | conexão da partida, troca de controles, votação, espectador, queda e volta, divergência |
 | `runtime/netsync.c` | deixa iguais nos dois PCs o passo de tempo e o término das leituras de disco |
@@ -61,7 +63,25 @@ servidor parou: a luta é anulada, sem punição. No menu depois da luta a queda
 
 Cada jogo desenha a tela inteira, mas cobre o lado do oponente com uma arte própria, não desenha o lutador dele e não
 toca os sons dele, até os dois confirmarem. É só imagem e som: a simulação continua igual nos dois. Quem assiste vê os
-dois lados. Nas lutas pareadas pelo servidor (ranqueada e duelos de lobby) as barras de vida são as mesmas para os dois.
+dois lados. 
+
+## Regras da luta
+
+- **L2 (Aura Burst) não existe**, em nenhum modo, nem para a CPU. No jogo ele é um passo da árvore de golpes do lutador
+  (marca `0x4000`); a pergunta "este passo pode?" (`0x200e40`) responde sempre não para ele.
+- **Toda partida online tem 5 barras de vida** para os dois. A linha Health Bars some da seleção de personagens e as
+  cápsulas verdes de vida (108 a 112, de +500 a +4000) são retiradas ao preparar a luta.
+- **Ranqueada não tem cápsulas amarelas** (tipo 1 na tabela do jogo, em `0x473b40`): saem no mesmo momento.
+- As listas vêm da tabela do próprio jogo, e a troca é feita igual nos dois jogos e em quem assiste. Fora do online só
+  o L2 muda.
+
+## Replays
+
+Toda partida online jogada ou assistida fica em `replays/AAAAMMDD-HHMMSS.iwr`, na pasta de dados do jogo; as 100 mais
+novas são mantidas. O arquivo não é vídeo: tem o estado inicial, os controles dos dois a cada passo, os resumos do
+estado e as decisões do menu (uns 30 KB por luta). Ver um replay é assistir à partida de novo, calculada pelo jogo e
+conferida com os resumos. Por isso só abre na mesma versão (`NP_VERSION`), e o arquivo pode ser enviado a outra pessoa.
+R1 segurado acelera; START segurado sai. Luta com menos de 5 s não é guardada.
 
 ## Menu depois da luta
 
@@ -150,7 +170,7 @@ Antes do menu principal o jogo pede LOG IN, CREATE ACCOUNT ou PLAY OFFLINE. Depo
 - Dez senhas erradas por endereço ou vinte por conta em 15 min: espera. Cinco contas novas por endereço por hora.
 - Não há e-mail: senha esquecida só o dono do servidor troca (`admin.py senha NOME`).
 - Contas da versão anterior (sem senha) continuam no PC delas; crie a senha em PLAYER PROFILE, PASSWORD, com OLD vazio.
-- Protocolo 5: `REG 5 NOME|SENHA`, `LOGIN 5 NOME|SENHA` (respondem `ID id chave` e `WELCOME`), `HELLO 5 ID CHAVE`;
+- Protocolo 6: `REG 6 NOME|SENHA`, `LOGIN 6 NOME|SENHA` (respondem `ID id chave` e `WELCOME`), `HELLO 6 ID CHAVE`;
   na sessão, `PASSWD velha|nova` e `LOGOUT`.
 
 ### Contra trapaça
@@ -207,3 +227,23 @@ No celular Android (Termux): `Servidor/LEIA-ME.txt`.
 Variáveis de ambiente: `IW_NET_TRACE=arquivo` grava um resumo da memória por passo (compare os dos dois PCs);
 `IW_NET_DUMP=passo,passo` grava a memória inteira nesses passos; `IW_NET_BLOCKS=arquivo` grava um resumo por bloco; `IW_DATA=pasta` separa os dados de duas cópias
 rodando no mesmo PC.
+
+## Celular (Android)
+
+`builder.BuildApk` (launcher: Config > Launcher > Gerar .apk; sem janela: `--build --apk`) compila o mesmo código traduzido
+para arm64 e assina `Jogo Online/Infinite World Online.apk`. O .apk leva o código do jogo: é só de quem tem o disco, nunca
+se publica.
+
+- A nossa parte vem pronta em `Conversor/kit/android` (`infinite-world.apk`: Java e manifesto; `libinfinite-world.a`: o
+  runtime em C). **Mudou algo em `runtime/`, `thor/` ou `thor/android/`? Refaça-a** antes do .apk:
+  `python Conversor/kit/src/thor/android/android_kit.py r8.jar "C:/Program Files/Java/jdk-27"`. Não precisa de NDK nem SDK:
+  os cabeçalhos são os da musl do zig mais `thor/android/include`, e o Java compila com as declarações de `stubs.txt`.
+  O R8 vem de dl.google.com/dl/android/maven2/com/android/tools/r8/8.7.18.
+- `Pad.java` desenha e lê os botões; `MainActivity.java` abre o disco, o teclado (enquanto `g_ses_typing`) e o menu do
+  Voltar; `Net.java` faz o WebSocket com TLS e cifra a chave da conta no cofre do Android (no PC: WinHTTP e DPAPI).
+- O jogo desenha na altura da tela (no máximo 1080). Um controle bluetooth ou USB também funciona.
+- `Android/data/io.github.metalzinhooo.infiniteworld/files` guarda saves, replays, `log.txt` e, para testes, `env.txt`
+  (linhas `IW_...=valor`).
+
+Conferido num realme Note 50 (2024, de entrada): 60 quadros nos menus e na luta; ranqueada inteira contra o PC com o
+mesmo estado final nos dois (ARM e x86 calculam igual).

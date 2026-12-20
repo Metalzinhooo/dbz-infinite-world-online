@@ -418,8 +418,8 @@ def split_server(s):
     return host, int(port or 7780)
 
 
-PROTO = 5                    # NP_VERSION em runtime/netplay.c: o jogo e o servidor precisam do mesmo
-VERSION = '1.1'              # a desta cópia; as publicadas são as tags do GitHub
+PROTO = 6                    # NP_VERSION em runtime/netplay.c: o jogo e o servidor precisam do mesmo
+VERSION = '1.2'              # a desta cópia; as publicadas são as tags do GitHub
 REPO = 'Metalzinhooo/dbz-infinite-world-online'
 REGIONS = (('', '—'), ('SA', 'SA'), ('NA', 'NA'), ('EU', 'EU'), ('AF', 'AF'), ('AS', 'AS'), ('OC', 'OC'))
 
@@ -1061,7 +1061,7 @@ class App:
             self.toast('O jogo fechou com erro (código %d). Veja log.txt na pasta do jogo.' % self.proc.returncode, RED)
 
     # ---- o build
-    def start_build(self, iso):
+    def start_build(self, iso, apk=False):
         if self.busy:
             return
         if builder is None:
@@ -1075,8 +1075,10 @@ class App:
         self.error = None
         self.last_iso = iso
         self.log_lines = []
-        self.stages = [{'title': t, 'state': 'wait', 'n': None} for _, t in builder.STAGES]
-        self.job = job = builder.Build(iso, lambda kind, data: self.mail.put(('build', kind, data)))
+        self.stages = [{'title': t, 'state': 'wait', 'n': None} for _, t in (builder.BuildApk if apk else builder.Build).STAGES]
+        self.apk = None
+        self.last_apk = apk
+        self.job = job = (builder.BuildApk if apk else builder.Build)(iso, lambda kind, data: self.mail.put(('build', kind, data)))
         self.build_t0, self.cancelling = time.time(), False
         self.show('build')
         self._anim_build()
@@ -1091,6 +1093,10 @@ class App:
 
     def build_ok(self, res):
         self.busy = False
+        if self.last_apk:
+            self.apk = res
+            self.show('done')
+            return
         self.state = {'mode': 'online', 'exe': os.path.relpath(res['exe'], LAUNCH), 'iso': self.job.iso, 'seconds': res['seconds'],
                       'compiled': res.get('compiled', 0), 'log': os.path.relpath(res['log'], LAUNCH), 'built': time.strftime('%Y-%m-%d %H:%M')}
         save_json(STATE, self.state)
@@ -1205,6 +1211,9 @@ class App:
             messagebox.showerror('Log', 'O log não está mais em ' + p)
 
     def draw_done(self):
+        if self.apk:
+            self.draw_apk()
+            return
         n, s = self.state['compiled'], self.state['seconds']
         what = 'Nada mudou desde o último build' if not n else '1 arquivo compilado' if n == 1 else '%d arquivos compilados' % n
         y = self.head('Versão ONLINE pronta', '%s, %s. Executável validado e instalado.' % (what, '%d s' % s if s < 60 else '%d min %02d s' % (s // 60, s % 60)), GREEN)
@@ -1218,11 +1227,23 @@ class App:
         self.card(X0, y, CW, 278)
         self.draw_stages(X0 + 24, y + 13, CW - 48)
 
+    def draw_apk(self):
+        y = self.head('Versão para celular pronta', 'Só para você: o .apk leva o código do jogo. Não publique nem mande para ninguém.', GREEN)
+        t = self.txt(X0 + 24, y + 16, 'NO CELULAR', 'tag', MUTED)
+        by = self.para(X0 + 24, y + 36, '1. Copie para o celular o "%s" e o seu .iso.\n2. Abra o .apk no celular e aceite instalar.\n3. Abra o jogo e escolha o .iso. É só na primeira vez.'
+                       % os.path.basename(self.apk['exe']), CW - 48, 'b', TEXT, maxh=120) + 16
+        folder = os.path.dirname(self.apk['exe'])
+        self.buttons(X0 + 24, by, (('Abrir pasta do .apk', lambda: self.open_path(folder), 'pri'), ('Ver log', self.open_log), ('Voltar', lambda: self.show('jogo'))))
+        self.card(X0, y, CW, by + 58 - y, under=t)
+        y = by + 74
+        self.card(X0, y, CW, 278)
+        self.draw_stages(X0 + 24, y + 13, CW - 48)
+
     def draw_failed(self):
         y = self.head('O build parou', 'O jogo instalado antes não foi alterado. O log guarda a saída completa das ferramentas.', RED)
         first = self.txt(X0 + 24, y + 16, 'O QUE ACONTECEU', 'tag', RED)
         by = self.para(X0 + 24, y + 36, self.error or 'Erro sem descrição. Veja o log.', CW - 48, 'b', TEXT, maxh=120) + 16
-        self.buttons(X0 + 24, by, (('Tentar de novo', lambda: self.start_build(self.last_iso), 'pri'), ('Ver log', self.open_log), ('Voltar', lambda: self.show('jogo'))))
+        self.buttons(X0 + 24, by, (('Tentar de novo', lambda: self.start_build(self.last_iso, self.last_apk), 'pri'), ('Ver log', self.open_log), ('Voltar', lambda: self.show('jogo'))))
         self.card(X0, y, CW, by + 58 - y, line='#8A4750', under=first)
         y = by + 74
         self.card(X0, y, CW, 278)
@@ -1487,6 +1508,8 @@ class App:
              self.btns(*([('Usar automática', drop('iso'))] if iso else []), ('Escolher', self.pick))),
             ('Pasta onde procuro .iso', folder or ISO_DIR,
              self.btns(*([('Usar a padrão', drop('iso_dir'))] if folder else []), ('Escolher', lambda: self.pick_dir('iso_dir')), ('Abrir', self.open_iso_dir))),
+            ('Versão para celular', 'Um .apk para Android 9 ou mais novo, com botões na tela. A primeira vez leva uns minutos.',
+             self.btns(('Gerar .apk', lambda: self.start_build(iso or auto, True)))),
         ]
 
     def pick_dir(self, key):
@@ -1602,7 +1625,7 @@ class App:
                   lambda e: end([], 'Não consegui carregar a lista. Confira sua conexão e clique em Atualizar.'))
 
 
-def build_headless(iso):
+def build_headless(iso, apk=False):
     """O mesmo build da janela, no terminal. 0: pronto."""
     if builder is None:
         print('ERRO: rode por Conversor\\DBZ Converter.exe --run launcher.py', file=sys.stderr)
@@ -1612,7 +1635,7 @@ def build_headless(iso):
         if kind == 'log':
             print(data, flush=True)
     try:
-        res = builder.Build(iso, tell).go()
+        res = (builder.BuildApk if apk else builder.Build)(iso, tell).go()
     except builder.BuildError as e:
         print('FALHOU: %s' % e, file=sys.stderr)
         return 1
@@ -1625,6 +1648,7 @@ def main(argv=None):
     p.add_argument('iso_pos', nargs='?', metavar='jogo.iso')
     p.add_argument('--iso')
     p.add_argument('--build', action='store_true', help='compila sem janela e sai')
+    p.add_argument('--apk', action='store_true', help='com --build: o .apk para Android, no lugar do jogo do PC')
     args = p.parse_args(sys.argv[1:] if argv is None else argv)
     iso = args.iso or args.iso_pos
     if args.build:
@@ -1633,7 +1657,7 @@ def main(argv=None):
         if not iso:
             print('ERRO: informe o .iso', file=sys.stderr)
             return 2
-        return build_headless(iso)
+        return build_headless(iso, args.apk)
     try:
         ctypes.WinDLL('shcore').SetProcessDpiAwareness(1)      # (antes da janela: sem isso o Windows a amplia, borrada)
     except (AttributeError, OSError):

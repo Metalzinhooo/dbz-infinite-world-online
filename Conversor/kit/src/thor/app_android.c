@@ -1,16 +1,19 @@
-/* Android app (android/): the game on the top screen (EGL), the touch panel on the bottom one, sound (AAudio). */
+/* Android app (thor/android/): the game's picture (EGL), sound (AAudio), and what goes between it and the app's Java
+   (MainActivity, Net). Built by thor/android/android_kit.py. */
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <aaudio/AAudio.h>
 #include <android/native_window_jni.h>
 #include <jni.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include "rt.h"
-#include "panel.h"
+#include "netses.h"
+#include "android/android.h"
 #include "thor.h"
 
 int iw_main(int argc, char **argv);
@@ -19,7 +22,7 @@ uint32_t pad_script_buttons(void);
 static pthread_mutex_t s_mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_cv = PTHREAD_COND_INITIALIZER;
 
-/* ------------------------------------------------------------------ the top screen
+/* ------------------------------------------------------------------ the picture
    Android takes the window away when the app is left and gives another one back: the game's GL thread lets go of the
    old one (s_drop) and waits. */
 static ANativeWindow *s_win;
@@ -28,11 +31,17 @@ static EGLDisplay s_dpy;
 static EGLConfig s_cfg;
 static EGLContext s_ctx;
 static EGLSurface s_surf;
+static int s_w = THOR_TOP_W, s_h = THOR_TOP_H;   /* the window's, asked for by MainActivity: at most the screen's own */
 static int surface_open(void) {   /* (s_mx held) */
     while (!s_win) pthread_cond_wait(&s_cv, &s_mx);
     s_drop = 0;
     s_surf = eglCreateWindowSurface(s_dpy, s_cfg, s_win, NULL);
     if (s_surf == EGL_NO_SURFACE || !eglMakeCurrent(s_dpy, s_surf, s_surf, s_ctx)) { rt_log("GPU: EGL error %x", eglGetError()); return -1; }
+    if (!s_gl) {                    /* (once: the targets are made for it) */
+        eglQuerySurface(s_dpy, s_surf, EGL_WIDTH, &s_w);
+        eglQuerySurface(s_dpy, s_surf, EGL_HEIGHT, &s_h);
+        rt_log("screen: %d x %d", s_w, s_h);
+    }
     eglSwapInterval(s_dpy, 1);
     return 0;
 }
@@ -60,7 +69,7 @@ int plat_gl_init(void) {
     if (!r) rt_log("GPU: %s, %s", (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION));
     return r;
 }
-void plat_gl_screen(int *w, int *h) { *w = THOR_TOP_W; *h = THOR_TOP_H; }
+void plat_gl_screen(int *w, int *h) { *w = s_w; *h = s_h; }
 void *plat_gl_proc(const char *name) { return (void *)eglGetProcAddress(name); }
 void plat_gl_present(int w, int h) {
     (void)w; (void)h;
@@ -75,7 +84,7 @@ void plat_gl_present(int w, int h) {
     }
     pthread_mutex_unlock(&s_mx);
 }
-#define JNI(name) JNIEXPORT void JNICALL Java_io_github_aynthor_1recomps_infiniteworld_MainActivity_##name
+#define JNI(name) JNIEXPORT void JNICALL Java_io_github_metalzinhooo_infiniteworld_MainActivity_##name
 JNI(top)(JNIEnv *e, jclass k, jobject s) {
     (void)k;
     ANativeWindow *w = s ? ANativeWindow_fromSurface(e, s) : NULL;
@@ -96,44 +105,65 @@ JNI(top)(JNIEnv *e, jclass k, jobject s) {
     if (old) ANativeWindow_release(old);
 }
 
-/* ------------------------------------------------------------------ the bottom screen */
-static pthread_mutex_t s_bmx = PTHREAD_MUTEX_INITIALIZER;
-static ANativeWindow *s_bwin;
-static void *panel_thread(void *arg) {
-    static uint32_t px[PANEL_W * PANEL_H];
-    char iso[600];
-    (void)arg;
-    snprintf(iso, sizeof iso, "%s/disc.iso", getenv("IW_DATA"));
-    panel_open_disc(iso);
-    for (;;) {
-        uint64_t t0 = plat_time_us();
-        pthread_mutex_lock(&s_bmx);
-        if (s_bwin) {
-            panel_draw(px);
-            ANativeWindow_Buffer b;
-            if (!ANativeWindow_lock(s_bwin, &b, NULL)) {
-                for (int y = 0; y < PANEL_H && y < b.height; y++)
-                    memcpy((uint32_t *)b.bits + y * b.stride, px + y * PANEL_W, 4u * (size_t)(b.width < PANEL_W ? b.width : PANEL_W));
-                ANativeWindow_unlockAndPost(s_bwin);
-            }
-        }
-        pthread_mutex_unlock(&s_bmx);
-        uint64_t dt = plat_time_us() - t0;
-        usleep(dt < 30000 ? (useconds_t)(33000 - dt) : 3000);   /* 30 a second */
+/* ------------------------------------------------------------------ Java's help (Net.java), from any of our threads */
+static JavaVM *s_vm;
+static jclass s_java;
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *r) { (void)r; s_vm = vm; return JNI_VERSION_1_6; }
+static JNIEnv *java_in(int *mine) {
+    JNIEnv *e = NULL;
+    *mine = 0;
+    if (!s_vm || !s_java || (*s_vm)->GetEnv(s_vm, (void **)&e, JNI_VERSION_1_6) == JNI_OK) return s_java ? e : NULL;
+    *mine = (*s_vm)->AttachCurrentThread(s_vm, (void *)&e, NULL) == JNI_OK;
+    return *mine ? e : NULL;
+}
+static void java_out(JNIEnv *e, int mine) {
+    if ((*e)->ExceptionCheck(e)) { (*e)->ExceptionDescribe(e); (*e)->ExceptionClear(e); }
+    if (mine) (*s_vm)->DetachCurrentThread(s_vm);
+}
+int android_wss(const char *host) {
+    int mine, fd = -1;
+    JNIEnv *e = java_in(&mine);
+    if (!e) return -1;
+    jmethodID f = (*e)->GetStaticMethodID(e, s_java, "wss", "(Ljava/lang/String;)I");
+    jstring h = f ? (*e)->NewStringUTF(e, host) : NULL;
+    if (h) fd = (*e)->CallStaticIntMethod(e, s_java, f, h);
+    if (h) (*e)->DeleteLocalRef(e, h);
+    java_out(e, mine);
+    return fd;
+}
+static int words(const char *name, const char *in, char *out, size_t max) {
+    int mine, ok = 0;
+    JNIEnv *e = java_in(&mine);
+    if (!e) return 0;
+    jmethodID f = (*e)->GetStaticMethodID(e, s_java, name, "(Ljava/lang/String;)Ljava/lang/String;");
+    jstring a = f ? (*e)->NewStringUTF(e, in) : NULL, r = a ? (*e)->CallStaticObjectMethod(e, s_java, f, a) : NULL;
+    if (r && !(*e)->ExceptionCheck(e)) {
+        const char *t = (*e)->GetStringUTFChars(e, r, NULL);
+        ok = t && strlen(t) < max;
+        if (ok) strcpy(out, t);
+        if (t) (*e)->ReleaseStringUTFChars(e, r, t);
     }
-    return NULL;
+    if (r) (*e)->DeleteLocalRef(e, r);
+    if (a) (*e)->DeleteLocalRef(e, a);
+    java_out(e, mine);
+    return ok;
 }
-JNI(bottom)(JNIEnv *e, jclass k, jobject s) {
+int android_seal(const char *text, char *out, size_t max) { return words("seal", text, out, max); }
+int android_unseal(const char *hex, char *out, size_t max) { return words("unseal", hex, out, max); }
+
+/* ------------------------------------------------------------------ writing, and the line of an online match */
+JNIEXPORT jboolean JNICALL Java_io_github_metalzinhooo_infiniteworld_MainActivity_typing(JNIEnv *e, jclass k) { (void)e; (void)k; return g_ses_typing != 0; }
+JNIEXPORT jstring JNICALL Java_io_github_metalzinhooo_infiniteworld_MainActivity_hud(JNIEnv *e, jclass k) {
+    char t[160];
     (void)k;
-    pthread_mutex_lock(&s_bmx);
-    if (s_bwin) ANativeWindow_release(s_bwin);
-    s_bwin = s ? ANativeWindow_fromSurface(e, s) : NULL;
-    if (s_bwin) ANativeWindow_setBuffersGeometry(s_bwin, PANEL_W, PANEL_H, WINDOW_FORMAT_RGBA_8888);
-    pthread_mutex_unlock(&s_bmx);
+    return (*e)->NewStringUTF(e, ses_hud(t, sizeof t) ? t : "");
 }
-JNI(touch)(JNIEnv *e, jclass k, jfloat x, jfloat y) {
-    (void)e; (void)k;
-    panel_touch((int)(x * PANEL_W), (int)(y * PANEL_H));
+JNI(type)(JNIEnv *e, jclass k, jstring s) {
+    (void)k;
+    const char *t = g_ses_typing ? (*e)->GetStringUTFChars(e, s, NULL) : NULL;
+    if (!t) return;
+    ses_type(t);
+    (*e)->ReleaseStringUTFChars(e, s, t);
 }
 
 /* ------------------------------------------------------------------ sound */
@@ -177,7 +207,7 @@ static volatile uint32_t s_buttons, s_sticks = 0x80808080u;   /* right x, right 
 static volatile uint32_t s_tap, s_tap_until;   /* a press shorter than a picture still counts */
 uint32_t plat_pad_buttons(void) {
     uint32_t t = (int32_t)(s_tap_until - (uint32_t)(plat_time_us() / 1000)) > 0 ? s_tap : 0;
-    return s_buttons | t | panel_buttons() | pad_script_buttons();
+    return s_buttons | t | pad_script_buttons();
 }
 void plat_pad_sticks(uint8_t out[4]) { uint32_t v = s_sticks; memcpy(out, &v, 4); }
 JNI(pad)(JNIEnv *e, jclass k, jint b, jint st) {
@@ -189,7 +219,11 @@ JNI(pad)(JNIEnv *e, jclass k, jint b, jint st) {
 
 /* ------------------------------------------------------------------ the game's thread */
 void thor_fatal_text(void) {
-    panel_message("GAME STOPPED", "See log.txt");
+    int mine;
+    JNIEnv *e = java_in(&mine);
+    jmethodID f = e ? (*e)->GetStaticMethodID(e, s_java, "trouble", "(Ljava/lang/String;)V") : NULL;
+    if (f) (*e)->CallStaticVoidMethod(e, s_java, f, (*e)->NewStringUTF(e, "Os detalhes est\xc3\xa3o em log.txt."));
+    if (e) java_out(e, mine);
     for (;;) pause();
 }
 static void *game_thread(void *arg) {
@@ -199,8 +233,9 @@ static void *game_thread(void *arg) {
     thor_fatal_text();
     return NULL;
 }
-JNI(start)(JNIEnv *e, jclass k, jstring data, jint disc, jstring script) {
-    (void)k;
+JNI(start)(JNIEnv *e, jclass k, jstring data, jint disc) {
+    s_java = (*e)->NewGlobalRef(e, k);
+    signal(SIGPIPE, SIG_IGN);           /* (a connection the other end closed is told by send) */
     const char *d = (*e)->GetStringUTFChars(e, data, NULL);
     setenv("IW_DATA", d, 1);
     {   /* <data>/env.txt: KEY=VALUE lines, as the PC's environment (tests, logs) */
@@ -215,17 +250,10 @@ JNI(start)(JNIEnv *e, jclass k, jstring data, jint disc, jstring script) {
         if (f) fclose(f);
     }
     (*e)->ReleaseStringUTFChars(e, data, d);
-    if (script) {   /* (tests) */
-        const char *p = (*e)->GetStringUTFChars(e, script, NULL);
-        setenv("IW_PAD_SEQ", p, 1);
-        (*e)->ReleaseStringUTFChars(e, script, p);
-    }
     g_thor_disc = disc;
-    panel_message("DRAGON BALL Z", "Starting");
     pthread_attr_t at;
     pthread_t t;
     pthread_attr_init(&at);
     pthread_attr_setstacksize(&at, 16u << 20);
     pthread_create(&t, &at, game_thread, NULL);
-    pthread_create(&t, NULL, panel_thread, NULL);
 }

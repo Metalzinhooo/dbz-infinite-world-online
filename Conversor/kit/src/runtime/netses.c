@@ -239,7 +239,8 @@ int ses_hud(char *out, int max) {
     else if (np_watching()) {
         if (!np_in_fight()) from = np_step();
         uint32_t s = (np_step() - from) / 60u;
-        snprintf(out, (size_t)max, "%s VS %s   %u:%02u   %d WATCHING   HOLD START TO LEAVE", np_player(0), np_player(1), s / 60u, s % 60u, n);
+        if (np_replaying()) snprintf(out, (size_t)max, "%s   %s VS %s   %u:%02u   R1: FASTER   HOLD START TO LEAVE", np_replay_fast() ? "REPLAY >>" : "REPLAY", np_player(0), np_player(1), s / 60u, s % 60u);
+        else snprintf(out, (size_t)max, "%s VS %s   %u:%02u   %d WATCHING   HOLD START TO LEAVE", np_player(0), np_player(1), s / 60u, s % 60u, n);
     } else {
         if (g_ses_show_ping && np_ping_ms() >= 0) at = snprintf(out, (size_t)max, "%d MS", np_ping_ms());
         if (n > 0) snprintf(out + at, (size_t)(max - at), "%s%d WATCHING", at ? "   " : "", n);

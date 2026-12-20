@@ -6,7 +6,7 @@
  * then the covers go and both fighters are there to be seen. Who watches a match sees both sides.
  *
  * A side's work (tasks 0x2b9c60 and 0x2b9fd0): + 0 what it is at, + 2 is 1 once it is done, + 4 the fighter, + 5 the
- * colours, + 7 which side, + 0x3c its window (normal, custom; health bars; time limit), 0: closed.
+ * colours, + 7 which side, + 0x3c its window (normal, custom, skill edit, health bars, time limit), 0: closed.
  */
 #include "online_gfx.h"
 #ifdef IW_ONLINE_MENU
@@ -25,14 +25,34 @@ FN(F_001b81c0);          /* draws a sprite */
 static struct { uint32_t work, step, block; float open; } s_cs;
 static uint32_t s_work[2], s_step[2];
 
-/* (0x5d7f94: each side's health bars as the fight takes them, 3 at first; its window's work + 6: as it shows them) */
+/* (0x5d7f94: each side's health bars as the fight takes them, 3 at first; its window's work + 6: as it shows them)
+   A match online has five for everybody (balance.c). */
 void secret_side(int side, uint32_t work, uint32_t step) {
     s_work[side] = work, s_step[side] = step;
-    if (!netplay_active() || !np_one_fight()) return;
-    /* a fight that the server pairs: the same bars for both, as neither sees what the other one sets */
+    if (!netplay_active()) return;
     uint32_t win = rd(work + 0x3cu), w = win ? rd(win + 0x30u) : 0;
-    og_m[0x5d7f94u + (uint32_t)side] = 3;
-    if (w) og_m[adr(w + 6u)] = 3;
+    og_m[0x5d7f94u + (uint32_t)side] = ONLINE_BARS;
+    if (w) og_m[adr(w + 6u)] = ONLINE_BARS;
+}
+
+/* Nor has that window, online, its row of health bars (3): 0x2bf040 says where the cursor, moved to a row, goes on to
+   (its work, 1 up); 0x2bf410 draws the window, leaving out the sprites that are not there. (config/hle.txt) */
+#define BARS_ROW 3
+FN(F_002bf040);
+FN(F_002bf410);
+void hle_options_row(CPU *restrict c, uint8_t *restrict m) {
+    uint32_t w = adr(gpr(c, 4));
+    if (netplay_active() && m[w] == BARS_ROW) m[w] = gpr(c, 5) ? BARS_ROW - 1 : BARS_ROW + 1;
+    F_002bf040(c, m);
+}
+void hle_options_draw(CPU *restrict c, uint8_t *restrict m) {
+    static const uint8_t k_bars[] = {0x1c, 0x20, 0x24, 0x34, 0x38, 0x40, 0x44, 0x48, 0x4c, 0x50, 0x54, 0x58, 0x5c};   /* the row and its name, the arrows, the bars */
+    uint32_t w = gpr(c, 4), was[sizeof k_bars];
+    og_m = m;
+    if (!netplay_active()) { F_002bf410(c, m); return; }
+    for (unsigned i = 0; i < sizeof k_bars; i++) was[i] = rd(w + k_bars[i]), wr(w + k_bars[i], 0);
+    F_002bf410(c, m);
+    for (unsigned i = 0; i < sizeof k_bars; i++) wr(w + k_bars[i], was[i]);
 }
 
 /* a side's fighter is not drawn at all while it is covered: some are larger than any cover */

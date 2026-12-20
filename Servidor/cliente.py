@@ -27,9 +27,9 @@ class Client:
     async def login(self):
         r, w = await self.dial()
         if self.pid:
-            w.write(('HELLO 5 %s %s\n' % (self.pid, self.token)).encode())
+            w.write(('HELLO 6 %s %s\n' % (self.pid, self.token)).encode())
         else:
-            w.write(('%s 5 %s|%s\n' % (self.how, self.name, self.password)).encode())
+            w.write(('%s 6 %s|%s\n' % (self.how, self.name, self.password)).encode())
             got = (await get(r)).split(' ')
             if got[0] != 'ID':
                 raise ValueError(' '.join(got))
