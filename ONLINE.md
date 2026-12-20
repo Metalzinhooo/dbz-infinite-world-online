@@ -265,6 +265,13 @@ sombreado, contorno e sombra. É só desenho; a luta e a sincronia não mudam.
   da luta (`GO`), então o adversário vê o mesmo. A luta com marcas diferentes continua igual nos dois lados.
 - Preços em `Servidor/config.json` (`loja`); mais caro quanto mais detalhado.
 
+## Versão e atualização
+
+O jogo e o servidor falam o mesmo protocolo (`NP_VERSION` em `runtime/netplay.c`, `PROTO` em `Servidor/salas.py`, `PROTO` em
+`launcher.py`). Quando uma versão muda a luta ou a conversa com o servidor, os três sobem juntos: quem ficou para trás recebe
+`ERR VERSION` e o jogo mostra "Seu jogo está desatualizado. Atualize no launcher." sem entrar no online. O launcher procura sozinho,
+ao abrir, a release mais nova do GitHub e pergunta uma vez se abre a página (depois só lembra na barra do título).
+
 ## Mouse
 
 `runtime/pointer.c` transforma o mouse em apertos de botão para qualquer tela do jogo (menus, rodas de lutadores, mapa,

@@ -1093,7 +1093,7 @@ void np_forget_account(void) {
 }
 static const char *login_no(const char *l) {
     static const struct { const char *word, *say; } k[] = {
-        {"VERSION", "Your game is out of date.\nBuild it again!"}, {"BANNED", "This account is banned."}, {"MANY", "Too many new accounts.\nTry again in an hour."},
+        {"VERSION", "Your game is out of date.\nUpdate it in the launcher."}, {"BANNED", "This account is banned."}, {"MANY", "Too many new accounts.\nTry again in an hour."},
         {"TAKEN", "Somebody already has\nthat name."}, {"NAME", "That name won't do."}, {"WEAK", "That password is too easy:\n8 to 24, not your name."},
         {"WRONG", "Wrong name or password."}, {"LOGIN", "Log in to your account."}, {"BUSY", "The server is full.\nTry again soon."}};
     static char t[64];

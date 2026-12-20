@@ -357,7 +357,7 @@ static void card(const SesBlock *b, int full) {
         side(T_GREY, NULL, ses_state() < 0 ? "OFFLINE" : "LOADING%.*s", DOTS);
         if (ses_state() < 0) {
             char e[96];
-            snprintf(e, sizeof e, "%s", ses_error());
+            snprintf(e, sizeof e, "%s", tr(ses_error()));
             char *two = strchr(e, '\n');
             if (two) *two++ = 0;
             side(T_RED, NULL, "%s", e);

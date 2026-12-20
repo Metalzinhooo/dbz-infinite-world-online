@@ -1,4 +1,5 @@
 /* English, português, español, français, Deutsch, italiano: a line a text (runtime/lang.c includes it) */
+{"Your game is out of date.\nUpdate it in the launcher.", "Seu jogo está desatualizado.\nAtualize no launcher.", "Tu juego está desactualizado.\nActualízalo en el launcher.", "Votre jeu est périmé.\nMettez-le à jour dans le launcher.", "Dein Spiel ist veraltet.\nAktualisiere es im Launcher.", "Il tuo gioco è obsoleto.\nAggiornalo nel launcher."},
 {"UNRANKED", "SEM PATENTE", "SIN RANGO", "SANS RANG", "OHNE RANG", "SENZA GRADO"},
 {"%d DAYS", "%d DIAS", "%d DÍAS", "%d JOURS", "%d TAGE", "%d GIORNI"},
 {"%d HOURS", "%d HORAS", "%d HORAS", "%d HEURES", "%d STD.", "%d ORE"},

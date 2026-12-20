@@ -547,6 +547,7 @@ class App:
         self.root.after(10, self.to_taskbar)
         self.listen()
         self.watch()
+        self.root.after(1500, lambda: self.work(newer_release, self.found_update, lambda e: None))   # (sem internet: fica quieto)
 
     # ---- medidas e desenho
     def px(self, v):
@@ -1419,6 +1420,17 @@ class App:
         self.canvas.itemconfig(dot, text='conectando…', fill=DIM)
         say('', DIM, False)
         self.work(lambda: ask_server(server), good, bad)
+
+    def found_update(self, v):
+        """Ao abrir: a versão nova avisa sozinha, uma vez; depois, só um lembrete na barra. Quem está atrás não entra online (o jogo diz)."""
+        if not v:
+            return
+        if self.state.get('avisada') == v:
+            return self.toast('Saiu a %s: Configurações > Procurar atualização.' % v, HOT)
+        self.state['avisada'] = v
+        save_json(STATE, self.state)
+        if messagebox.askyesno('Atualização', 'Saiu a versão %s do launcher.\nQuem está numa versão mais antiga não consegue jogar online.\n\nAbrir a página para baixar?' % v):
+            os.startfile('https://github.com/%s/releases' % REPO)
 
     def check_update(self):
         i, button = self.update_id, self.update_btn
