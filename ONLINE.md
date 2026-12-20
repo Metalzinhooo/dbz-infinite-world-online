@@ -52,7 +52,20 @@ As funções originais continuam rodando; o código novo só as envolve (`__wrap
 
 Rollback exige salvar e restaurar o jogo inteiro várias vezes por quadro. Aqui o estado são 32 MB de memória mais as
 pilhas nativas das threads, a fila da placa de vídeo e o som, que não podem ser restaurados. Então é passo a passo
-(lockstep) com atraso fixo: o servidor escolhe o atraso pela medida do ping dos dois (3 a 12 passos).
+(lockstep) com atraso fixo: o servidor escolhe o atraso pelo ping típico dos dois, com três passos de folga (3 a 12 passos).
+
+### Ligação direta (UDP)
+
+Pelo túnel, um pacote perdido segura todos os que vêm depois (TCP): medido, 35 ms no normal e picos de 200 a 370 ms, e
+nesses picos a luta parava. Por isso cada controle vai por dois caminhos: pelo servidor, como sempre (ele confere tudo e
+guarda para quem assiste), e direto ao outro jogador por UDP, junto com os últimos que ainda não foram confirmados. Vale
+o que chegar primeiro. Os endereços se descobrem por STUN (Cloudflare e Google) e vão ao rival pela conexão da partida
+(`M_PEER`, só se o servidor disser que repassa: bit 8 do GO). Roteadores que não deixam: continua só pelo servidor.
+Um jogo nunca passa mais de 30 passos do que o servidor já tem, para as decisões dele chegarem a tempo.
+
+O rival recebe o IP do jogador. Desliga em ONLINE > SETTINGS > DIRECT LINK (`direct=0` em online.txt). Teste em rede
+simulada (17 ms por trecho, travadas de TCP): 42 a 58 passos/s sem, 59 a 60 com, mesmo perdendo 5% dos pacotes UDP.
+O registro diz se abriu ("the direct way ... is open") e, no fim, quantos passos esperaram.
 
 ### Queda e volta
 
@@ -227,6 +240,19 @@ No celular Android (Termux): `Servidor/LEIA-ME.txt`.
 Variáveis de ambiente: `IW_NET_TRACE=arquivo` grava um resumo da memória por passo (compare os dos dois PCs);
 `IW_NET_DUMP=passo,passo` grava a memória inteira nesses passos; `IW_NET_BLOCKS=arquivo` grava um resumo por bloco; `IW_DATA=pasta` separa os dados de duas cópias
 rodando no mesmo PC.
+
+## Skins (teste)
+
+`runtime/skins.c` troca a cor das roupas na textura já decodificada, reconhecida pelo hash do envio. `runtime/skins3d.c`
+acrescenta peças 3D: no caminho das palavras VIF, junta as tiras do cabelo num ponto (some) e põe as do capacete depois das
+da camisa, na posição da cabeça daquele quadro. Os programas do próprio jogo desenham tudo, com sombreado, contorno e sombra.
+É só desenho, neste computador; a luta e a sincronia não mudam.
+
+Há duas, para a primeira roupa do Goku (launcher: Vídeo do jogo > Skin de teste): `IW_SKIN=1` preto e dourado, `IW_SKIN=2`
+astronauta. Ao virar Super Saiyajin, a roupa volta à do jogo e o capacete sai: são outras texturas e outro cabelo.
+
+Para virar prêmio falta: o servidor guardar de quem é cada uma e mandá-la na partida, para o adversário ver; a escolha no
+jogo; as outras formas; e separar os lados quando os dois usam a mesma roupa.
 
 ## Celular (Android)
 

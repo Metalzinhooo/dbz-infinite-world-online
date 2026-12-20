@@ -86,8 +86,8 @@ OPTIONS = (
      (('edges', 'Nas bordas'), ('middle', 'No centro'), ('stretched', 'Esticadas'))),
     ('env', 'IW_GRADE', 'Cores', 'Realçadas: mais contraste e saturação que no PS2.',
      (('1', 'Realçadas'), ('0', 'Originais'))),
-    ('file', 'aura_glow', 'Brilho do Aura Burst', 'O clarão escuro sobre o lutador. Sem ele, fica só a aura.',
-     (('game', 'Ligado'), ('off', 'Desligado'))),
+    ('env', 'IW_SKIN', 'Skin de teste', 'A primeira roupa do Goku, só na forma normal. Só você vê.',
+     (('0', 'Nenhuma'), ('1', 'Preto e dourado'), ('2', 'Astronauta'))),
 )
 
 

@@ -25,6 +25,7 @@ int np_waited(int *others);                              /* seconds in the queue
 const char *np_code(void);                               /* our room's code at the server, "": it has none yet */
 const char *np_player(int i);                            /* (watching) the two names */
 const char *np_side_name(int side);                      /* who is 1P (0) and 2P (1) */
+void np_direct(int on);   /* the pads straight to the other player too (the default) */
 void np_near(int on);                                    /* the queues: rivals of this player's region only */
 const char *np_mid(void);                                /* the match's number at the server */
 int np_watching(void);

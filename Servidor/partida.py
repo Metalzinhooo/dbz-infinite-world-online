@@ -13,8 +13,8 @@ from decisao import CHANGE, REMATCH, Vote
 from rede import CHUNK
 
 log = logging.getLogger('salas')
-HELLO, PING, PONG, READY, REGION, GO, PAD, HASH, BYE, RESULT, FIGHT, RESUME, SPADS, VOTE, BOARD, DECIDE, SAY = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 64
-CLIENT = {HELLO: 64, PING: 8, PONG: 8, READY: 0, REGION: 0x4100, GO: 0, PAD: 12, HASH: 8, BYE: 0, RESULT: 28, FIGHT: 8, RESUME: 8, VOTE: decisao.VOTE.size}
+HELLO, PING, PONG, READY, REGION, GO, PAD, HASH, BYE, RESULT, FIGHT, RESUME, SPADS, VOTE, BOARD, DECIDE, PEER, SAY = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 64
+CLIENT = {HELLO: 64, PING: 8, PONG: 8, READY: 0, REGION: 0x4100, GO: 0, PAD: 12, HASH: 8, BYE: 0, RESULT: 28, FIGHT: 8, RESUME: 8, VOTE: decisao.VOTE.size, PEER: 20}
 RESULT_F = struct.Struct('<IIIffhhbBh')       # passo, passos da luta, resumo, vida 1P e 2P, personagens, vencedor, tipo, cenario
 SILENT_S = 20
 NONE_PAD = b'\0\0\0\0\x80\x80\x80\x80'
@@ -61,7 +61,8 @@ class Match:
             self.finish(absent[0] if len(absent) == 1 else -1, 'ausente')
 
     def flags(self):
-        return self.one_fight | (self.kind == 'R') << 1 | self.votes << 2
+        # (8: este servidor passa PEER, o endereco de um jogo para o outro: os controles vao tambem direto, por UDP)
+        return self.one_fight | (self.kind == 'R') << 1 | self.votes << 2 | 8
 
     def line_go(self, side):
         o = self.players[1 - side]

@@ -3222,11 +3222,21 @@ static int vif_idiom(const uint32_t *w, uint32_t count) {
     return 0;
 }
 /* (the draw thread's sampled place: its VIF commands told from the rest of a queue entry's handling) */
+static void vif_words(const uint32_t *w, uint32_t count) {
+    if (!vif_idiom(w, count))
+        vif_body(w, count);
+}
 static void vif(const uint32_t *w, uint32_t count) {
     uint8_t was = g_draw_where;
     g_draw_where = DRW_PARSE;
-    if (!vif_idiom(w, count))
-        vif_body(w, count);
+#ifdef IW_THOR
+    extern int skin_vif(const uint32_t *w, uint32_t count, void (*emit)(const uint32_t *w, uint32_t n));   /* (runtime/skins3d.c) */
+    if (skin_vif(w, count, vif_words)) {
+        g_draw_where = was;
+        return;
+    }
+#endif
+    vif_words(w, count);
     g_draw_where = was;
 }
 
@@ -3759,6 +3769,11 @@ void GsRef_Vif1(const uint32_t *w, uint32_t count) {
 /* (gs.c: the VIF waiting for no data, so that a DMA tag's two NOP codes may be passed over unseen: ~4 tags without
    data an object of the effects' kind, each a call through vif before) */
 int GsRef_Vif1Idle(void) {
+#ifdef IW_THOR
+    extern int skin_vif_waits(void);
+    if (skin_vif_waits())
+        return 0;
+#endif
     return (s_vif_direct | s_vif_need) == 0;
 }
 

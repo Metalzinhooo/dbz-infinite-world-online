@@ -812,6 +812,10 @@ static int texture_slot(uint64_t t0, uint64_t texa) {
         s->patched = tex_patch_decoded(o->pixels, tw, th);
     }
 #ifdef IW_THOR
+    if (bits <= 8) {   /* (runtime/skins.c) */
+        extern void skin_texture(uint64_t hash, uint32_t *px, uint32_t n);
+        skin_texture(Gs_TextureUploadHash(t0), o->pixels, tw * th);
+    }
     if (bits == 8 && tw == 512 && th == 256 && Gs_TextureUploadHash(t0) == 0xf7e0957ebd7f8bddull) {
         /* (Budokai 4's title: a picture the mod emptied, its colour left to whatever palette was there before) */
         memset(o->pixels, 0, (size_t)tw * th * 4);
@@ -832,7 +836,7 @@ static int texture_slot(uint64_t t0, uint64_t texa) {
             uint64_t hh = 1469598103934665603ull;
             for (uint32_t k = 0; k < tw * th; k++) hh = (hh ^ o->pixels[k]) * 1099511628211ull;
             char fn[512];
-            snprintf(fn, sizeof fn, "%s/%016llx_%ux%u_slot%d_tbp%04x_psm%02x_cbp%04x_tbw%u.pam", dir, (unsigned long long)hh, tw, th,
+            snprintf(fn, sizeof fn, "%s/%016llx_%016llx_%ux%u_slot%d_tbp%04x_psm%02x_cbp%04x_tbw%u.pam", dir, (unsigned long long)Gs_TextureUploadHash(t0), (unsigned long long)hh, tw, th,
                      free_slot, tbp, psm, cbp, tbw);
             FILE *f = fopen(fn, "rb");
             if (!f && (f = fopen(fn, "wb"))) {

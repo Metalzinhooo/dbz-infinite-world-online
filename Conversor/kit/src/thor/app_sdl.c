@@ -368,6 +368,9 @@ static void read_controls(void) {
     if (k[SDL_SCANCODE_D]) st[2] = 255;
     if (k[SDL_SCANCODE_W]) st[3] = 0;
     if (k[SDL_SCANCODE_S]) st[3] = 255;
+    static int script = -1;                   /* (a test's pads: not whoever is playing another game here) */
+    if (script < 0) script = getenv("IW_PAD_SEQ") != NULL;
+    if (script) b = 0, memset(st, 0x80, 4);
     uint32_t v;
     memcpy(&v, st, 4);
     s_sticks = v;

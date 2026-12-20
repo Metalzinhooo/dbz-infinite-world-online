@@ -68,7 +68,7 @@ class Player:
         self.pid, self.name, self.region, self.ip = row['id'], row['name'], row['region'], ip
         self.session = self.lobby = self.match = self.seat = self.watching = None
         self.blocked, self.rank, self.level, self.rtt, self.conns = set(), -1, 0, 0, 0
-        self.last_rival, self.last_at = '', 0
+        self.last_rival, self.last_at, self.seen = '', 0, []
 
     def occupied(self):
         return bool(self.match or self.seat or self.watching)
@@ -250,9 +250,9 @@ class Server:
         p.rank, p.level = self.bank.rank(r['rp'])[:2] if r and r['placed'] else (-1, r['games'] if r else 0)
 
     def delay_for(self, a, b, least=0):
-        """O atraso dos controles: metade do ida e volta dos dois ate aqui, e dois quadros de folga."""
+        """O atraso dos controles: metade do ida e volta tipico dos dois ate aqui, e tres quadros de folga."""
         c = self.cfg['partida']
-        return max(c['atraso_min'], least, min(c['atraso_max'], int((a.rtt + b.rtt) / 2 / 16.68) + 2))
+        return max(c['atraso_min'], least, min(c['atraso_max'], int((a.rtt + b.rtt) / 2 / 16.68) + 3))
 
     # ---- a espera por uma partida
     async def attend(self, conn, seat, every=lambda: ''):
@@ -280,7 +280,8 @@ class Server:
                     text = reading.result()                       # (quem saiu ou calou: excecao)
                     if text.startswith('T ') and text[2:] in sent:
                         rtt = max(1, (now - sent.pop(text[2:])) * 1000)   # (0: ainda sem medida)
-                        p.rtt = rtt if not p.rtt else min(rtt, p.rtt * 1.3)
+                        p.seen = (p.seen + [rtt])[-9:]            # (a do meio: nem a melhor, que nao se repete, nem um pico)
+                        p.rtt = sorted(p.seen)[len(p.seen) // 2]
                     if text == 'READY' and go:
                         return go
                     reading = asyncio.ensure_future(line(conn.r, QUIET_S))

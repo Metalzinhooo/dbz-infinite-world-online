@@ -37,6 +37,10 @@ JOGAR ONLINE (menu principal > ONLINE, a última opção)
 - RANKING, PLAYER PROFILE, FRIENDS, SETTINGS: ranking, histórico, amigos,
   nome, região e atraso dos controles.
 
+LIGAÇÃO DIRETA: os controles vão direto de um jogador ao outro, para a luta não
+travar. O jogo do adversário recebe o seu endereço IP. Para desligar:
+ONLINE > SETTINGS > DIRECT LINK.
+
 REGRAS: o poder do L2 (Aura Burst) foi removido do jogo inteiro. Online
 todos têm 5 barras de vida, sem cápsulas verdes de vida; na ranqueada
 também não há cápsulas amarelas.

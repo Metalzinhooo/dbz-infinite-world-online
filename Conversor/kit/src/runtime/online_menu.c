@@ -52,8 +52,8 @@ FN(F_00134e50);          /* the game's heap: (size, 0, 0, 0); what a screen take
 enum { B_HELP = 1, B_START = 8, B_UP = 0x10, B_RIGHT = 0x20, B_DOWN = 0x40, B_LEFT = 0x80, B_BACK = 0x1000, B_OK = 0x4000 };
 
 /* ---- what the player set: online.txt in the data folder ---- */
-static struct { char name[NP_NAME]; char addr[16], server[64], title[16], region[4]; int port, delay, visible, matches, near_only, ping, loaded; } s_set =
-    {"PLAYER", "192.168.0.2", NP_SERVER, "", "", NP_PORT, 3, 1, 0, 0, 1, 0};
+static struct { char name[NP_NAME]; char addr[16], server[64], title[16], region[4]; int port, delay, visible, matches, near_only, ping, direct, loaded; } s_set =
+    {"PLAYER", "192.168.0.2", NP_SERVER, "", "", NP_PORT, 3, 1, 0, 0, 1, 1, 0};
 
 static void set_path(char *p, size_t n) { snprintf(p, n, "%s/online.txt", plat_data_dir()); }
 static void set_use(void) {
@@ -61,6 +61,7 @@ static void set_use(void) {
     np_delay(s_set.delay);
     np_server(s_set.server);
     np_near(s_set.near_only);
+    np_direct(s_set.direct);
     g_ses_show_ping = s_set.ping;
 }
 static void set_load(void) {
@@ -83,6 +84,7 @@ static void set_load(void) {
         else if (!strcmp(k, "matches")) s_set.matches = atoi(v);
         else if (!strcmp(k, "near")) s_set.near_only = atoi(v) != 0;
         else if (!strcmp(k, "ping")) s_set.ping = atoi(v) != 0;
+        else if (!strcmp(k, "direct")) s_set.direct = atoi(v) != 0;
     }
     if (f) fclose(f);
     if (s_set.port < 1024 || s_set.port > 65535) s_set.port = NP_PORT;
@@ -95,8 +97,8 @@ static void set_save(void) {
     set_path(p, sizeof p);
     FILE *f = fopen(p, "w");
     if (!f) { rt_log("online: %s could not be written", p); return; }
-    fprintf(f, "name=%s\naddress=%s\nport=%d\ndelay=%d\nvisible=%d\nmatches=%d\nroom=%s\nnear=%d\nping=%d\nregion=%s\nserver=%s\n", s_set.name, s_set.addr, s_set.port,
-            s_set.delay, s_set.visible, s_set.matches, s_set.title, s_set.near_only, s_set.ping, s_set.region, s_set.server);
+    fprintf(f, "name=%s\naddress=%s\nport=%d\ndelay=%d\nvisible=%d\nmatches=%d\nroom=%s\nnear=%d\nping=%d\ndirect=%d\nregion=%s\nserver=%s\n", s_set.name, s_set.addr, s_set.port,
+            s_set.delay, s_set.visible, s_set.matches, s_set.title, s_set.near_only, s_set.ping, s_set.direct, s_set.region, s_set.server);
     fclose(f);
     set_use();
 }
@@ -138,7 +140,7 @@ enum { PG_NONE, PG_ONLINE, PG_FIND, PG_ROOM, PG_WAIT, PG_JOIN, PG_ADDR, PG_PASS,
        PG_RESULT, PG_LOBBIES, PG_LMAKE, PG_LOBBY, PG_STATION, PG_PEOPLE, PG_CHALS, PG_CHAL, PG_CHAT, PG_WATCH, PG_SETTINGS,
        PG_LOGIN, PG_SIGN, PG_NEWPASS, PG_REPLAYS, PG_REPLAY };
 /* what a row does */
-enum { A_NO, A_BACK, A_PAGE, A_RANKED, A_QUICK, A_HOST, A_NET, A_LAN, A_EDIT, A_PUBLIC, A_DELAY, A_PORT, A_NEAR, A_PING, A_REGION, A_CODE, A_ADDR, A_PASS,
+enum { A_NO, A_BACK, A_PAGE, A_RANKED, A_QUICK, A_HOST, A_NET, A_LAN, A_EDIT, A_PUBLIC, A_DELAY, A_PORT, A_NEAR, A_PING, A_DIRECT, A_REGION, A_CODE, A_ADDR, A_PASS,
        A_CANCEL, A_PLAYER, A_TITLE, A_TOP_REGION, A_TOP_SEASON, A_TOP_PAGE, A_TOP_AT, A_LOBBY, A_INVITED, A_LPRIVATE, A_LSIZE, A_LMAKE, A_LLEAVE, A_STATION,
        A_MODE, A_SPRIVATE, A_WINS, A_SIT, A_STAND, A_WATCH, A_CHALLENGE, A_PRIVATE, A_PENDING, A_ACCEPT, A_REFUSE, A_WITHDRAW, A_INVITE, A_FRIEND, A_BLOCK,
        A_SILENCE, A_KICK, A_SAY, A_SIGN, A_ENTER, A_OFFLINE, A_NEWPASS, A_LOGOUT, A_REPLAY, A_RSEE, A_RDEL };
@@ -928,6 +930,7 @@ static void page_layout(void) {
         TITLE("SETTINGS");
         row(OT_SMALL, A_NEAR, 0, "Who the queues may\npair you with.", "RIVALS  < %s >", s_set.near_only ? "MY REGION" : "ANY");
         row(OT_SMALL, A_PING, 0, "The connection's speed,\nin lists and in fights.", "SHOW PING  < %s >", s_set.ping ? "ON" : "OFF");
+        row(OT_SMALL, A_DIRECT, 0, "Faster fights, but the rival's\ngame learns your address.", "DIRECT LINK  < %s >", s_set.direct ? "ON" : "OFF");
         row(OT_SMALL, A_DELAY, 0, "Steps from button to move,\nin rooms of yours.", "DELAY  < %d >", s_set.delay);
         row(OT_SMALL, A_PORT, 0, "The port your room opens on.", "PORT  < %d >", s_set.port);
         BACK_ROW;
@@ -1033,7 +1036,7 @@ static int act(const Row *r, int by) {     /* by: left -1, right 1, pressed 0; w
     int one = by ? by : 1;
     if (by)                                  /* (the rows with a value) */
         switch (r->act) {
-        case A_PUBLIC: case A_DELAY: case A_PORT: case A_NEAR: case A_PING: case A_REGION: case A_TOP_REGION: case A_TOP_SEASON: case A_TOP_PAGE: case A_TOP_AT:
+        case A_PUBLIC: case A_DELAY: case A_PORT: case A_NEAR: case A_PING: case A_DIRECT: case A_REGION: case A_TOP_REGION: case A_TOP_SEASON: case A_TOP_PAGE: case A_TOP_AT:
         case A_LPRIVATE: case A_LSIZE: case A_MODE: case A_SPRIVATE: case A_WINS: case A_PRIVATE: break;
         default: return 0;
         }
@@ -1075,6 +1078,7 @@ static int act(const Row *r, int by) {     /* by: left -1, right 1, pressed 0; w
     case A_DELAY: s_set.delay = cycle(s_set.delay, one, 1, 8); set_save(); return SND_MOVE;
     case A_PORT: s_set.port = cycle(s_set.port, one, 1024, 65535); set_save(); return SND_MOVE;
     case A_NEAR: s_set.near_only = !s_set.near_only; set_save(); return SND_MOVE;
+    case A_DIRECT: s_set.direct = !s_set.direct; set_save(); return SND_MOVE;
     case A_PING: s_set.ping = !s_set.ping; set_save(); return SND_MOVE;
     case A_REGION: snprintf(s_set.region, sizeof s_set.region, "%s", k_region[cycle(r->arg, one, 1, 6)]); set_save(); ses_ask("REGION %s", s_set.region); again(SES_PROF); return SND_MOVE;
     case A_PLAYER: case A_TOP_AT:

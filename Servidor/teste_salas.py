@@ -200,11 +200,30 @@ class Salas(Base):
     async def test_quick_match(self):
         a, b, c = self.who('A'), self.who('B'), self.who('C')
         x, y = await self.queue(a, b, 'C')
-        self.assertEqual((x.mid, x.flags), (y.mid, 4))
+        self.assertEqual((x.mid, x.flags), (y.mid, 12))
         wait = asyncio.ensure_future(c.wait('HOST 00000001|1|3|S|'))
         await asyncio.sleep(.2)
         d = await self.who('D').wait('QUEUE C')                   # (uma sala aberta serve)
         self.assertEqual((await wait).mid, d.mid)
+
+    async def test_ligacao_direta(self):
+        """O endereco de um jogo vai para o outro como veio; de outro tamanho, a conexao de quem mandou cai."""
+        x, y = await self.queue(self.who('A'), self.who('B'), 'C')
+        self.assertEqual(x.flags & 8, 8)
+        x.send(partida.PEER, bytes(range(20)))
+        kind = None
+        while kind != partida.PEER:
+            kind, data = await y.recv(5)
+        self.assertEqual(data, bytes(range(20)))
+        y.send(partida.PEER, b'x' * 21)
+        with self.assertRaises((EOFError, OSError, asyncio.IncompleteReadError)):
+            while True:
+                await y.recv(5)
+
+    async def test_atraso_pelo_ping_tipico(self):
+        class P:
+            rtt = 35
+        self.assertEqual(self.s.delay_for(P, P), 5)
 
     async def test_quem_fica_volta_a_fila(self):
         a, b, c = self.who('A'), self.who('B'), self.who('C')
@@ -860,7 +879,7 @@ class Lobbies(Base):
         self.assertEqual(await mb.ask('ACC ' + a.pid), 'OK ACC')
         self.assertEqual(await mb.ask('ACC ' + c.pid), 'NO GONE')           # (nao comeca duas)
         x, y = await asyncio.gather(self.enter(a, ma), self.enter(b, mb))
-        self.assertEqual((x.mid, x.flags, sorted((x.side, y.side))), (y.mid, 5, [0, 1]))
+        self.assertEqual((x.mid, x.flags, sorted((x.side, y.side))), (y.mid, 13, [0, 1]))
         self.assertEqual(await mc.ask('CHAL ' + a.pid), 'NO BUSY')
         self.assertEqual(await c.wait('RESUME %s %s' % (x.mid, x.token)), 'NO GONE')
         await self.fight(x, y, 0)

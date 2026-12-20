@@ -20,6 +20,11 @@
  * other's pad for a step waits for it. No position, hit or health is sent: both games work them out. A fight's state
  * is hashed every 60 steps and compared, so a difference is found and told (np_desync_step), not hidden.
  *
+ * By way of the server a pad goes two ways: through it, as always (it checks every one, and keeps them for who watches),
+ * and straight to the other player by UDP, with the last ones not known to have got there. Whichever comes first is
+ * played. A byte lost on TCP holds up all that comes after it for as long as a third of a second; here the next packet
+ * has it. Where the two routers do not let them meet, the server's way is there as before. (the direct way, below)
+ *
  * After a fight both players choose in one menu (rematch.c). Each says only its own arrow (M_VOTE), the judge (the
  * server; the host where there is none) says where both are (M_BOARD) and, once, what was decided (M_DECIDE) and the
  * step it takes effect in both games: one that neither can have come to yet, for want of the other's pads.
@@ -77,7 +82,7 @@ static void no_block(SOCKET s) { u_long on = 1; ioctlsocket(s, FIONBIO, &on); }
 #define AWAY_MS 21000u        /* tries to come back (Servidor/config.json: reconectar_s) */
 #define RING 256u             /* steps of pads kept */
 
-enum { M_HELLO = 1, M_PING, M_PONG, M_READY, M_REGION, M_GO, M_PAD, M_HASH, M_BYE, M_RESULT, M_FIGHT, M_RESUME, M_SPADS, M_VOTE, M_BOARD, M_DECIDE, M_SAY = 64 };
+enum { M_HELLO = 1, M_PING, M_PONG, M_READY, M_REGION, M_GO, M_PAD, M_HASH, M_BYE, M_RESULT, M_FIGHT, M_RESUME, M_SPADS, M_VOTE, M_BOARD, M_DECIDE, M_PEER, M_SAY = 64 };
 typedef struct { uint32_t buttons; uint8_t sticks[4]; } Pad;
 typedef struct { uint32_t magic, version, delay; char name[NP_NAME]; } Hello;
 typedef struct { uint32_t step; Pad pad; } PadMsg;
@@ -137,6 +142,8 @@ static uint32_t s_step, s_desync;
 static volatile int s_pause, s_left;
 static Pad s_mine[RING], s_theirs[RING], s_now[2];
 static uint32_t s_got;        /* the other's pads are here for the steps before this one */
+static uint32_t s_tcp_got;    /* those that came by the connection: the server has them too */
+static struct { uint32_t n, ms, worst, steps, direct; } s_late;       /* (the log) the steps that waited for the other's pad */
 static struct { uint32_t step, hash; } s_my_hash[16], s_their_hash[16];
 static uint8_t *s_in;
 static uint32_t s_in_n, s_in_cap;
@@ -144,15 +151,19 @@ static uint32_t s_regions_in;
 static const NpRegion *s_want;
 static int s_want_n;
 
+#define LOCK pthread_mutex_lock(&s_mx)
+#define UNLOCK pthread_mutex_unlock(&s_mx)
 static uint64_t now_ms(void) { return plat_time_us() / 1000u; }
 
 /* (s_mx held) */
+static void direct_close(void);
 static void close_all(void) {
     if (s_sock != INVALID_SOCKET) closesocket(s_sock);
     if (s_listen != INVALID_SOCKET) closesocket(s_listen);
     s_sock = s_listen = INVALID_SOCKET;
     s_connecting = s_peer_ready = s_go = s_hello_in = s_active = 0;
-    s_in_n = s_regions_in = s_got = 0;
+    s_in_n = s_regions_in = s_got = s_tcp_got = 0;
+    direct_close();
     s_by_server = s_peer_away = 0;
     s_away_since = 0;
     s_job.kind = J_NONE, s_job_n++;
@@ -308,6 +319,148 @@ static void judge_hear(int side, const VoteMsg *q) {
     judge_look();
 }
 
+/* ---- the direct way (s_mx held in all of it but direct_find) ----
+   Each game asks a STUN server by what address the internet sees its UDP socket, tells it to the other through the
+   match's connection (M_PEER, if the server passes it on: flag 8 of its GO) with a key made for this match, and both
+   send to each other's addresses until something comes: a router lets in what answers what went out. A packet without
+   our key is nobody's. No step depends on this way: what it does not bring, the connection does. */
+#define DIRECT_MAX 48u                  /* pads in a packet, at most */
+#define AHEAD 30u                       /* steps a game may go beyond the pads the server has: less than SHOW_STEPS, so that what it decides still comes in time */
+typedef struct { uint8_t key[8]; uint32_t ip[2]; uint16_t port[2]; } Peer;       /* (in the network's order) the local network's address, the internet's */
+typedef struct { uint8_t key[8]; uint32_t sent, echo, ack, first; uint8_t n, pad[3]; } DirectHead;     /* echo: the other's clock as it was sent, what passed since added */
+typedef char direct_sizes[sizeof(Peer) == 20 && sizeof(DirectHead) == 28 ? 1 : -1];
+static struct { SOCKET s; Peer me, them; struct sockaddr_in at; uint8_t ask[12]; uint32_t ack, echo; uint64_t since, sent, asked, heard, told, echoed; int known, up; } s_dir = {.s = INVALID_SOCKET};
+static struct sockaddr_in s_stun[2];
+static volatile int s_stun_n;
+static int s_direct = 1;
+static const char *const k_stun[2] = {"stun.cloudflare.com:3478", "stun.l.google.com:19302"};
+
+static void chance(uint8_t *p, uint32_t n) {
+#ifdef _WIN32
+    extern BOOLEAN NTAPI SystemFunction036(PVOID, ULONG);      /* (RtlGenRandom) */
+    SystemFunction036(p, n);
+#else
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (f) { if (fread(p, 1, n, f) != n) {} fclose(f); }
+#endif
+}
+static void *direct_find(void *arg) {    /* (a thread of its own: a name may take seconds) */
+    (void)arg;
+    for (int i = 0; i < 2; i++) {
+        char h[64];
+        snprintf(h, sizeof h, "%s", k_stun[i]);
+        char *port = strchr(h, ':');
+        *port++ = 0;
+        struct addrinfo hint = {.ai_family = AF_INET, .ai_socktype = SOCK_DGRAM}, *r = NULL;
+        if (getaddrinfo(h, port, &hint, &r) || !r) continue;
+        memcpy(&s_stun[s_stun_n], r->ai_addr, sizeof *s_stun);
+        freeaddrinfo(r);
+        __atomic_add_fetch(&s_stun_n, 1, __ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+static int direct_up(void) { return s_dir.up && now_ms() - s_dir.heard < 1000u; }
+static void direct_close(void) {
+    if (s_late.steps) rt_log("online: %u of %u steps waited for the other's pad: %u ms in all, %u at worst; the direct way was open in %u", s_late.n, s_late.steps, s_late.ms, s_late.worst, s_late.direct);
+    memset(&s_late, 0, sizeof s_late);
+    if (s_dir.s != INVALID_SOCKET) closesocket(s_dir.s);
+    memset(&s_dir, 0, sizeof s_dir);
+    s_dir.s = INVALID_SOCKET;
+}
+static void direct_open(void) {
+    if (!s_direct || !s_by_server || !(s_flags & 8) || s_watch || s_dir.s != INVALID_SOCKET || getenv("IW_NET_NO_DIRECT")) return;
+    struct sockaddr_in a = {.sin_family = AF_INET};
+    socklen_t n = sizeof a;
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return;
+    if (bind(s, (struct sockaddr *)&a, sizeof a) || getsockname(s, (struct sockaddr *)&a, &n)) { closesocket(s); return; }
+    no_block(s);
+    s_dir.s = s;
+    s_dir.since = now_ms();
+    chance(s_dir.me.key, 8), chance(s_dir.ask, 12);
+    inet_pton(AF_INET, s_ip, &s_dir.me.ip[0]);
+    s_dir.me.port[0] = a.sin_port;
+}
+static void direct_heard(const uint8_t *p, uint32_t n) {
+    if (n != sizeof s_dir.them) return;
+    memcpy(&s_dir.them, p, sizeof s_dir.them);
+    s_dir.known = 1;
+}
+/* what the other has not said it has, and what we have of theirs */
+static void direct_send(const struct sockaddr_in *to) {
+    struct { DirectHead h; Pad pad[DIRECT_MAX]; } q;
+    uint32_t n = s_active && s_step > s_dir.ack ? s_step - s_dir.ack : 0;
+    uint64_t t = now_ms();
+    memcpy(q.h.key, s_dir.them.key, 8);
+    q.h.sent = (uint32_t)t;
+    q.h.echo = s_dir.echoed ? s_dir.echo + (uint32_t)(t - s_dir.echoed) : 0;
+    q.h.ack = s_got, q.h.first = s_dir.ack, q.h.n = (uint8_t)(n > DIRECT_MAX ? DIRECT_MAX : n);
+    memset(q.h.pad, 0, sizeof q.h.pad);
+    for (uint32_t i = 0; i < q.h.n; i++) q.pad[i] = s_mine[(s_dir.ack + i) % RING];
+    s_dir.sent = t;
+    static int loss = -1;                /* (tests: so many of a hundred do not arrive) */
+    if (loss < 0) loss = getenv("IW_NET_LOSS") ? atoi(getenv("IW_NET_LOSS")) : 0;
+    if (loss && rand() % 100 < loss) return;
+    sendto(s_dir.s, (const char *)&q, (int)(sizeof q.h + q.h.n * sizeof(Pad)), 0, (const struct sockaddr *)to, sizeof *to);
+}
+static void direct_read(void) {
+    union { DirectHead h; uint8_t b[1500]; } q;
+    for (int k = 0; k < 64; k++) {
+        struct sockaddr_in from;
+        socklen_t fl = sizeof from;
+        int n = (int)recvfrom(s_dir.s, (char *)q.b, sizeof q.b, 0, (struct sockaddr *)&from, &fl);
+        if (n < 0) { if (would_block(net_err())) return; continue; }   /* (Windows tells of a packet of ours nobody took) */
+        if (n >= 20 && q.b[0] == 1 && q.b[1] == 1 && !memcmp(q.b + 8, s_dir.ask, 12)) {           /* STUN: how we are seen */
+            for (int i = 20; i + 12 <= n; i += 4 + ((q.b[i + 2] << 8 | q.b[i + 3]) + 3) / 4 * 4) {
+                int type = q.b[i] << 8 | q.b[i + 1], x = type == 0x0020;                          /* (XORed with the cookie, or plain) */
+                if ((!x && type != 0x0001) || q.b[i + 5] != 1 || s_dir.me.port[1]) continue;
+                static const uint8_t cookie[4] = {0x21, 0x12, 0xA4, 0x42};
+                uint8_t v[6];
+                for (int j = 0; j < 6; j++) v[j] = q.b[i + 6 + j] ^ (x ? cookie[j < 2 ? j : j - 2] : 0);
+                memcpy(&s_dir.me.port[1], v, 2), memcpy(&s_dir.me.ip[1], v + 2, 4);
+                s_dir.told = 0;
+            }
+            continue;
+        }
+        if (n < (int)sizeof q.h || memcmp(q.h.key, s_dir.me.key, 8) || q.h.n > DIRECT_MAX || n != (int)(sizeof q.h + q.h.n * sizeof(Pad))) continue;
+        uint64_t t = now_ms();
+        if (!s_dir.up) rt_log("online: the direct way to the other player is open, after %u ms", (unsigned)(t - s_dir.since));
+        s_dir.at = from, s_dir.up = 1, s_dir.heard = t;
+        s_dir.echo = q.h.sent, s_dir.echoed = t;
+        if (q.h.echo) { int d = (int)((uint32_t)t - q.h.echo); if (d >= 0 && d < 5000) s_ping = s_ping < 0 ? d : (s_ping * 7 + d) / 8; }
+        if (!s_active && s_state != NP_CONNECTED) continue;
+        if (q.h.ack > s_dir.ack && q.h.ack <= s_step) s_dir.ack = q.h.ack;
+        if (q.h.first > s_got) continue;
+        for (uint32_t i = s_got - q.h.first; i < q.h.n && s_got < s_step + RING / 2; i++) memcpy(&s_theirs[s_got++ % RING], q.b + sizeof q.h + i * sizeof(Pad), sizeof(Pad));
+        pthread_cond_broadcast(&s_cv);
+    }
+}
+/* (every 20 ms at most) */
+static void direct_look(uint64_t t) {
+    if (s_dir.s == INVALID_SOCKET) return;
+    direct_read();
+    if (!s_dir.me.port[1] && t - s_dir.since < 6000 && t - s_dir.asked >= 300) {
+        uint8_t q[20] = {0, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42};
+        memcpy(q + 8, s_dir.ask, 12);
+        s_dir.asked = t;
+        for (int i = 0, n = __atomic_load_n(&s_stun_n, __ATOMIC_ACQUIRE); i < n; i++) sendto(s_dir.s, (const char *)q, sizeof q, 0, (struct sockaddr *)&s_stun[i], sizeof s_stun[i]);
+    }
+    if (s_sock != INVALID_SOCKET && !s_dir.up && t - s_dir.since < 30000 && (!s_dir.told || t - s_dir.told > 2000)) {
+        s_dir.told = t;
+        send_msg(M_PEER, &s_dir.me, sizeof s_dir.me);
+    }
+    if (!s_dir.known) return;
+    if (direct_up()) { if (t - s_dir.sent >= 20) direct_send(&s_dir.at); }
+    else if (t - s_dir.sent >= (t - s_dir.since < 20000 ? 100u : 1000u))
+        for (int i = 0; i < 2; i++)
+            if (s_dir.them.port[i]) {
+                struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = s_dir.them.port[i]};
+                a.sin_addr.s_addr = s_dir.them.ip[i];
+                direct_send(&a);
+            }
+}
+void np_direct(int on) { LOCK; s_direct = on != 0; UNLOCK; }
+
 static void got(uint8_t type, const uint8_t *p, uint32_t n) {
     s_heard = now_ms();
     switch (type) {
@@ -324,12 +477,13 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         s_state = NP_CONNECTED;
         s_quick = 0;
         rt_log("online: connected with %s (%s), delay %u", s_peer, s_hosting ? "host here" : "host there", s_delay);
+        direct_open();
         break;
     }
     case M_PING: send_msg(M_PONG, p, n); break;
     case M_PONG: {
         uint64_t t;
-        if (n == 8) { memcpy(&t, p, 8); s_ping = (int)(now_ms() - t); }
+        if (n == 8 && !direct_up()) { memcpy(&t, p, 8); s_ping = (int)(now_ms() - t); }
         break;
     }
     case M_READY: s_peer_ready = 1; break;
@@ -348,14 +502,14 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         PadMsg q;
         if (n != sizeof q) break;
         memcpy(&q, p, sizeof q);
-        if (q.step < s_got) break;                  /* (said again after a fall) */
-        if (q.step > s_got) {
+        if (q.step < s_tcp_got) break;              /* (said again after a fall) */
+        if (q.step > s_tcp_got) {
             if (!s_by_server) { fail(NP_LOST, "The connection lost a step."); return; }
-            if (now_ms() - s_asked_again > 500) { uint32_t w[2] = {s_got, 0}; s_asked_again = now_ms(); send_msg(M_RESUME, w, sizeof w); }
+            if (now_ms() - s_asked_again > 500) { uint32_t w[2] = {s_tcp_got, 0}; s_asked_again = now_ms(); send_msg(M_RESUME, w, sizeof w); }
             break;
         }
-        s_theirs[q.step % RING] = q.pad;
-        s_got++;
+        s_tcp_got++;
+        if (q.step == s_got) s_theirs[s_got++ % RING] = q.pad;      /* (or it had come by the direct way) */
         break;
     }
     case M_HASH: {
@@ -389,7 +543,7 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         uint32_t w[2];
         if (n != sizeof w || !s_active) break;
         memcpy(w, p, sizeof w);
-        if (!w[1]) { uint32_t b[2] = {s_got, 1}; send_msg(M_RESUME, b, sizeof b); }
+        if (!w[1]) { uint32_t b[2] = {s_tcp_got, 1}; send_msg(M_RESUME, b, sizeof b); }
         say_pads(w[0]);
         break;
     }
@@ -411,6 +565,7 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         }
         break;
     }
+    case M_PEER: direct_heard(p, n); break;
     case M_SAY: {
         char t[96];
         snprintf(t, sizeof t, "%.*s", (int)n, (const char *)p);
@@ -609,11 +764,12 @@ static void *net_thread(void *arg) {
         if (!want_ask) close_asks();
         fd_set rd, wr, ex;
         FD_ZERO(&rd); FD_ZERO(&wr); FD_ZERO(&ex);
-        SOCKET top = 0, ls = s_listen, sk = s_sock, fd = s_find;
+        SOCKET top = 0, ls = s_listen, sk = s_sock, fd = s_find, ds = s_dir.s;
         int conn = s_connecting;
         if (ls != INVALID_SOCKET) { FD_SET(ls, &rd); if (ls > top) top = ls; }
         if (fd != INVALID_SOCKET) { FD_SET(fd, &rd); if (fd > top) top = fd; }
         if (sk != INVALID_SOCKET) { if (conn) { FD_SET(sk, &wr); FD_SET(sk, &ex); } else FD_SET(sk, &rd); if (sk > top) top = sk; }
+        if (ds != INVALID_SOCKET) { FD_SET(ds, &rd); if (ds > top) top = ds; }
         pthread_mutex_unlock(&s_mx);
         struct timeval tv = {0, 20000};
         int some = 0;
@@ -642,6 +798,7 @@ static void *net_thread(void *arg) {
                 else if (FD_ISSET(sk, &wr)) { s_connecting = 0; use_sock(); say_hello(); }
             } else if (FD_ISSET(sk, &rd)) read_sock();
         }
+        direct_look(now_ms());
         t = now_ms();                     /* (after the reads above: they note when they heard the other) */
         if (s_state == NP_JOINING && !s_job.kind && !s_quick && t - s_since > JOIN_MS) fail(NP_FAILED, "The room does not answer.");
         if (s_sock != INVALID_SOCKET && !s_connecting) {
@@ -672,8 +829,6 @@ static void *net_thread(void *arg) {
     return NULL;
 }
 
-#define LOCK pthread_mutex_lock(&s_mx)
-#define UNLOCK pthread_mutex_unlock(&s_mx)
 /* ---- the server of rooms ---- (lines of text: Servidor/salas.py has them all) */
 #define SERVER_MS 5000u
 /* waits for the socket; 0: not in that time */
@@ -1020,7 +1175,7 @@ static void take_sock(SOCKET c, int side) {
     s_heard = s_since = now_ms();
     use_sock();
     if (back) {                              /* (what the server and the other may have missed; they drop what they have) */
-        uint32_t w[2] = {s_got, 0};
+        uint32_t w[2] = {s_tcp_got, 0};
         s_away_since = 0;
         rt_log("online: back in the match at step %u", s_step);
         say_pads(0);
@@ -1138,6 +1293,7 @@ static void start(void) {
     pthread_detach(t);
     pthread_create(&t, NULL, server_thread, NULL);
     pthread_detach(t);
+    if (!pthread_create(&t, NULL, direct_find, NULL)) pthread_detach(t);
 }
 
 void np_name(const char *name) {
@@ -1427,7 +1583,16 @@ void netplay_step(void) {
         Pad me = k_none, them = k_none;
         if (n >= s_delay) {
             uint32_t from = n - s_delay;
-            while (s_active && s_got <= from) wait_some();
+            const uint64_t t0 = now_ms();
+            int late = 0;
+            if (s_dir.known && direct_up()) direct_send(&s_dir.at), s_late.direct++;
+            while (s_active && (s_got <= from || (s_by_server && s_tcp_got + AHEAD <= from))) late = 1, wait_some();
+            s_late.steps++;
+            if (late) {
+                const uint32_t ms = (uint32_t)(now_ms() - t0);
+                s_late.n++, s_late.ms += ms;
+                if (ms > s_late.worst) s_late.worst = ms;
+            }
             if (s_active) me = s_mine[from % RING], them = s_theirs[from % RING];
         }
         s_now[0] = s_hosting ? me : them;
