@@ -19,8 +19,8 @@ o Windows pode mostrar um aviso.
 ## No celular (Android 9 ou mais novo, arm64)
 
 No launcher: **Config > Launcher > Gerar .apk**. Copie para o celular o `Infinite World Online.apk` (fica em `Jogo Online`) e a
-sua `.iso`, instale e escolha a `.iso` na primeira vez. Botões na tela com desenho de soco, chute, ki e esquiva, ou um
-controle bluetooth. Conta e partidas são as mesmas do PC, e os dois jogam entre si.
+sua `.iso`, instale e escolha a `.iso` na primeira vez. Botões na tela com desenho de soco, chute, ki e esquiva, que você
+move, aumenta ou esconde no editor do app, ou um controle bluetooth. Conta e partidas são as mesmas do PC, e os dois jogam entre si.
 
 O `.apk` não é publicado aqui porque leva o código do jogo: cada um gera o seu, e ele também não deve ser compartilhado.
 

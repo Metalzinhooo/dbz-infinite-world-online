@@ -239,8 +239,11 @@ se publica.
   `python Conversor/kit/src/thor/android/android_kit.py r8.jar "C:/Program Files/Java/jdk-27"`. Não precisa de NDK nem SDK:
   os cabeçalhos são os da musl do zig mais `thor/android/include`, e o Java compila com as declarações de `stubs.txt`.
   O R8 vem de dl.google.com/dl/android/maven2/com/android/tools/r8/8.7.18.
-- `Pad.java` desenha e lê os botões; `MainActivity.java` abre o disco, o teclado (enquanto `g_ses_typing`) e o menu do
-  Voltar; `Net.java` faz o WebSocket com TLS e cifra a chave da conta no cofre do Android (no PC: WinHTTP e DPAPI).
+- O launcher do celular é `Home.java` (páginas) com as peças de `Look.java`. Opção nova do jogo: mais uma linha em
+  `Options.ALL`; do app: mais um `row()` na página. `Editor.java` move, aumenta e esconde botões, no launcher ou por cima
+  do jogo; as posições ficam nas preferências, medidas em alturas da tela a partir do lado mais próximo.
+- `Pad.java` desenha e lê os botões (direcional fixo, 8 lados, os retos mais largos); `MainActivity.java` abre o disco, o
+  teclado (enquanto `g_ses_typing`) e o menu do Voltar; `Net.java` faz o WebSocket com TLS e cifra a chave da conta no cofre do Android (no PC: WinHTTP e DPAPI).
 - O jogo desenha na altura da tela (no máximo 1080). Um controle bluetooth ou USB também funciona.
 - `Android/data/io.github.metalzinhooo.infiniteworld/files` guarda saves, replays, `log.txt` e, para testes, `env.txt`
   (linhas `IW_...=valor`).

@@ -981,6 +981,7 @@ int np_account(int make, char name[NP_NAME], const char *password, char *err, in
     return 1;
 }
 int64_t np_login(char *err, int n) { SOCKET s = login(err, (size_t)n); return s == INVALID_SOCKET ? -1 : (int64_t)s; }
+unsigned np_version(void) { return NP_VERSION; }
 int np_say(int64_t s, const char *t) { return server_say((SOCKET)s, t); }
 int np_line(int64_t s, char *out, int max, uint32_t ms) { return server_line((SOCKET)s, out, max, ms); }
 void np_hang_up(int64_t s) { closesocket((SOCKET)s); }

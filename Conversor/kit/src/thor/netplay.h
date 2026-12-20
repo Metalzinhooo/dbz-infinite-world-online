@@ -7,6 +7,7 @@ enum { NP_IDLE, NP_HOSTING, NP_JOINING, NP_CONNECTED, NP_PLAYING, NP_FAILED, NP_
 #define NP_PORT 7777
 #define NP_NAME 12            /* a player's name, its end included */
 #define NP_ROOMS 32
+unsigned np_version(void);                /* the online protocol: both players and the server must have the same */
 #define NP_SERVER "wss://domestic-reassure-improvise.ngrok-free.dev"   /* the rooms' server of who has not set one */
 
 typedef struct { char name[NP_NAME], addr[16]; int port; uint32_t id; } NpRoom;   /* (of the local network) */

@@ -1,9 +1,8 @@
 package io.github.metalzinhooo.infiniteworld;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
-import android.content.DialogInterface;
+import android.content.SharedPreferences;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -25,11 +24,12 @@ import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileReader;
 
 /** The game, its buttons on the glass (Pad) and the keyboard for names, passwords and chat. The rest is in app_android.c. */
 public class MainActivity extends Activity {
@@ -40,6 +40,7 @@ public class MainActivity extends Activity {
     static native void pause(boolean on);
     static native boolean typing();          /* a text is being written in the game */
     static native void type(String s);       /* letters, "\b", "\n" (done) or "\u001b" (never mind) */
+    static native String about();            /* the online protocol and the usual server: "6 wss://..." */
     static native String hud();              /* what an online match has to say, "": nothing */
 
     /* (called by app_android.c, from the game's threads) */
@@ -52,7 +53,6 @@ public class MainActivity extends Activity {
     }
 
     private static final int PICK = 1;
-    private static final float[] SEEN = {.78f, .45f, 0};
     private static boolean started;
     private static MainActivity self;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -61,7 +61,10 @@ public class MainActivity extends Activity {
     private Pad glass;
     private TextView line;
     private boolean writing;
-    private int keys, axes, touched, seen, sticks = 0x80808080;
+    private Home home;
+    private Editor editor;
+    private View menu;
+    private int keys, axes, touched, sticks = 0x80808080;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -69,52 +72,128 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().getAttributes().layoutInDisplayCutoutMode = 1 /* LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES */;
         getWindow().setSoftInputMode(0x30 /* SOFT_INPUT_ADJUST_NOTHING */);
-        seen = getPreferences(MODE_PRIVATE).getInt("buttons", 0) % SEEN.length;
         root = new FrameLayout(this);
         root.setBackgroundColor(0xFF000000);
         setContentView(root);
-        String saved = getPreferences(MODE_PRIVATE).getString("disc", null);
-        if (new File(getExternalFilesDir(null), "disc.iso").exists()) play(-1);
-        else if (saved == null || !open(Uri.parse(saved))) ask(null);
+        home();
+        if ("play".equals(getIntent().getStringExtra("do"))) go();      /* (tests) */
     }
 
-    /* ---- the disc */
-    private void ask(String problem) {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        l.setGravity(Gravity.CENTER);
-        TextView t = new TextView(this);
-        t.setTextSize(20);
-        t.setTextColor(0xFFFFFFFF);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(40, 0, 40, 40);
-        t.setText(problem != null ? problem : "Escolha a sua c\u00f3pia do jogo em .iso\n(Infinite World, vers\u00e3o USA), na pasta Downloads");
-        Button k = new Button(this);
-        k.setText("Escolher o .iso");
-        k.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { startActivityForResult(new Intent("android.intent.action.OPEN_DOCUMENT").addCategory("android.intent.category.OPENABLE").setType("*/*")
-                .putExtra("android.provider.extra.INITIAL_URI", Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload")), PICK); }
-        });
-        l.addView(t);
-        l.addView(k, new LinearLayout.LayoutParams(-2, -2));
+    /* ---- the launcher (Home), and what it asks */
+    private void home() {
         root.removeAllViews();
-        root.addView(l, new FrameLayout.LayoutParams(-1, -1));
+        home = new Home(this);
+        root.addView(home, Look.whole());
     }
+    SharedPreferences prefs() { return getPreferences(MODE_PRIVATE); }
+    File data() { return getExternalFilesDir(null); }
+    boolean hasDisc() { return new File(data(), "disc.iso").exists() || prefs().getString("disc", null) != null; }
+    String discName() {
+        String s = prefs().getString("disc", null);
+        if (new File(data(), "disc.iso").exists()) return "disc.iso, na pasta de dados do app.";
+        if (s == null) return "Nenhum escolhido ainda. Vers\u00e3o USA, SLUS-21842.";
+        s = Uri.decode(s);
+        return s.substring(Math.max(s.lastIndexOf('/'), s.lastIndexOf(':')) + 1);
+    }
+    String version() { try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception e) { return "?"; } }
+    int proto() { return Integer.parseInt(about().split(" ")[0]); }
+    int count(String folder) { String[] l = new File(data(), folder).list(); return l == null ? 0 : l.length; }
+    private String setting(String key) {     /* (online.txt: the ONLINE pages' own file) */
+        try (BufferedReader r = new BufferedReader(new FileReader(new File(data(), "online.txt")))) {
+            for (String l; (l = r.readLine()) != null;) if (l.startsWith(key + "=") && l.length() > key.length() + 1) return l.substring(key.length() + 1).trim();
+        } catch (Exception e) { /* none yet */ }
+        return null;
+    }
+    String account() {
+        if (new File(data(), "online-id.txt").length() < 8) return "nenhuma";
+        String n = setting("name");
+        return n == null ? "entrou" : n;
+    }
+    interface Heard { void said(long[] r); }
+    /** the server's STATUS: protocol, (its kind), players, rooms, lobbies, matches, season, its end; null: not there */
+    void askServer(final Heard h) {
+        String s = setting("server");
+        final String at = s != null ? s : about().split(" ")[1];
+        new Thread(() -> { final long[] r = Net.status(at); ui.post(() -> h.said(r)); }, "server").start();
+    }
+    void news() {
+        try { startActivity(new Intent("android.intent.action.VIEW", Uri.parse("https://github.com/Metalzinhooo/dbz-infinite-world-online/releases"))); } catch (Exception e) { tell("Sem navegador", "github.com/Metalzinhooo/dbz-infinite-world-online"); }
+    }
+    void pick() {
+        try {
+            startActivityForResult(new Intent("android.intent.action.OPEN_DOCUMENT").addCategory("android.intent.category.OPENABLE").setType("*/*")
+                .putExtra("android.provider.extra.INITIAL_URI", Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload")), PICK);
+        } catch (Exception e) { tell("Sem seletor de arquivos", "Copie o .iso para " + data().getPath() + "/disc.iso"); }
+    }
+    void go() {
+        String saved = prefs().getString("disc", null);
+        if (new File(data(), "disc.iso").exists()) play(-1);
+        else if (saved == null) pick();
+        else {
+            int f = open(Uri.parse(saved));
+            if (f >= 0) play(f); else home.say("O .iso n\u00e3o est\u00e1 mais l\u00e1. Escolha de novo em Arquivos.");
+        }
+    }
+    /** a message of the app's own */
+    void tell(String title, String t) {
+        Look k = new Look(this);
+        LinearLayout l = k.box(false);
+        l.addView(k.text(title, 18, Look.TEXT, true));
+        l.addView(k.text(t, 14, Look.DIM, false), k.at(-1, -2, 0, 0, 8));
+        TextView b = k.button("Fechar", true, this::shut);
+        l.addView(b, k.at(-1, k.px(46), 0, 0, 16));
+        over(k, l, 420);
+    }
+    private void over(Look k, LinearLayout l, int w) {
+        shut();
+        l.setPadding(k.px(20), k.px(18), k.px(20), k.px(18));
+        l.setBackground(Look.shape(0xFA131A38, k.px(18), 0xFF3A488A, k.px(1)));
+        l.setClickable(true);
+        FrameLayout f = new FrameLayout(this);
+        f.setBackgroundColor(0xA0000000);
+        f.setOnClickListener(v -> shut());
+        f.addView(l, new FrameLayout.LayoutParams(k.px(w), -2, Gravity.CENTER));
+        root.addView(menu = f, Look.whole());
+    }
+    private void shut() { if (menu != null) root.removeView(menu); menu = null; }
+
+    /* ---- the buttons' editor, over the launcher or the game */
+    void edit() {
+        shut();
+        if (editor != null) return;
+        if (started) root.removeView(glass);
+        Pad p = started ? glass : new Pad(this, prefs(), b -> {});
+        release();
+        editor = new Editor(this, p, !started, this::edited);
+        root.addView(editor, Look.whole());
+    }
+    private void edited() {
+        if (editor == null) return;
+        editor.end();
+        root.removeView(editor);
+        editor = null;
+        if (started) root.addView(glass, root.indexOfChild(line), Look.whole());
+    }
+    private void cancelEdit() { if (started) glass.load(); edited(); }
+
+    /* ---- the disc */
     @Override protected void onActivityResult(int req, int res, Intent d) {
         if (req != PICK || res != RESULT_OK || d == null || d.getData() == null || started) return;
         Uri u = d.getData();
         try { getContentResolver().takePersistableUriPermission(u, 1 /* read */); } catch (SecurityException e) { /* this time only */ }
-        if (open(u)) getPreferences(MODE_PRIVATE).edit().putString("disc", u.toString()).apply();
-        else ask("Este arquivo n\u00e3o \u00e9 o Infinite World USA (SLUS-21842).\nEscolha outro .iso");
+        int f = open(u);
+        if (f < 0) { home.say("Este arquivo n\u00e3o \u00e9 o Infinite World USA (SLUS-21842). Escolha outro."); return; }
+        try { ParcelFileDescriptor.adoptFd(f).close(); } catch (Exception e) { /* only a look */ }
+        prefs().edit().putString("disc", u.toString()).apply();
+        home.say(null);
     }
-    private boolean open(Uri u) {
+    private int open(Uri u) {                /* the game's disc to read, -1: it is not one */
         try {
             ParcelFileDescriptor f = getContentResolver().openFileDescriptor(u, "r");
-            if (f == null) return false;
-            if (!isGame(f)) { f.close(); return false; }
-            play(f.detachFd());
-            return true;
-        } catch (Exception e) { return false; }
+            if (f != null && isGame(f)) return f.detachFd();
+            if (f != null) f.close();
+        } catch (Exception e) { /* gone, or not allowed any more */ }
+        return -1;
     }
     private static boolean isGame(ParcelFileDescriptor f) throws Exception {   /* the disc's first folder names the program */
         byte[] b = new byte[2048], d = new byte[2048];
@@ -129,8 +208,8 @@ public class MainActivity extends Activity {
         root.removeAllViews();
         game = new Game(this);
         root.addView(new Wide(this, game), new FrameLayout.LayoutParams(-1, -1));
-        glass = new Pad(this, new Pad.Out() { @Override public void pad(int b) { touched = b; send(); } });
-        glass.see(SEEN[seen]);
+        home = null;
+        glass = new Pad(this, prefs(), b -> { touched = b; send(); });
         root.addView(glass, new FrameLayout.LayoutParams(-1, -1));
         line = new TextView(this);
         line.setTextSize(11);
@@ -141,6 +220,7 @@ public class MainActivity extends Activity {
         look();
         if (started) return;
         started = true;
+        Options.apply(this);
         start(getExternalFilesDir(null).getPath(), disc);
     }
     /* the keyboard comes and goes as the game asks; the line of the match */
@@ -210,23 +290,23 @@ public class MainActivity extends Activity {
     @Override protected void onStop() { super.onStop(); release(); if (started) pause(true); }
     @Override protected void onDestroy() { super.onDestroy(); if (started) System.exit(0); }   /* (the game's threads never end) */
 
-    /* ---- Back: the app's own menu (it does not close a fight) */
+    /* ---- Back, during the game: the app's own menu (it does not close a fight) */
     private void menu() {
-        new AlertDialog.Builder(this).setTitle("Infinite World Online")
-            .setItems(new CharSequence[] {"Bot\u00f5es: " + (seen == 0 ? "normais" : seen == 1 ? "transparentes" : "escondidos"), "Fechar o jogo"}, new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface d, int i) {
-                    if (i == 1) { finish(); return; }
-                    seen = (seen + 1) % SEEN.length;
-                    getPreferences(MODE_PRIVATE).edit().putInt("buttons", seen).apply();
-                    glass.see(SEEN[seen]);
-                    menu();
-                }
-            }).setNegativeButton("Voltar ao jogo", null).show();
+        Look k = new Look(this);
+        LinearLayout l = k.box(false);
+        l.addView(k.text("Infinite World Online", 18, Look.TEXT, true));
+        l.addView(k.button("Voltar ao jogo", true, this::shut), k.at(-1, k.px(48), 0, 0, 14));
+        l.addView(k.button("Editar bot\u00f5es", false, this::edit), k.at(-1, k.px(48), 0, 0, 9));
+        l.addView(k.text("Transpar\u00eancia dos bot\u00f5es", 12.5f, Look.DIM, false), k.at(-2, -2, 0, 0, 12));
+        l.addView(k.choice(new String[] {"Nenhuma", "Normal", "Forte", "Escondidos"}, prefs().getInt(Pad.SEEN, 1), i -> { prefs().edit().putInt(Pad.SEEN, i).apply(); glass.load(); }), k.at(-2, -2, 0, 0, 5));
+        l.addView(k.button("Fechar o jogo", false, this::finish), k.at(-1, k.px(48), 0, 0, 14));
+        over(k, l, 340);
+    }
+    @Override public void onBackPressed() {  /* (the launcher's) */
+        if (menu != null) shut(); else if (editor != null) cancelEdit(); else super.onBackPressed();
     }
     private void stopped(String t) {
-        new AlertDialog.Builder(this).setTitle("O jogo parou").setMessage(t).setCancelable(false).setPositiveButton("Fechar", new DialogInterface.OnClickListener() {
-            @Override public void onClick(DialogInterface d, int i) { finish(); }
-        }).show();
+        tell("O jogo parou", t);
     }
 
     /* ---- the buttons, as the PS2's */
@@ -255,10 +335,10 @@ public class MainActivity extends Activity {
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
         if (!started) return super.dispatchKeyEvent(e);
         if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-            if (down && e.getRepeatCount() == 0) { if (writing) type("\u001b"); else menu(); }
+            if (down && e.getRepeatCount() == 0) { if (writing) type("\u001b"); else if (menu != null) shut(); else if (editor != null) cancelEdit(); else menu(); }
             return true;
         }
-        if (b != 0) { keys = down ? keys | b : keys & ~b; send(); return true; }
+        if (b != 0) { glass.rest(); keys = down ? keys | b : keys & ~b; send(); return true; }
         if (!writing) return super.dispatchKeyEvent(e);
         if (down) {                          /* (a keyboard plugged in, or one on the glass that sends keys) */
             int c = e.getUnicodeChar();
@@ -297,6 +377,7 @@ public class MainActivity extends Activity {
             || d.getMotionRange(MotionEvent.AXIS_RX) == null;
         int rx = own ? MotionEvent.AXIS_Z : MotionEvent.AXIS_RX, ry = own ? MotionEvent.AXIS_RZ : MotionEvent.AXIS_RY;
         sticks = byte8(stick(e, d, rx)) | byte8(stick(e, d, ry)) << 8 | byte8(stick(e, d, MotionEvent.AXIS_X)) << 16 | byte8(stick(e, d, MotionEvent.AXIS_Y)) << 24;
+        if (axes != 0 || sticks != 0x80808080) glass.rest();
         send();
         return true;
     }

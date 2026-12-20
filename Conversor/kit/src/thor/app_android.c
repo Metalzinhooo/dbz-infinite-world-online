@@ -12,6 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "rt.h"
+#include "netplay.h"
 #include "netses.h"
 #include "android/android.h"
 #include "thor.h"
@@ -153,6 +154,12 @@ int android_unseal(const char *hex, char *out, size_t max) { return words("unsea
 
 /* ------------------------------------------------------------------ writing, and the line of an online match */
 JNIEXPORT jboolean JNICALL Java_io_github_metalzinhooo_infiniteworld_MainActivity_typing(JNIEnv *e, jclass k) { (void)e; (void)k; return g_ses_typing != 0; }
+JNIEXPORT jstring JNICALL Java_io_github_metalzinhooo_infiniteworld_MainActivity_about(JNIEnv *e, jclass k) {
+    char t[160];
+    (void)k;
+    snprintf(t, sizeof t, "%u %s", np_version(), NP_SERVER);
+    return (*e)->NewStringUTF(e, t);
+}
 JNIEXPORT jstring JNICALL Java_io_github_metalzinhooo_infiniteworld_MainActivity_hud(JNIEnv *e, jclass k) {
     char t[160];
     (void)k;

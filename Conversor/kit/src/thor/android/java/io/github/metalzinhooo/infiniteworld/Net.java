@@ -70,6 +70,39 @@ final class Net {
         }
     }
 
+    /** what a server says of itself (Servidor/salas.py: STATUS), null: it does not answer */
+    static long[] status(String at) {
+        try {
+            ParcelFileDescriptor f = null;
+            Socket plain = null;
+            if (at.startsWith("wss://")) {
+                int fd = wss(at.substring(6).split("/")[0]);
+                if (fd < 0) return null;
+                f = ParcelFileDescriptor.adoptFd(fd);
+            } else {
+                String[] h = at.split(":");
+                plain = new Socket();
+                plain.connect(new InetSocketAddress(h[0], h.length > 1 ? Integer.parseInt(h[1]) : 7780), 5000);
+                plain.setSoTimeout(5000);
+            }
+            final java.io.Closeable end = f != null ? f : plain;
+            Thread late = new Thread(() -> { try { Thread.sleep(8000); close(end); } catch (InterruptedException e) { /* it came */ } });
+            late.start();
+            OutputStream out = f != null ? new FileOutputStream(f.getFileDescriptor()) : plain.getOutputStream();
+            java.io.InputStream in = f != null ? new FileInputStream(f.getFileDescriptor()) : plain.getInputStream();
+            out.write("STATUS\n".getBytes("US-ASCII"));
+            StringBuilder b = new StringBuilder();
+            for (int c; (c = in.read()) > 0 && c != '\n' && b.length() < 200;) b.append((char) c);
+            late.interrupt();
+            close(end);
+            String[] w = b.toString().trim().split(" ");
+            if (!w[0].equals("STATUS") || w.length < 9) return null;
+            long[] r = new long[w.length - 1];
+            for (int i = 0; i < r.length; i++) r[i] = Long.parseLong(w[i + 1]);
+            return r;
+        } catch (Exception e) { Log.w(TAG, "online: " + e); return null; }
+    }
+
     private static final class Bridge {
         private final SSLSocket s;
         private final DataInputStream in;
