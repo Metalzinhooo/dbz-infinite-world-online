@@ -1140,6 +1140,35 @@ class Economia(Base):
         self.assertEqual(await self.ma.ask('WEAR SKINS|'), 'OK WEAR ')
         self.assertEqual(shop.adjust(a.pid, -9999, 'teste'), 0)
 
+    async def test_resgatar_codigo(self):
+        a, b = await self.two()
+        shop, items = self.s.bank.shop, self.s.cfg['loja']['itens']
+        self.s.cfg['loja']['itens'] = [dict(i, so_codigo=True) if i['id'] == 'ASTRONAUT' else i for i in items]
+        code = shop.make_code('ASTRONAUT', 1, 30)
+        self.assertNotIn('ASTRONAUT', await self.ma.block('SHOP', 'SHOP'))        # (so por codigo: nem aparece nem se compra)
+        shop.adjust(a.pid, 50000, 'teste')
+        self.assertEqual(await self.ma.ask('BUY ASTRONAUT|15000'), 'NO GONE')
+        self.assertEqual(await self.ma.ask('CODE ' + code.lower().replace('-', ' ')), 'OK CODE 0|Astronaut')
+        self.assertEqual(await self.ma.ask('CODE ' + code), 'NO CODEUSED')
+        self.assertEqual(await self.mb.ask('CODE ' + code), 'NO CODEOVER')
+        self.assertIn('I ASTRONAUT|SKINS|15000|1|0|S2|Astronaut', await self.ma.block('SHOP', 'SHOP'))
+        self.assertEqual(await self.ma.ask('WEAR SKINS|ASTRONAUT'), 'OK WEAR ASTRONAUT')
+        again = shop.make_code('ASTRONAUT', 2, 30)
+        self.assertEqual(await self.ma.ask('CODE ' + again), 'NO OWNED')
+        self.assertEqual(await self.mb.ask('CODE ' + again), 'OK CODE 0|Astronaut')
+        had = shop.wallet(b.pid)['coins']
+        shop.make_code('500', 9, 1, 'GOKU2026')
+        self.assertEqual(await self.mb.ask('CODE GOKU2026'), 'OK CODE 500|')
+        self.assertEqual(shop.wallet(b.pid)['coins'], had + 500)
+        self.assertRaises(ValueError, shop.make_code, 'NADA', 1, 1)
+        self.assertRaises(ValueError, shop.make_code, '10', 1, 1, 'GOKU2026')
+        self.assertFalse(self.s.bank.one("SELECT 1 FROM codes WHERE hash LIKE '%GOKU%'"))
+        self.clock.t += 2 * 86400
+        self.assertEqual(await self.ma.ask('CODE GOKU2026'), 'NO CODE')           # (venceu)
+        for _ in range(4):
+            self.assertEqual(await self.ma.ask('CODE ERRADO99'), 'NO CODE')
+        self.assertEqual(await self.ma.ask('CODE ERRADO99'), 'NO CODEWAIT')
+
     async def test_itens_da_loja(self):
         ids, icons = [i['id'] for i in self.s.cfg['loja']['itens']], [i['icone'] for i in self.s.cfg['loja']['itens']]
         self.assertEqual((len(set(ids)), len(set(icons))), (len(ids), len(ids)))

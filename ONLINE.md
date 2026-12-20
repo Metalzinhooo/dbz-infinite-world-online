@@ -272,6 +272,19 @@ O jogo e o servidor falam o mesmo protocolo (`NP_VERSION` em `runtime/netplay.c`
 `ERR VERSION` e o jogo mostra "Seu jogo está desatualizado. Atualize no launcher." sem entrar no online. O launcher procura sozinho,
 ao abrir, a release mais nova do GitHub e pergunta uma vez se abre a página (depois só lembra na barra do título).
 
+## Códigos de presente
+
+Na loja, aba Recompensas: "Resgatar código". Quem cria é o dono do servidor, no celular servidor:
+
+    python admin.py codigo ASTRONAUT 50               (um item da loja; 50 contas podem usar; vale 30 dias)
+    python admin.py codigo 1000 1 --dias 7            (1000 Zeni para uma conta, por 7 dias)
+    python admin.py codigo DIVINE 100 --texto GOKU2026 (um código escolhido, de 6 a 20 letras e números)
+    python admin.py codigos                           (os criados e quantos já usaram)
+
+O código aparece só na hora: o banco guarda o resumo SHA-256, não o texto. Cada conta usa um código uma vez; cinco erros
+seguidos e a conta espera. Um item com `"so_codigo": true` no `config.json` não aparece na loja nem se compra: só por código
+(quem já tem continua vendo e vestindo).
+
 ## Mouse
 
 `runtime/pointer.c` transforma o mouse em apertos de botão para qualquer tela do jogo (menus, rodas de lutadores, mapa,

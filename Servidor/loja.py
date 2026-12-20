@@ -1,6 +1,8 @@
 """A economia: moedas (ZENI), recompensas e a loja. Tudo e decidido aqui; o jogo so mostra e pede.
 Cada entrada e saida de moedas e uma linha do extrato (ledger), que nao se repete: a mesma luta, o mesmo dia ou o mesmo
 objetivo nunca pagam duas vezes. Valores, objetivos, categorias e itens: config.json, "moedas" e "loja"."""
+import hashlib
+import secrets
 
 DAY = 86400
 SCHEMA = '''
@@ -11,7 +13,18 @@ CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY, player TEXT NOT NULL, 
 CREATE INDEX IF NOT EXISTS ledger_p ON ledger(player, at);
 CREATE TABLE IF NOT EXISTS owned(player TEXT, item TEXT, at INT, PRIMARY KEY(player, item));
 CREATE TABLE IF NOT EXISTS worn(player TEXT, slot TEXT, item TEXT, PRIMARY KEY(player, slot));
+CREATE TABLE IF NOT EXISTS codes(hash TEXT PRIMARY KEY, item TEXT NOT NULL, coins INT NOT NULL, uses INT NOT NULL, until INT NOT NULL, made INT);
+CREATE TABLE IF NOT EXISTS redeemed(hash TEXT, player TEXT, at INT, PRIMARY KEY(hash, player));
 '''
+LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+
+
+def plain(code):
+    return ''.join(c for c in code.upper() if c.isalnum())
+
+
+def code_hash(code):
+    return hashlib.sha256(plain(code).encode()).hexdigest()
 
 
 class No(Exception):
@@ -143,7 +156,7 @@ class Shop:
         """price: o que o jogador viu na tela. Se mudou, nao compra."""
         with self.b:
             i = next((i for i in self.items() if i['id'] == item), None)
-            if not i:
+            if not i or i.get('so_codigo'):
                 raise No('GONE')
             if i['preco'] != price or price < 0:
                 raise No('PRICE')
@@ -154,6 +167,45 @@ class Shop:
                 raise No('COINS')
             self.b.run('INSERT INTO ledger(player,amount,reason,ref,at) VALUES(?,?,?,?,?)', pid, -price, 'BUY', item, self.b.now())
             self.b.run('INSERT INTO owned VALUES(?,?,?)', pid, item, self.b.now())
+
+    # ---- os codigos (no banco fica so o resumo: quem le o banco nao descobre nenhum)
+    def make_code(self, what, uses, days, text=''):
+        """what: o id de um item, ou quantas moedas. uses: quantas contas podem usar. -> o codigo (so aparece aqui)"""
+        coins = int(what) if what.isdigit() else 0
+        if not coins and not any(i['id'] == what for i in self.b.cfg['loja']['itens']):
+            raise ValueError('nao ha item ' + what)
+        code = plain(text) if text else ''.join(secrets.choice(LETTERS) for _ in range(12))
+        if not 6 <= len(code) <= 20 or not code.isascii() or uses < 1 or days < 1:
+            raise ValueError('codigo de 6 a 20 letras e numeros; usos e dias a partir de 1')
+        if not self.b.run('INSERT OR IGNORE INTO codes VALUES(?,?,?,?,?,?)', code_hash(code), '' if coins else what, coins, uses,
+                          self.b.now() + days * DAY, self.b.now()).rowcount:
+            raise ValueError('esse codigo ja existe')
+        return code if text else '-'.join(code[i:i + 4] for i in (0, 4, 8))
+
+    def redeem(self, pid, code):
+        """-> (moedas, nome do item)"""
+        h = code_hash(code)
+        with self.b:
+            c = self.b.one('SELECT * FROM codes WHERE hash=?', h)
+            if not c or c['until'] <= self.b.now():
+                raise No('CODE')
+            if self.b.one('SELECT 1 FROM redeemed WHERE hash=? AND player=?', h, pid):
+                raise No('CODEUSED')
+            if self.b.one('SELECT COUNT(*) FROM redeemed WHERE hash=?', h)[0] >= c['uses']:
+                raise No('CODEOVER')
+            name = ''
+            if c['item']:
+                i = next((i for i in self.b.cfg['loja']['itens'] if i['id'] == c['item']), None)
+                if not i:
+                    raise No('CODE')
+                if self.has(pid, c['item']):
+                    raise No('OWNED')                              # (nao gasta o codigo)
+                self.b.run('INSERT INTO owned VALUES(?,?,?)', pid, c['item'], self.b.now())
+                name = i['nome']
+            else:
+                self.give(pid, c['coins'], 'CODE', h[:16])
+            self.b.run('INSERT INTO redeemed VALUES(?,?,?)', h, pid, self.b.now())
+        return c['coins'], name
 
     def wear(self, pid, slot, item):
         if item:

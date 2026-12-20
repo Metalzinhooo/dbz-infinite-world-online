@@ -347,11 +347,17 @@ static void again(int which) { s_want[which].links = 0; }
 static void hear(void) {
     static const struct { const char *word, *say; } no[] = {
         {"COINS", "You don't have enough Zeni."}, {"PRICE", "The price has changed. Look again."}, {"OWNED", "This is already yours."}, {"TAKENTODAY", "You already took today's gift. Come back tomorrow!"},
-        {"NOTYET", "Not finished yet."}, {"CLAIMED", "You already took this one."}, {"NOTYOURS", "You don't have this one."}, {"GONE", "It is not there anymore."}, {"SPAM", "Slow down a little!"}};
+        {"NOTYET", "Not finished yet."}, {"CLAIMED", "You already took this one."}, {"NOTYOURS", "You don't have this one."}, {"GONE", "It is not there anymore."}, {"SPAM", "Slow down a little!"},
+        {"CODEUSED", "You already used this code."}, {"CODEOVER", "This code has run out."}, {"CODEWAIT", "Too many wrong codes. Try again later."}, {"CODE", "That code doesn't exist or has expired."}};
     char l[64];
     while (ses_said_ui(l, sizeof l)) {
         if (!strncmp(l, "OK DAILY ", 9) || !strncmp(l, "OK CLAIM ", 9)) note(0, fmt("+%s Zeni!", money(atoi(l + 9)))), again(SES_GOALS), again(SES_SHOP);
         else if (!strncmp(l, "OK BUY", 6)) note(0, T("It's yours!")), again(SES_SHOP);
+        else if (!strncmp(l, "OK CODE ", 8)) {              /* (Zeni, or an item's name) */
+            char name[32];
+            ses_field(l + 8, 1, name, sizeof name);
+            note(0, name[0] ? fmt(T("You got: %s!"), T(name)) : fmt("+%s Zeni!", money(atoi(l + 8)))), again(SES_GOALS), again(SES_SHOP);
+        }
         else if (!strncmp(l, "OK WEAR", 7)) again(SES_SHOP);
         else if (!strncmp(l, "OK FRIEND", 9) || !strncmp(l, "OK BLOCK", 8)) again(SES_CARD), again(SES_FRIENDS);
         else if (!strncmp(l, "NO COMMAND", 10)) s_old_server = 1;
@@ -408,7 +414,7 @@ static void purse(int coins) {
 static void rewards(void) {
     static const char *const kind[4] = {"FIGHTS", "WINS", "RANKED", "FIGHTERS"};
     static const char *const say[4] = {"Fight %d times online", "Win %d online fights", "Ranked fights: %d", "Fight with %d different fighters"};
-    static const char *const why[][2] = {{"FIGHT", "Fight"}, {"FIRSTWIN", "First win of the day"}, {"DAILY", "Daily gift"}, {"GOAL", "Goal"}, {"SEASON", "End of the season"}, {"BUY", "Purchase"}, {"ADMIN", "Gift from the server"}};
+    static const char *const why[][2] = {{"FIGHT", "Fight"}, {"FIRSTWIN", "First win of the day"}, {"DAILY", "Daily gift"}, {"GOAL", "Goal"}, {"SEASON", "End of the season"}, {"BUY", "Purchase"}, {"ADMIN", "Gift from the server"}, {"CODE", "Code"}};
     const SesBlock *b = want(SES_GOALS, 30000, "GOALS");
     if (!reachable(b)) return;
     const char *h = b->head;
@@ -446,10 +452,19 @@ static void rewards(void) {
             if (button(110 + week * 4 + n, x + 384, y + 4, 136, 40, got ? T("Taken") : fmt("+%d", pay), full && !got, full && !got)) ses_ask("CLAIM %s", id);
         }
     }
-    box(X0, 540, X1 - X0, 78, 10, C_CELL, C_CELL, 220, 0, 0);
+    const int cx = X0 + 676, typing = s_edit.on == 1, at_code = hot(140, cx + 14, 570, 262, 40, 0);
+    box(cx, 540, X1 - cx, 78, 10, C_CELL, C_CELL, 220, 0, 0);
+    text((float)(cx + 16), 556, T("Redeem a code"), 14, C_GOLD, LEFT, 370);
+    box(cx + 14, 570, 262, 40, 7, typing ? RGB(58, 84, 126) : C_VALUE, C_VALUE, 255, 0, 0);
+    if (at_code & W_FOCUS || typing) lit(cx + 14, 570, 262, 40, 7);
+    text((float)(cx + 26), 590, typing || s_edit.t[0] ? fmt("%s%s", s_edit.t, typing && now_ms() / 400 % 2 ? "_" : "") : T("Type it here"), 15, typing || s_edit.t[0] ? C_WHITE : C_DIM, LEFT, 240);
+    if (at_code & W_PRESS && !typing) s_edit.on = 1, s_edit.max = 24, s_edit.t[0] = 0;
+    if ((button(141, cx + 286, 570, X1 - cx - 300, 40, "OK", s_edit.t[0] != 0, s_edit.t[0] != 0) || s_edit.on == 2) && s_edit.t[0]) ses_ask("CODE %s", s_edit.t), s_edit.t[0] = 0, s_edit.on = 0;
+    if (s_edit.on == 2) s_edit.on = 0;
+    box(X0, 540, 664, 78, 10, C_CELL, C_CELL, 220, 0, 0);
     text(X0 + 20, 560, T("Latest"), 15, C_GOLD, LEFT, 200);
     int n = 0;
-    for (int i = 0; i < b->n && n < 5; i++) {
+    for (int i = 0; i < b->n && n < 3; i++) {
         if (b->line[i][0] != 'E') continue;
         char w[16];
         int a = ses_int(b->line[i] + 2, 0), x = X0 + 20 + n++ * 214;
@@ -459,7 +474,7 @@ static void rewards(void) {
         text((float)x, 584, fmt("%s%s", a > 0 ? "+" : "", money(a)), 15, a > 0 ? C_GREEN : C_RED, LEFT, 200);
         text((float)x, 605, T(s), 12, C_DIM, LEFT, 204);
     }
-    if (!n) text(X0 + 20, 592, T("Every online fight gives you Zeni: more when you win, and more in ranked."), 14, C_SOFT, LEFT, 1000);
+    if (!n) text(X0 + 20, 592, T("Every online fight gives you Zeni: more when you win, and more in ranked."), 14, C_SOFT, LEFT, 630);
 }
 static int s_sure_price;
 static char s_sure[12];
@@ -821,7 +836,7 @@ static void events(void) {
         if (h) s_focus = h->id;
         if (hit) {
             s_press = s_held = h ? h->id : -1;
-            if (s_edit.on == 1 && s_press != 20) s_edit.on = 0;
+            if (s_edit.on == 1 && s_press != 20 && s_press != 140) s_edit.on = 0;
         }
     }
     if (s_edit.on == 1) {

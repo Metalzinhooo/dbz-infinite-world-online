@@ -7,6 +7,9 @@
   python3 admin.py banir ID  /  desbanir ID
   python3 admin.py liberar ID           tira a espera por abandono
   python3 admin.py moedas ID QUANTAS    da moedas (ou tira: -100)
+  python3 admin.py codigo ITEM|MOEDAS [USOS] [--dias 30] [--texto GOKU2026]
+                                        cria um codigo de presente: um item da loja (config.json) ou moedas; USOS: quantas contas
+  python3 admin.py codigos              os codigos criados (o texto nao fica guardado: anote na hora)
   python3 admin.py senha ID             quem esqueceu a senha: cria uma provisoria e sai de todos os aparelhos
   python3 admin.py temporada fim        encerra a temporada agora: o servidor abre a proxima em ate 10 minutos
 Antes do comando: --dados PASTA (padrao: dados, ao lado deste arquivo)."""
@@ -56,9 +59,11 @@ def main(argv=None):
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument('--dados', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dados'))
     a.add_argument('--config', default='')
-    a.add_argument('comando', choices=('ver', 'avisos', 'partida', 'banir', 'desbanir', 'liberar', 'senha', 'moedas', 'temporada'))
+    a.add_argument('comando', choices=('ver', 'avisos', 'partida', 'banir', 'desbanir', 'liberar', 'senha', 'moedas', 'codigo', 'codigos', 'temporada'))
     a.add_argument('arg', nargs='?', default='')
     a.add_argument('quantas', nargs='?', type=int, default=0)
+    a.add_argument('--dias', type=int, default=30)
+    a.add_argument('--texto', default='')
     a = a.parse_args(argv)
     path = os.path.join(a.dados, 'online.db')
     if not os.path.exists(path):
@@ -70,6 +75,14 @@ def main(argv=None):
         for m in b.all('SELECT * FROM matches WHERE id=? ORDER BY fight', a.arg.upper()):
             print('luta %d  %s  %s x %s  vencedor: %s  motivo: %s  RP: %+d %+d  %d s' % (
                 m['fight'] + 1, when(m['at']), m['p0'], m['p1'], {0: m['p0'], 1: m['p1'], -1: 'empate'}.get(m['winner'], 'nao valeu'), m['reason'], m['d0'], m['d1'], m['secs']))
+    elif a.comando == 'codigo':
+        try:
+            print('Codigo: %s   (%s, %d conta(s), %d dias)' % (b.shop.make_code(a.arg.upper(), a.quantas or 1, a.dias, a.texto), a.arg, a.quantas or 1, a.dias))
+        except ValueError as e:
+            sys.exit('Nao criei: %s' % e)
+    elif a.comando == 'codigos':
+        for c in b.all('SELECT *, (SELECT COUNT(*) FROM redeemed r WHERE r.hash=codes.hash) used FROM codes ORDER BY made DESC'):
+            print('%s  %-12s %d de %d usos, ate %s' % (c['hash'][:8], c['item'] or '%d moedas' % c['coins'], c['used'], c['uses'], when(c['until'])))
     elif a.comando == 'temporada':
         if a.arg != 'fim':
             sys.exit('Para encerrar a temporada: temporada fim')

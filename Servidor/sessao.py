@@ -237,7 +237,8 @@ class Session:
         s, p = self.b.shop, self.p.pid
         worn, o = s.worn(p), ['SHOP %d\n' % s.wallet(p)['coins']]
         o += ['K %s\n' % c for c in self.b.cfg['loja']['categorias']]
-        o += ['I %s|%s|%d|%d|%d|%s|%s\n' % (i['id'], i['cat'], i['preco'], s.has(p, i['id']), worn.get(i['cat']) == i['id'], i.get('icone', '-'), i['nome']) for i in s.items()[:90]]
+        o += ['I %s|%s|%d|%d|%d|%s|%s\n' % (i['id'], i['cat'], i['preco'], s.has(p, i['id']), worn.get(i['cat']) == i['id'], i.get('icone', '-'), i['nome']) for i in s.items()[:90]
+              if not i.get('so_codigo') or s.has(p, i['id'])]
         return ''.join(o) + 'END\n'
 
     def do_goals(self, _):
@@ -261,6 +262,20 @@ class Session:
         self.b.shop.buy(self.p.pid, item, int(price))
         log.info('%s comprou %s por %s', self.p.name, item, price)
         return 'OK BUY %s\n' % item
+
+    def do_code(self, code):
+        """Um codigo de presente. Poucos erros por conta, para ninguem adivinhar."""
+        key = ('codigo', self.p.pid)
+        if self.s.tries(key, 5):
+            return 'NO CODEWAIT\n'
+        try:
+            coins, name = self.b.shop.redeem(self.p.pid, code)
+        except No as e:
+            if str(e) == 'CODE':
+                self.s.wrong[key].append(time.monotonic())
+            raise
+        log.info('%s resgatou um codigo: %s', self.p.name, name or '%d moedas' % coins)
+        return 'OK CODE %d|%s\n' % (coins, name)
 
     def do_wear(self, rest):
         slot, item = rest.split('|')

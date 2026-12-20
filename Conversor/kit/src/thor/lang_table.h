@@ -1,5 +1,13 @@
 /* English, português, español, français, Deutsch, italiano: a line a text (runtime/lang.c includes it) */
 {"Your game is out of date.\nUpdate it in the launcher.", "Seu jogo está desatualizado.\nAtualize no launcher.", "Tu juego está desactualizado.\nActualízalo en el launcher.", "Votre jeu est périmé.\nMettez-le à jour dans le launcher.", "Dein Spiel ist veraltet.\nAktualisiere es im Launcher.", "Il tuo gioco è obsoleto.\nAggiornalo nel launcher."},
+{"Redeem a code", "Resgatar código", "Canjear un código", "Utiliser un code", "Code einlösen", "Riscatta un codice"},
+{"Type it here", "Digite aqui", "Escríbelo aquí", "Saisissez-le ici", "Hier eingeben", "Scrivilo qui"},
+{"You got: %s!", "Você ganhou: %s!", "¡Has conseguido: %s!", "Vous obtenez : %s !", "Du erhältst: %s!", "Hai ottenuto: %s!"},
+{"You already used this code.", "Você já usou este código.", "Ya usaste este código.", "Vous avez déjà utilisé ce code.", "Du hast diesen Code schon benutzt.", "Hai già usato questo codice."},
+{"This code has run out.", "Este código já esgotou.", "Este código se ha agotado.", "Ce code est épuisé.", "Dieser Code ist aufgebraucht.", "Questo codice è esaurito."},
+{"Too many wrong codes. Try again later.", "Muitos códigos errados. Tente mais tarde.", "Demasiados códigos erróneos. Inténtalo más tarde.", "Trop de codes erronés. Réessayez plus tard.", "Zu viele falsche Codes. Versuch es später.", "Troppi codici errati. Riprova più tardi."},
+{"That code doesn't exist or has expired.", "Esse código não existe ou venceu.", "Ese código no existe o ha caducado.", "Ce code n'existe pas ou a expiré.", "Diesen Code gibt es nicht, oder er ist abgelaufen.", "Quel codice non esiste o è scaduto."},
+{"Code", "Código", "Código", "Code", "Code", "Codice"},
 {"UNRANKED", "SEM PATENTE", "SIN RANGO", "SANS RANG", "OHNE RANG", "SENZA GRADO"},
 {"%d DAYS", "%d DIAS", "%d DÍAS", "%d JOURS", "%d TAGE", "%d GIORNI"},
 {"%d HOURS", "%d HORAS", "%d HORAS", "%d HEURES", "%d STD.", "%d ORE"},
