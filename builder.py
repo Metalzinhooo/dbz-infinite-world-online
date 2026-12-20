@@ -31,10 +31,11 @@ STAGES = (('verificar', 'Verificar arquivos e ambiente'),
           ('ligar', 'Ligar e gerar o executável'),
           ('validar', 'Validar o executável'),
           ('instalar', 'Instalar em "Jogo Online"'))
-SOURCES = ('runtime/online_menu.c', 'runtime/online_text.c', 'runtime/online_text.h', 'runtime/emblems.h', 'runtime/online_gfx.c', 'runtime/online_gfx.h', 'runtime/rematch.c', 'runtime/secret.c', 'runtime/balance.c', 'runtime/skins.c', 'runtime/skins3d.c', 'runtime/replay.c', 'runtime/replay.h', 'runtime/netplay.c', 'runtime/netses.c', 'runtime/netsync.c', 'runtime/pad.c',
+SOURCES = ('runtime/online_menu.c', 'runtime/online_text.c', 'runtime/online_text.h', 'runtime/emblems.h', 'runtime/online_gfx.c', 'runtime/online_gfx.h', 'runtime/rematch.c', 'runtime/secret.c', 'runtime/balance.c', 'runtime/skins.c', 'runtime/skins3d.c', 'runtime/replay.c', 'runtime/replay.h', 'runtime/netplay.c', 'runtime/netses.c', 'runtime/netsync.c', 'runtime/pad.c', 'runtime/ui.c', 'runtime/config.c', 'runtime/lang.c',
+           'thor/ui.h', 'thor/ui_draw.h', 'thor/ui_gl.h', 'thor/config.h', 'thor/lang.h', 'thor/lang_table.h',
            'thor/netplay.h', 'thor/netses.h', 'thor/app_sdl.c', 'thor/win/win.c', 'thor/prepare_game.py', 'tools/iwrecomp/emit.py', 'config/hle.txt')
 HOOKS = ('F_002c58a0', 'F_002c5800', 'F_002c64f0', 'F_0014cff0', 'F_001425f0', 'F_002debd0', 'F_0020ae70', 'F_0024f890', 'F_0024cf10', 'F_002c3fa0',
-         'F_0013f0f0', 'F_0013f2b0')
+         'F_0013f0f0', 'F_0013f2b0', 'F_002b81f0')
 # runtime/online_menu.c, runtime/netsync.c e runtime/rematch.c as envolvem
 MARK = b'online: the match begins'                      # um texto do modo ONLINE: tem de estar no executavel
 

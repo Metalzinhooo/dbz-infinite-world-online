@@ -7,6 +7,7 @@ import sqlite3
 import time
 
 import ranque
+from loja import Shop
 
 ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 DAY = 86400
@@ -49,6 +50,7 @@ class Bank:
             with self:                                            # (de antes das senhas: a chave que o jogo ja tem continua valendo)
                 self.run("ALTER TABLE players ADD COLUMN pass TEXT NOT NULL DEFAULT ''")
                 self.run('INSERT OR IGNORE INTO keys SELECT token,id,created,seen FROM players')
+        self.shop = Shop(self)
         self.season = 0
         self.season_check()
 
@@ -173,6 +175,7 @@ class Bank:
                 title = '%s S%d' % (title, n)
                 self.run('INSERT OR IGNORE INTO rewards VALUES(?,?,?)', r['player'], n, title)
                 self.run('UPDATE players SET title=? WHERE id=?', title, r['player'])
+            self.shop.season(r['player'], n, self.rank(r['peak'])[0])
         self.run('UPDATE seasons SET closed=1, end=MIN(end,?) WHERE n=?', self.now(), n)
 
     def rating(self, pid):
@@ -321,6 +324,20 @@ class Bank:
     def history(self, pid, n=6):
         half = 'SELECT * FROM (SELECT rowid AS n, * FROM matches WHERE %s=? AND winner>-2 ORDER BY at DESC, rowid DESC LIMIT ?)'
         return self.all(half % 'p0' + ' UNION ALL ' + half % 'p1' + ' ORDER BY at DESC, n DESC LIMIT ?', pid, n, pid, n, n)
+
+    def played(self, pid):
+        """Segundos de luta online."""
+        return self.one('SELECT COALESCE(SUM(secs),0) FROM matches WHERE (p0=? OR p1=?) AND winner>-2', pid, pid)[0]
+
+    def favourite(self, pid):
+        """(o lutador mais usado, quantas lutas com ele)"""
+        r = self.one('SELECT c, COUNT(*) AS n FROM (SELECT c0 AS c FROM matches WHERE p0=? AND winner>-2 UNION ALL SELECT c1 FROM matches WHERE p1=? AND winner>-2) '
+                     'WHERE c>=0 GROUP BY c ORDER BY n DESC, c LIMIT 1', pid, pid)
+        return (r['c'], r['n']) if r else (-1, 0)
+
+    def find(self, name, n=8):
+        like = name.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+        return self.all("SELECT id, name FROM players WHERE banned=0 AND pass<>'' AND name LIKE ? ESCAPE '\\' ORDER BY name=? DESC, LENGTH(name), name LIMIT ?", like, name, n)
 
     def throne(self, lobby, station, pid, streak):
         k = self.cfg['koth']

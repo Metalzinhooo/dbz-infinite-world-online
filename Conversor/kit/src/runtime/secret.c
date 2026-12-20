@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "netplay.h"
+#include "lang.h"
 
 FN(__real_F_002c3fa0);
 FN(F_00134e50);          /* the game's heap (online_menu.c) */
@@ -61,16 +62,51 @@ int secret_hides(int side, uint32_t step) {
     return step - s_cs.step > 2 || s_cs.open <= 0;
 }
 
-/* nor is what that side does heard: how many times its cursor moved would tell where it is. The sound effects (0x13f2b0
-   their volume, 0x13f0f0 plays one) asked for by its tasks are left out: they leave nothing behind in the game. */
+/* nor its window of capsules ("SEDIT 0P MAIN", "SEDIT 0P DRAW": + 0x30 whose), which is wider than the cover. Its work goes
+   on as in the other game; only its sprites are taken off the queue. Either side's drawing task (0x2e0700) queues the two
+   sides' animations, a group (0x1b1a00's r5) at a time: the window and the list, 1P's and 2P's. */
 extern volatile uint32_t g_task_cur;
 extern uint32_t g_task_node;
+static int tray(uint32_t node) { return node && !memcmp(og_m + adr(node), "SEDIT ", 6); }
+FN(F_001b1a00);
+void hle_spr_group(CPU *restrict c, uint8_t *restrict m) {   /* (config/hle.txt) every call of 0x1b1a00 */
+    const uint32_t group = gpr(c, 5), queued = GPA(0x7428u);
+    og_m = m;
+    uint32_t was = rd(queued);
+    F_001b1a00(c, m);
+    if (g_task_cur != 0x2e0700u || !netplay_active()) return;
+    int o = np_is_host();
+    if (group & (o ? 0x50000000u : 0x28000000u) && secret_hides(o, s_step[o]) && rd(queued) > was) wr(queued, was);
+}
+
+/* What each player has to choose from (0x2b81f0, for a wheel's record r4): the game takes it from the save in that
+   player's memory card, or leaves it empty with none. In a match it is the progress both games began with
+   (online_menu.c's match_begin), every skill in it: the same in the two games, whoever has a save loaded and whatever
+   is in it. */
+#define OWN_SETS 0x48u      /* the record's: the skill sets kept (the progress's 0x644), the capsules (its 0xc4) */
+#define OWN_CAPS 0x314u
+FN(__real_F_002b81f0);
+void __wrap_F_002b81f0(CPU *restrict c, uint8_t *restrict m) {
+    uint32_t rec = gpr(c, 4) & (IW_RAM_SIZE - 1u);
+    og_m = m;
+    __real_F_002b81f0(c, m);
+    if (!np_full()) return;             /* (a rival's game of before 1.4 has not this) */
+    const uint8_t *p = m + 0x5c0c90u;
+    memcpy(m + rec + 0x38u, p + 8, 16);             /* (the fighters and costumes: from the capsules, further on) */
+    memcpy(m + rec + OWN_SETS, p + 0x644u, 0x2a2u);
+    memset(m + rec + OWN_SETS, 0, 2);
+    memcpy(m + rec + OWN_CAPS, p + 0xc4u, 0x580u);
+}
+
+/* nor is what that side does heard: how many times its cursor moved would tell where it is. The sound effects (0x13f2b0
+   their volume, 0x13f0f0 plays one) asked for by its tasks are left out: they leave nothing behind in the game. */
 static int muted(void) {
     if (!netplay_active()) return 0;
     int o = np_is_host();
     uint32_t t = g_task_cur, node = g_task_node, w = s_work[o];
     if (!w || !secret_hides(o, s_step[o])) return 0;
     if (t == 0x2b9fd0u || t == 0x2b9c60u) return rd(node + 0x30u) == w;
+    if (tray(node)) return (int)rd(node + 0x30u) == o;
     return rd(w + 0x3cu) == node;       /* (its window, whatever it is at) */
 }
 FN(__real_F_0013f0f0);
@@ -119,7 +155,7 @@ static void cover(CPU *restrict c, uint8_t *restrict m, int side, int done, floa
     if (i >= 0) put(c, m, i, AT(mid - og_slot[i].w / 2.f, og_slot[i].w), 130 + 4 * sinf(og_draws * .05f), 1, 1, white, 0);
     i = og_text(np_side_name(side), OT_SMALL, 190);
     if (i >= 0) put(c, m, i, AT(mid - og_slot[i].w / 2.f, og_slot[i].w), 326, 1, 1, white, 0);
-    i = og_text(done ? "READY!" : "CHOOSING...", OT_TINY, 190);
+    i = og_text(tr(done ? "READY!" : "CHOOSING..."), OT_TINY, 190);
     white[3] = .6f + .4f * beat;
     if (i >= 0) put(c, m, i, AT(mid - og_slot[i].w / 2.f, og_slot[i].w), 358, 1, 1, done ? green : white, 0);
 }
@@ -167,6 +203,6 @@ void __wrap_F_002c3fa0(CPU *restrict c, uint8_t *restrict m) {
             cover(c, m, other, done[other], s_cs.open * s_cs.open);
         }
     }
-    __real_F_002c3fa0(c, m);
+    if (!netplay_active()) __real_F_002c3fa0(c, m);          /* ("SELECT Guide": there is none in a match, netplay.c) */
 }
 #endif

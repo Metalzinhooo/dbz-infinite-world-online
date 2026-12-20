@@ -146,9 +146,22 @@ void online_text_palette(uint8_t pal[1024], int style) {
     for (int l = 0; l < EDGES; l++) put(pal + 4 * (P_EDGE + l), 0, 0, 0, (float)(l + 1) / (EDGES + 1));
 }
 
+/* the marks of the other Latin-1 letters, about the letter's middle, over a capital (a small letter's: 5.5 lower) */
+static const char k_base[] = "AAAAAAACEEEEIIIIDNOOOOO OUUUUY  aaaaaaaceeeeiiii nooooo ouuuuy y", k_sign[] = "`'^~:o ,`'^:`'^: ~`'^~: /`'^:'  `'^~:o ,`'^:`'^: ~`'^~: /`'^:' :";
+static const Glyph k_dotless = {'i', 0, "M0,6L0,20"}, k_down[2] = {{'!', 0, "M0,6.5L0,20M0,0L0,0"}, {'?', 11, "A5.5,14.7,5.5,5.3,10,255L5.5,6.5M5.5,0L5.5,0"}};
+static const Glyph *mark_of(char ch) {
+    static const Glyph k[] = {{'\'', 1, "M-1,-3L2,-6.5"}, {'`', 1, "M1,-3L-2,-6.5"}, {'^', 1, "M-3.5,-3L0,-6L3.5,-3"}, {'~', 1, "M-4.5,-3L-1.5,-5L1.5,-3L4.5,-5"},
+                              {':', 1, "M-3,-4.5L-3,-4.5M3,-4.5L3,-4.5"}, {'o', 1, "A0,-5,2,2,0,360"}, {',', 1, "M1,20L-1,25"}};
+    uint8_t u = (uint8_t)ch;
+    for (unsigned i = 0; u >= 0xc0 && i < sizeof k / sizeof *k; i++) if (k[i].ch == k_sign[u - 0xc0]) return &k[i];
+    return NULL;
+}
 static const Glyph *glyph(char ch) {
     for (unsigned i = 0; i < sizeof k_glyph / sizeof *k_glyph; i++)
         if (k_glyph[i].ch == ch) return &k_glyph[i];
+    if (ch == '\xA1' || ch == '\xBF') return &k_down[ch == '\xBF'];
+    if ((uint8_t)ch >= 0xc0 && k_base[(uint8_t)ch - 0xc0] == 'i') return &k_dotless;
+    if ((uint8_t)ch >= 0xc0 && k_base[(uint8_t)ch - 0xc0] != ' ') return glyph(k_base[(uint8_t)ch - 0xc0]);
     if (ch >= 'a' && ch <= 'z') return glyph((char)(ch - 32));
     return glyph('?');
 }
@@ -262,6 +275,8 @@ int online_text_draw(const char *s, int style, uint8_t *px, int w, int h) {
             float wide = adv - st->gap * squeeze - 2 * pen;
             if (wide < 0) wide = 0;
             strokes(&o, g, x + pen, y, g->w > 0 ? wide / g->w : 0, u);
+            const Glyph *mk = g->ch != p[i] ? mark_of(p[i]) : NULL;
+            if (mk) strokes(&o, mk, x + pen + wide / 2, y + (g->ch >= 'a' && mk->ch != ',' ? 5.5f * u : 0), u * st->narrow * squeeze, u);
             x += adv;
         }
         if (!p[n]) break;

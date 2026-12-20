@@ -19,7 +19,7 @@ GAMES = {   # by the executable's name; text: where its code ends
                     'target': (0x3ba900, 0x4a3df0, 0x24843df0)},
 }
 WRAPPED = '2383a0 203470 11def8 11dd40 27b450 13b760 1281a0'.split()
-ONLINE_WRAPPED = '2c58a0 2c5800 2c64f0 14cff0 1425f0 2debd0 20ae70 24f890 24cf10 2c3fa0 13f0f0 13f2b0'.split()   # the main menu's tasks (runtime/online_menu.c) and the menu after a fight (runtime/rematch.c), known in Infinite World only
+ONLINE_WRAPPED = '2c58a0 2c5800 2c64f0 14cff0 1425f0 2debd0 20ae70 24f890 24cf10 2c3fa0 13f0f0 13f2b0 2b81f0'.split()   # the main menu's tasks (runtime/online_menu.c) and the menu after a fight (runtime/rematch.c), known in Infinite World only
 
 def stop(msg):
     sys.exit('\nError: ' + msg)

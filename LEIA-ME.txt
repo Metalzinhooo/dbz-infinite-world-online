@@ -19,27 +19,36 @@ tela diz o quê, e "Ver log" abre a saída completa (pasta "logs").
 SUA CONTA
 Ao abrir o jogo: LOG IN (entrar), CREATE ACCOUNT (criar, com nome e senha de
 8 a 24 caracteres) ou PLAY OFFLINE (sem conta). Escreva pelo teclado e aperte
-Enter em cada campo. O PC lembra de você; para sair: ONLINE > PLAYER PROFILE >
-LOG OUT. Patente, RP, histórico e amigos ficam na conta, em qualquer PC. Não
+Enter em cada campo. O PC lembra de você; para sair: ONLINE > PROFILE >
+ACCOUNT > LOG OUT. Patente, RP, histórico e amigos ficam na conta, em qualquer PC. Não
 use a senha de outro site: não há e-mail para recuperar, só quem cuida do
 servidor cria uma nova.
 
-JOGAR ONLINE (menu principal > ONLINE, a última opção)
+CONFIGURAÇÕES (menu principal > OPÇÕES, ou F1)
+Vídeo, gráficos, áudio, controles (troque qualquer botão do teclado ou do
+controle), idioma e online. Seis idiomas: português, inglês, espanhol, francês,
+alemão e italiano. A história e as legendas são imagens do disco: em inglês.
+
+JOGAR ONLINE (menu principal > ONLINE, a última opção; em português os nomes
+abaixo aparecem traduzidos)
 - RANKED MATCH: procura um rival do seu nível. 5 lutas de colocação e
   depois 13 patentes; vencer dá RP, perder tira, abandonar tira mais.
 - QUICK MATCH: luta casual com quem estiver procurando.
-- FIND MATCH / CREATE ROOM / JOIN ROOM: salas, com código ou senha.
+- ROOMS: criar, achar ou entrar em uma sala, com código ou senha.
 - LOBBIES: até 16 pessoas, estações de duelo e rei do morro, desafios e chat.
 - WATCH: assiste a uma luta em andamento.
 - REPLAYS: revê as suas lutas online. R1 acelera, START segurado sai. Os
   arquivos ficam na pasta "replays" do jogo e servem em outro PC com a
   mesma versão.
-- RANKING, PLAYER PROFILE, FRIENDS, SETTINGS: ranking, histórico, amigos,
-  nome, região e atraso dos controles.
+- SHOP: recompensas e loja. Toda luta online dá Zeni; há presente diário e
+  objetivos do dia e da semana. Os produtos ainda não chegaram.
+- PROFILE: perfil, ranking, amigos, conta e replays. Só você vê o seu Zeni.
+- Região, atraso e ligação direta: CONFIGURAÇÕES > ONLINE.
+- Não há pausa online. START segurado por 3 segundos desiste da luta.
 
 LIGAÇÃO DIRETA: os controles vão direto de um jogador ao outro, para a luta não
 travar. O jogo do adversário recebe o seu endereço IP. Para desligar:
-ONLINE > SETTINGS > DIRECT LINK.
+CONFIGURAÇÕES > ONLINE.
 
 REGRAS: o poder do L2 (Aura Burst) foi removido do jogo inteiro. Online
 todos têm 5 barras de vida, sem cápsulas verdes de vida; na ranqueada
@@ -54,16 +63,17 @@ Se a conexão cair, há 20 segundos para voltar à mesma luta.
 Ao conectar, os dois vão direto para a seleção de personagens. Quem criou
 a sala é o 1P. Os dois precisam da MESMA versão compilada.
 
-Pela internet: CREATE ROOM em um e FIND MATCH no outro, sem configurar nada.
+Pela internet: ROOMS, criar em um e procurar no outro, sem configurar nada.
 Se o servidor estiver fora do ar, quem cria a sala redireciona a TCP 7777
-(ou usa uma VPN como Radmin/ZeroTier) e o outro usa JOIN ROOM. Na primeira
+(ou usa uma VPN como Radmin/ZeroTier) e o outro entra pelo código ou IP. Na primeira
 vez, permita o jogo no firewall do Windows.
 
 CONTROLES (teclado)
 Setas = direcional | W A S D = analógico esquerdo
 I / L / K / J = triângulo / círculo / X / quadrado
 Q / E = L1 / R1 | U / O = L2 / R2 | Enter = START | Backspace = SELECT
-F = tela cheia | gamepad funciona como controle de PS2
+F11 = tela cheia | F1 = configurações | Mouse: clique escolhe, direito volta
+Tudo pode ser trocado em CONFIGURAÇÕES > CONTROLES. Gamepad funciona como controle de PS2
 
 NO CELULAR (Android 9 ou mais novo)
 Baixe no GitHub o outro pacote, o do Android: ele gera o .apk a partir da sua

@@ -16,6 +16,7 @@
 #include <sys/mman.h>
 #include <math.h>
 #include "pc_debug.h"
+#include "config.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3413,6 +3414,35 @@ static const char *k_defl_fs =
     "  gl_FragColor = vec4(0.5 * (texture2D(u_tex, v_uv).rgb + texture2D(u_tex, v_uv + vec2(0.0, u_dv)).rgb), u_a);\n"
     "}\n";
 static GLuint s_defl_grade_prog, s_defl_prog;
+/* the colours as the player has them now (config.h), over the port's own: the environment's numbers win (tests) */
+static void grade_set(void) {
+    static uint32_t seen;
+    static float was[4] = {-1};
+    if (!s_grade_prog || seen == g_cfg_serial) return;
+    seen = g_cfg_serial;
+    int vivid = g_cfg[CF_GRADE];
+    float g[4] = {(vivid ? 1.12f : 1) * (float)g_cfg[CF_COLOUR] / 10, (vivid ? 1.03f : 1) * (1 + (float)(g_cfg[CF_CONTRAST] - 10) * .03f), (float)(g_cfg[CF_BRIGHT] - 10) * .02f, vivid ? .05f : 0};
+    const char *n[4] = {"IW_SATURATION", "IW_CONTRAST", "IW_BRIGHTNESS", "IW_BLACK"};
+    for (int k = 0; k < 4; k++) if (getenv(n[k])) g[k] = (float)atof(getenv(n[k]));
+    if (!memcmp(g, was, sizeof g)) return;
+    memcpy(was, g, sizeof g);
+    /* ((c - 0.5) * contrast + 0.5 + brightness - black) / (1 - black); c' = sc * (sat * c + (1 - sat) * dot(c, w)) + of, a row a channel */
+    static const float w[3] = {0.299f, 0.587f, 0.114f};
+    static const char *rn[3] = {"u_r0", "u_r1", "u_r2"};
+    float sc = g[1] / (1 - g[3]), of = (.5f - .5f * g[1] + g[2] - g[3]) / (1 - g[3]);
+    for (int p = 0; p < 2; p++) {
+        GLuint pg = p ? s_defl_grade_prog : s_grade_prog;
+        if (!pg) continue;
+        glUseProgram(pg);
+        glUniform1i(glGetUniformLocation(pg, "u_tex"), 0);
+        for (int i = 0; i < 3; i++) {
+            float r[3];
+            for (int j = 0; j < 3; j++) r[j] = sc * ((i == j ? g[0] : 0) + (1 - g[0]) * w[j]);
+            glUniform4f(glGetUniformLocation(pg, rn[i]), r[0], r[1], r[2], of);
+        }
+    }
+    rt_log("GPU: colour grade: saturation %.2f, contrast %.2f, brightness %+.2f, black point %.2f", g[0], g[1], g[2], g[3]);
+}
 static volatile int s_flip_ok, s_flip_want;   /* (the render thread's, once its programs are made: the programs built; IW_FLIP_ELIDE) */
 volatile uint32_t g_flips_elided, g_flips_made;
 
@@ -6198,6 +6228,7 @@ static void present(List *L) {
             glClear(GL_COLOR_BUFFER_BIT);
         }
         }
+        grade_set();
         if (tf) {   /* (build 209: the game's flip left out: its source shown, the deflicker here) */
             float dw = full ? 1.0f : (float)s_screen_h * 4.0f / 3.0f / (float)s_screen_w;
             GLuint pg = s_grade_prog ? s_grade_prog : s_blit_prog;   /* (the deflicker left out, as its pass is by default) */
@@ -6251,6 +6282,7 @@ static void present(List *L) {
         float dw = full ? 1.0f : (float)s_screen_h * 4.0f / 3.0f / (float)s_screen_w;   /* half-width in NDC */
         if (g_ux_menu43 == 1 && !full && !movie_gl_fullscreen())
             border_draw(dw);
+        grade_set();
         blit_with(s_grade_prog ? s_grade_prog : s_blit_prog, s_shown_tex, -dw, dw, 1, -1, 0, s_shown_u, 0, s_shown_v);
         boot_gone();
     } else {
@@ -6411,46 +6443,9 @@ static void render_thread(void *arg) {
            lightness spread, darkest and brightest few percent, chroma): this port's fights the flatter, their
            shadows lifted (the stages' haze), the colours as strong already; so a little more colour, the black
            point down, nothing brighter (build 55's 1.3 saturation and 0.95 gamma: too much) */
-        const char *e = getenv("IW_GRADE");
-        if (!e || atoi(e) != 0) {
-            float g[5] = {1.12f, 1.03f, 0.0f, 0.05f, 1.0f};
-            const char *n[5] = {"IW_SATURATION", "IW_CONTRAST", "IW_BRIGHTNESS", "IW_BLACK", "IW_GAMMA"};
-            for (int k = 0; k < 5; k++)
-                if (getenv(n[k])) g[k] = (float)atof(getenv(n[k]));
-            /* ((c - 0.5) * contrast + 0.5 + brightness - black) / (1 - black) */
-            float sc = g[1] / (1.0f - g[3]), of = (0.5f - 0.5f * g[1] + g[2] - g[3]) / (1.0f - g[3]);
-            int lin = g[4] > 0.999f && g[4] < 1.001f;
-            s_grade_prog = program(k_blit_vs, lin ? k_grade_lin_fs : k_grade_fs, 1);
-            if (s_grade_prog) {
-                glUseProgram(s_grade_prog);
-                glUniform1i(glGetUniformLocation(s_grade_prog, "u_tex"), 0);
-                if (lin) {
-                    /* c' = sc * (sat * c + (1 - sat) * dot(c, w)) + of, a row a channel */
-                    static const float w[3] = {0.299f, 0.587f, 0.114f};
-                    static const char *rn[3] = {"u_r0", "u_r1", "u_r2"};
-                    for (int i = 0; i < 3; i++) {
-                        float r[3];
-                        for (int j = 0; j < 3; j++) r[j] = sc * ((i == j ? g[0] : 0.0f) + (1.0f - g[0]) * w[j]);
-                        glUniform4f(glGetUniformLocation(s_grade_prog, rn[i]), r[0], r[1], r[2], of);
-                    }
-                    /* (build 209: the grade with the game's flip's deflicker, for the screen's pass when the flip was left out) */
-                    s_defl_grade_prog = program(k_blit_vs, k_defl_grade_fs, 1);
-                    if (s_defl_grade_prog) {
-                        glUseProgram(s_defl_grade_prog);
-                        glUniform1i(glGetUniformLocation(s_defl_grade_prog, "u_tex"), 0);
-                        for (int i = 0; i < 3; i++) {
-                            float r[3];
-                            for (int j = 0; j < 3; j++) r[j] = sc * ((i == j ? g[0] : 0.0f) + (1.0f - g[0]) * w[j]);
-                            glUniform4f(glGetUniformLocation(s_defl_grade_prog, rn[i]), r[0], r[1], r[2], of);
-                        }
-                    }
-                } else {
-                    glUniform4f(glGetUniformLocation(s_grade_prog, "u_grade"), g[0], sc, of, g[4]);
-                }
-            }
-            rt_log("GPU: colour grade: saturation %.2f, contrast %.2f, brightness %+.2f, black point %.2f, gamma %.2f%s", g[0], g[1],
-                   g[2], g[3], g[4], s_grade_prog ? "" : " (the program did not build: none)");
-        }
+        s_grade_prog = program(k_blit_vs, k_grade_lin_fs, 1);
+        s_defl_grade_prog = program(k_blit_vs, k_defl_grade_fs, 1);
+        grade_set();
     }
     {   /* (build 209) IW_FLIP_ELIDE (on by default; =0 off; IW_AB=flip: by turns): the game's flip left out (flip_detect) */
         s_defl_prog = program(k_blit_vs, k_defl_fs, 1);

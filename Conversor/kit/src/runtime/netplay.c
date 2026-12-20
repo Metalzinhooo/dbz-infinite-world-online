@@ -227,10 +227,19 @@ static int send_msg(uint8_t type, const void *p, uint32_t n) {
     return ok;
 }
 
+/* Games from 1.4 on give both players every skill to choose from (secret.c, 0x2b81f0); one of before has its own lists,
+   and the two would part. A game says it can in the last byte of its name, always 0 before; the host, when both can, in
+   the last word of the first region it sends (0 there), which is how who watches and a replay know too. */
+#define CAN_FULL 1
+#define FULL_MARK 0x4c4c5546u
+static int s_peer_can, s_full;
+int np_full(void) { return s_active && s_full; }
+
 static uint32_t my_delay(void) { return s_by_server ? (uint32_t)s_srv_delay : s_my_delay; }
 static void say_hello(void) {
     Hello h = {MAGIC, NP_VERSION, my_delay(), ""};
     memcpy(h.name, s_name, NP_NAME);
+    h.name[NP_NAME - 1] = CAN_FULL;
     send_msg(M_HELLO, &h, sizeof h);
     s_heard = now_ms();
 }
@@ -471,6 +480,7 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         if (h.magic != MAGIC || h.version != NP_VERSION) { fail(NP_FAILED, "The other player has\nanother version of the game."); return; }
         memcpy(s_peer, h.name, NP_NAME);
         s_peer[NP_NAME - 1] = 0;
+        s_peer_can = h.name[NP_NAME - 1] == CAN_FULL;
         s_delay = s_hosting ? my_delay() : h.delay;
         if (s_delay < 1 || s_delay > 15) s_delay = 3;
         s_hello_in = 1;
@@ -494,7 +504,17 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         n -= 4;
         if (s_hosting || s_go) break;
         for (int i = 0; i < s_want_n; i++)          /* (only what this game asked for: the other may be anybody) */
-            if (s_want[i].addr == at && s_want[i].len == n) { memcpy(g_ram + at, p + 4, n); s_regions_in++; break; }
+            if (s_want[i].addr == at && s_want[i].len == n) {
+                memcpy(g_ram + at, p + 4, n);
+                if (!i) {
+                    uint32_t last;
+                    memcpy(&last, p + n, 4);            /* (the data's last word: it begins at p + 4) */
+                    s_full = last == FULL_MARK;
+                    if (s_full) memset(g_ram + at + n - 4, 0, 4);
+                }
+                s_regions_in++;
+                break;
+            }
         break;
     }
     case M_GO: s_go = 1; break;
@@ -1467,7 +1487,12 @@ static void wait_some(void) {
 int np_begin(const NpRegion *r, int n) {
     LOCK;
     uint64_t t0 = now_ms();
-    s_want = r, s_want_n = n;
+    s_want = r, s_want_n = n, s_full = 0;
+    if (s_hosting && !s_rp.on) {
+        uint32_t last;
+        memcpy(&last, g_ram + r[0].addr + r[0].len - 4, 4);
+        s_full = s_peer_can && !last;
+    }
     if (s_state == NP_CONNECTED) send_msg(M_READY, NULL, 0);
     while (s_state == NP_CONNECTED && !s_peer_ready && now_ms() - t0 < 2 * LOST_MS) wait_some();
     if (s_state == NP_CONNECTED && !s_peer_ready) fail(NP_LOST, "The other player's game\ndoes not answer.");
@@ -1478,6 +1503,7 @@ int np_begin(const NpRegion *r, int n) {
         for (int i = 0; b && i < n; i++) {
             memcpy(b, &r[i].addr, 4);
             memcpy(b + 4, g_ram + r[i].addr, r[i].len);
+            if (!i && s_full) memcpy(b + r[i].len, &(uint32_t){FULL_MARK}, 4);
             if (!send_msg(M_REGION, b, r[i].len + 4u)) break;
         }
         if (!b || !send_msg(M_GO, NULL, 0)) fail(NP_LOST, "The connection was lost.");
@@ -1511,12 +1537,13 @@ int np_begin(const NpRegion *r, int n) {
                 uint8_t *b = malloc(r[i].len + 4u);
                 if (!b) break;
                 memcpy(b, &r[i].addr, 4), memcpy(b + 4, g_ram + r[i].addr, r[i].len);
+                if (!i && s_full) memcpy(b + r[i].len, &(uint32_t){FULL_MARK}, 4);
                 rp_put(M_REGION, b, r[i].len + 4u);
                 free(b);
             }
             rp_put(M_GO, NULL, 0);
         }
-        rt_log("online: the match begins (%d regions %s)", s_hosting ? n : (int)s_regions_in, s_hosting ? "sent" : "received");
+        rt_log("online: the match begins (%d regions %s%s)", s_hosting ? n : (int)s_regions_in, s_hosting ? "sent" : "received", s_full ? ", every skill" : "");
     }
     UNLOCK;
     return ok;
@@ -1574,8 +1601,12 @@ void netplay_step(void) {
     if (!s_active) return;
     PadMsg q = {s_step, {plat_pad_buttons(), {0}}};
     plat_pad_sticks(q.pad.sticks);
+    const uint32_t raw = q.pad.buttons;
     LOCK;
-    if (s_active && s_watch) watch_step(q.pad.buttons);
+    /* What would stop the other player's game too never leaves this one: SELECT, the guide to a screen's buttons, and
+       START in a fight, the pause. (as the pad is sent, not as it is used: games of before 1.4 stay level with this one) */
+    if (!s_watch) q.pad.buttons &= ~(s_fight_on == 1 ? 0x0900u : 0x0100u);
+    if (s_active && s_watch) watch_step(raw);
     else if (s_active) {
         uint32_t n = s_step++;
         s_mine[n % RING] = q.pad;
@@ -1599,8 +1630,8 @@ void netplay_step(void) {
         s_now[1] = s_hosting ? them : me;
         if (s_active && n >= s_delay) rp_pads(s_now);
         no_pause();
-        /* (a single fight has no pause: START held for three seconds gives it up) */
-        s_start_held = (s_flags & 1) && s_fight_on == 1 && (q.pad.buttons & 0x0800u) ? s_start_held + 1 : 0;
+        /* (there is no pause: START held for three seconds gives the fight up) */
+        s_start_held = s_fight_on == 1 && (raw & 0x0800u) ? s_start_held + 1 : 0;
         if (s_active && s_hosting && !s_by_server) judge_look();
         if (s_active && s_start_held > 180) { send_msg(M_BYE, NULL, 0); fail(NP_LOST, "You left the fight."); }
     }
@@ -1635,6 +1666,7 @@ void np_fight(int on, int state, int winner, int kind, int c0, int c1, int stage
 }
 int np_winner(void) { return s_result.winner; }
 int np_in_fight(void) { return s_fight_on == 1; }
+int np_giving_up(void) { return s_start_held > 20 ? 3 - s_start_held / 60 : 0; }
 uint32_t netplay_buttons(int port) { return s_active ? s_now[port & 1].buttons : 0; }
 void netplay_sticks(int port, uint8_t out[4]) {
     if (s_active) memcpy(out, s_now[port & 1].sticks, 4);

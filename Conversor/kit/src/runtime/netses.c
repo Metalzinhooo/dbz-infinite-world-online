@@ -11,6 +11,8 @@
 #include "rt.h"
 #include "netplay.h"
 #include "netses.h"
+#include "ui.h"
+#include "lang.h"
 
 enum { ASKS = 24, SAIDS = 16, CHATS = 60 };
 static pthread_mutex_t s_mx = PTHREAD_MUTEX_INITIALIZER;
@@ -25,7 +27,8 @@ static SesBlock s_have[SES_N], s_new, s_mine[SES_N];
 static char s_mid[12], s_token[20], s_inv[64];
 static const struct { const char *word; int block; } k_heads[] = {
     {"PROF ", SES_PROF}, {"TOP ", SES_TOP}, {"SEASON ", SES_SEASON}, {"FRIENDS", SES_FRIENDS}, {"ROOMS", SES_ROOMS},
-    {"MATCHES", SES_MATCHES}, {"LOBBIES", SES_LOBBIES}, {"THRONES ", SES_THRONES}, {"LB ", SES_LOBBY}};
+    {"MATCHES", SES_MATCHES}, {"LOBBIES", SES_LOBBIES}, {"THRONES ", SES_THRONES}, {"LB ", SES_LOBBY},
+    {"CARD ", SES_CARD}, {"FOUND", SES_FOUND}, {"SHOP ", SES_SHOP}, {"GOALS ", SES_GOALS}};
 
 static uint64_t now_ms(void) { return plat_time_us() / 1000u; }
 int ses_field(const char *l, int i, char *out, int max) {
@@ -40,7 +43,11 @@ static void keep(int which) {               /* (s_mx held) s_new is whole */
     s_have[which] = s_new;
     s_have[which].serial = serial ? serial : 1;
 }
-static void said(const char *l) { snprintf(s_said[s_said_in++ % SAIDS], sizeof s_said[0], "%.63s", l); }
+static char s_said_ui[SAIDS][64];
+static uint32_t s_ui_in, s_ui_out;
+static void said(const char *l) {
+    if (ui_up() && strncmp(l, "LX", 2)) { snprintf(s_said_ui[s_ui_in++ % SAIDS], sizeof s_said_ui[0], "%.63s", l); return; }
+    snprintf(s_said[s_said_in++ % SAIDS], sizeof s_said[0], "%.63s", l); }
 
 /* (s_mx held) a line of the server's; in: the block it is in the middle of, -1: none */
 static int heard(const char *l, int in) {
@@ -175,6 +182,20 @@ const SesBlock *ses_block(int which) {
     UNLOCK;
     return &s_mine[which];
 }
+uint32_t ses_copy(int which, SesBlock *to) {
+    LOCK;
+    if (to->serial != s_have[which].serial) *to = s_have[which];
+    UNLOCK;
+    return to->serial;
+}
+int ses_said_ui(char *out, int max) {
+    LOCK;
+    if (s_ui_in - s_ui_out > SAIDS) s_ui_out = s_ui_in - SAIDS;
+    int ok = s_ui_out != s_ui_in;
+    if (ok) snprintf(out, (size_t)max, "%s", s_said_ui[s_ui_out++ % SAIDS]);
+    UNLOCK;
+    return ok;
+}
 void ses_forget(int which) {
     LOCK;
     memset(&s_have[which], 0, sizeof s_have[which]);
@@ -234,16 +255,17 @@ int ses_hud(char *out, int max) {
     int away = np_away(), n = np_watchers(), at = 0;
     static uint32_t from;
     out[0] = 0;
-    if (away < 0) snprintf(out, (size_t)max, "RECONNECTING...  %d", -away);
-    else if (away > 0) snprintf(out, (size_t)max, "%s LOST THE CONNECTION.  WAITING  %d", np_peer(), away);
+    if (away < 0) snprintf(out, (size_t)max, tr("RECONNECTING...  %d"), -away);
+    else if (away > 0) snprintf(out, (size_t)max, tr("%s LOST THE CONNECTION.  WAITING  %d"), np_peer(), away);
     else if (np_watching()) {
         if (!np_in_fight()) from = np_step();
         uint32_t s = (np_step() - from) / 60u;
-        if (np_replaying()) snprintf(out, (size_t)max, "%s   %s VS %s   %u:%02u   R1: FASTER   HOLD START TO LEAVE", np_replay_fast() ? "REPLAY >>" : "REPLAY", np_player(0), np_player(1), s / 60u, s % 60u);
-        else snprintf(out, (size_t)max, "%s VS %s   %u:%02u   %d WATCHING   HOLD START TO LEAVE", np_player(0), np_player(1), s / 60u, s % 60u, n);
-    } else {
+        if (np_replaying()) snprintf(out, (size_t)max, tr("%s   %s VS %s   %u:%02u   R1: FASTER   HOLD START TO LEAVE"), np_replay_fast() ? "REPLAY >>" : "REPLAY", np_player(0), np_player(1), s / 60u, s % 60u);
+        else snprintf(out, (size_t)max, tr("%s VS %s   %u:%02u   %d WATCHING   HOLD START TO LEAVE"), np_player(0), np_player(1), s / 60u, s % 60u, n);
+    } else if (np_giving_up()) snprintf(out, (size_t)max, tr("KEEP HOLDING TO LEAVE THE FIGHT: YOU LOSE IT  %d"), np_giving_up());
+    else {
         if (g_ses_show_ping && np_ping_ms() >= 0) at = snprintf(out, (size_t)max, "%d MS", np_ping_ms());
-        if (n > 0) snprintf(out + at, (size_t)(max - at), "%s%d WATCHING", at ? "   " : "", n);
+        if (n > 0) snprintf(out + at, (size_t)(max - at), tr(("%s%d WATCHING")), at ? "   " : "", n);
     }
     return out[0] != 0;
 }

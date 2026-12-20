@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /* the answers of several lines, the last one of each kept */
-enum { SES_PROF, SES_LAST, SES_TOP, SES_SEASON, SES_FRIENDS, SES_ROOMS, SES_MATCHES, SES_LOBBIES, SES_THRONES, SES_LOBBY, SES_N };
+enum { SES_PROF, SES_LAST, SES_TOP, SES_SEASON, SES_FRIENDS, SES_ROOMS, SES_MATCHES, SES_LOBBIES, SES_THRONES, SES_LOBBY, SES_CARD, SES_FOUND, SES_SHOP, SES_GOALS, SES_N };
 typedef struct { uint32_t serial; int n; char head[224]; char line[100][128]; } SesBlock;   /* serial 0: none came yet */
 
 void ses_on(int on);
@@ -18,6 +18,8 @@ const char *ses_error(void);
 uint32_t ses_links(void);                   /* how many times it has connected: asks made before are lost */
 void ses_ask(const char *fmt, ...);         /* a command, its line's end left out */
 const SesBlock *ses_block(int which);       /* (the game's thread) the last answer of that kind */
+uint32_t ses_copy(int which, SesBlock *to);  /* (any thread) the last answer copied, when its serial is not to's; its serial */
+int ses_said_ui(char *out, int max);        /* the next OK or NO while the port's own screens are up (ui_up) */
 void ses_forget(int which);                 /* ... waits for a new one */
 int ses_said(char *out, int max);           /* 1: the next "OK X", "NO REASON" or "LX WHY" not read yet */
 int ses_match(char mid[12], char token[20]);   /* 1: the lobby gave this player a fight */

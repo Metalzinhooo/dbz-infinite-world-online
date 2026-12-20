@@ -36,7 +36,10 @@ public class MainActivity extends Activity {
     static { System.loadLibrary("infinite-world"); }
     static native void start(String data, int disc);
     static native void top(Surface s);
-    static native void pad(int buttons, int sticks);
+    static native void pad(int glass, int keys, int sticks);
+    static native void touch(float x, float y, int down);   /* over the picture, 0 to 1 */
+    static native int screen();              /* 1 a screen of the port's is up, 2 a fight is being fought */
+    static volatile int now;                 /* (screen(), ten times a second) */
     static native void pause(boolean on);
     static native boolean typing();          /* a text is being written in the game */
     static native void type(String s);       /* letters, "\b", "\n" (done) or "\u001b" (never mind) */
@@ -229,12 +232,14 @@ public class MainActivity extends Activity {
         if (on != writing) {
             writing = on;
             if (on) release();
-            glass.setVisibility(on ? View.INVISIBLE : View.VISIBLE);
             InputMethodManager k = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (on) { game.requestFocus(); k.restartInput(game); k.showSoftInput(game, 0); }
             else { k.hideSoftInputFromWindow(game.getWindowToken(), 0); hide(getWindow().getDecorView()); }
         }
         if (started) {
+            now = screen();
+            int see = on || (now & 1) != 0 ? View.INVISIBLE : View.VISIBLE;     /* (the port's screens take the finger themselves) */
+            if (glass.getVisibility() != see) { touched = 0; glass.release(); send(); glass.setVisibility(see); }
             String t = hud();
             if (!t.contentEquals(line.getText())) line.setText(t);
         }
@@ -252,6 +257,11 @@ public class MainActivity extends Activity {
         @Override public void surfaceCreated(SurfaceHolder h) {}
         @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) { top(h.getSurface()); }
         @Override public void surfaceDestroyed(SurfaceHolder h) { top(null); }
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            int a = e.getActionMasked();
+            touch(e.getX(0) / Math.max(1, getWidth()), e.getY(0) / Math.max(1, getHeight()), a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL ? 0 : 1);
+            return true;
+        }
         @Override public boolean onKeyPreIme(int k, KeyEvent e) {       /* (Back would only put the keyboard away, the text still open) */
             if (k != KeyEvent.KEYCODE_BACK || !typing()) return super.onKeyPreIme(k, e);
             if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) type("\u001b");
@@ -310,7 +320,7 @@ public class MainActivity extends Activity {
     }
 
     /* ---- the buttons, as the PS2's */
-    private void send() { if (started) pad(keys | axes | touched, sticks); }
+    private void send() { if (started) pad(touched, keys | axes, sticks); }
     private static int bit(int k) {
         switch (k) {
             case KeyEvent.KEYCODE_DPAD_UP: return Pad.UP;
@@ -335,7 +345,7 @@ public class MainActivity extends Activity {
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
         if (!started) return super.dispatchKeyEvent(e);
         if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-            if (down && e.getRepeatCount() == 0) { if (writing) type("\u001b"); else if (menu != null) shut(); else if (editor != null) cancelEdit(); else menu(); }
+            if (down && e.getRepeatCount() == 0) { if (writing) type("\u001b"); else if ((now & 1) != 0) type("\u001b"); else if (menu != null) shut(); else if (editor != null) cancelEdit(); else menu(); }
             return true;
         }
         if (b != 0) { glass.rest(); keys = down ? keys | b : keys & ~b; send(); return true; }

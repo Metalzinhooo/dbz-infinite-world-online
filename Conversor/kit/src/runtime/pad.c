@@ -12,6 +12,7 @@
 #define HLE(name) void name(CPU *restrict c, uint8_t *restrict m)
 
 static int s_pressure;
+void plat_rumble(int small, int large);    /* (the app) */
 
 HLE(hle_scePadInit) { (void)m; set_ret(c, 1); }
 HLE(hle_scePadEnd) { (void)m; set_ret(c, 1); }
@@ -185,7 +186,11 @@ HLE(hle_scePadInfoAct) {
 HLE(hle_scePadInfoComb) { (void)m; set_ret(c, 0); }
 HLE(hle_scePadSetMainMode) { (void)m; set_ret(c, 1); }
 HLE(hle_scePadSetActAlign) { (void)m; set_ret(c, 1); }
-HLE(hle_scePadSetActDirect) { (void)m; set_ret(c, 1); }
+HLE(hle_scePadSetActDirect) {              /* the motors: the small one on or off, the large one 0 to 255 */
+    uint32_t a = A2 & (IW_RAM_SIZE - 1u);
+    if (A0 == 0 && !netplay_active()) plat_rumble(m[a] & 1, m[a + 1]);
+    set_ret(c, 1);
+}
 HLE(hle_scePadInfoPressMode) { (void)m; set_ret(c, 1); }
 HLE(hle_scePadEnterPressMode) { (void)m; s_pressure = 1; set_ret(c, 1); }
 HLE(hle_scePadExitPressMode) { (void)m; s_pressure = 0; set_ret(c, 1); }

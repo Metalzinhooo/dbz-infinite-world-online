@@ -57,6 +57,7 @@ void np_vote_set(int row, int ok);                       /* this player's arrow,
 void np_vote_done(int flow);                             /* the decision is carried out */
 int np_winner(void);                                     /* 0, 1, -1 (none) of the last fight */
 int np_in_fight(void);
+int np_giving_up(void);                                  /* START held in a fight: the seconds until it is given up */
 int np_away(void);                                       /* seconds left for the other player to come back; below 0: for us */
 void np_fight(int on, int state, int winner, int kind, int c0, int c1, int stage, float hp0, float hp1, uint32_t hash);
 /* the server, for the menus (runtime/netses.c): a connection with this player known to it, -1: err says why; lines of text */
@@ -90,6 +91,7 @@ int np_left(void);                                       /* the other player is 
 int np_pause(int running, int paused);                   /* the match was lost: press START now (until the fight is paused, once) */
 int np_desync_step(void);                                /* the step the two games parted at, 0: they have not */
 
+int np_full(void);                                      /* a match where both choose among every skill */
 int netplay_active(void);                                /* the pads come from here */
 void netplay_step(void);                                 /* the game reads port 0: the next step's pads */
 uint32_t netplay_buttons(int port);                      /* active high, PS2 bit order */

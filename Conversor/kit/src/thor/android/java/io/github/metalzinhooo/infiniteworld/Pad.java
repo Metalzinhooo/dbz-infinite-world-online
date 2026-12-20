@@ -183,7 +183,9 @@ final class Pad extends View {
         int act = e.getActionMasked(), i = e.getActionIndex();
         if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_POINTER_DOWN) {
             float x = e.getX(i), y = e.getY(i);
-            if (stickId < 0 && at(x, y) == 0 && stickArea(x, y)) stickId = e.getPointerId(i);
+            boolean none = at(x, y) == 0, st = stickArea(x, y);
+            if (act == MotionEvent.ACTION_DOWN && none && !st && (MainActivity.now & 2) == 0) return false;    /* (a menu's row, under the glass) */
+            if (stickId < 0 && none && st) stickId = e.getPointerId(i);
         }
         boolean gone = act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL;
         int b = 0;

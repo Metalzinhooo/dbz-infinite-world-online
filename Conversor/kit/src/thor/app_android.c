@@ -16,6 +16,9 @@
 #include "netses.h"
 #include "android/android.h"
 #include "thor.h"
+#include "config.h"
+#include "panel.h"
+#include "ui_gl.h"
 
 int iw_main(int argc, char **argv);
 uint32_t pad_script_buttons(void);
@@ -30,7 +33,8 @@ static ANativeWindow *s_win;
 static int s_drop, s_gl;
 static EGLDisplay s_dpy;
 static EGLConfig s_cfg;
-static EGLContext s_ctx;
+static EGLContext s_ctx, s_ui_ctx;   /* the game's; the port's screens' (ui.h), so that neither upsets the other */
+static volatile int s_ui_ready;
 static EGLSurface s_surf;
 static int s_w = THOR_TOP_W, s_h = THOR_TOP_H;   /* the window's, asked for by MainActivity: at most the screen's own */
 static int surface_open(void) {   /* (s_mx held) */
@@ -63,6 +67,7 @@ int plat_gl_init(void) {
     if (!eglChooseConfig(s_dpy, ca, &s_cfg, 1, &n) || !n) return -1;
     s_ctx = eglCreateContext(s_dpy, s_cfg, EGL_NO_CONTEXT, cta);
     if (s_ctx == EGL_NO_CONTEXT) return -1;
+    s_ui_ctx = eglCreateContext(s_dpy, s_cfg, EGL_NO_CONTEXT, cta);
     pthread_mutex_lock(&s_mx);
     int r = surface_open();
     s_gl = 1;
@@ -80,7 +85,11 @@ void plat_gl_present(int w, int h) {
         surface_open();
     } else {
         pthread_mutex_unlock(&s_mx);
-        eglSwapBuffers(s_dpy, s_surf);
+        if (ui_up() && s_ui_ready && s_ui_ctx != EGL_NO_CONTEXT && eglMakeCurrent(s_dpy, s_surf, s_surf, s_ui_ctx)) {
+            ui_gl_draw(s_w, s_h);
+            eglSwapBuffers(s_dpy, s_surf);
+            eglMakeCurrent(s_dpy, s_surf, s_surf, s_ctx);
+        } else eglSwapBuffers(s_dpy, s_surf);
         return;
     }
     pthread_mutex_unlock(&s_mx);
@@ -153,7 +162,7 @@ int android_seal(const char *text, char *out, size_t max) { return words("seal",
 int android_unseal(const char *hex, char *out, size_t max) { return words("unseal", hex, out, max); }
 
 /* ------------------------------------------------------------------ writing, and the line of an online match */
-JNIEXPORT jboolean JNICALL Java_io_github_metalzinhooo_infiniteworld_MainActivity_typing(JNIEnv *e, jclass k) { (void)e; (void)k; return g_ses_typing != 0; }
+JNIEXPORT jboolean JNICALL Java_io_github_metalzinhooo_infiniteworld_MainActivity_typing(JNIEnv *e, jclass k) { (void)e; (void)k; return g_ses_typing || ui_typing(); }
 JNIEXPORT jstring JNICALL Java_io_github_metalzinhooo_infiniteworld_MainActivity_about(JNIEnv *e, jclass k) {
     char t[160];
     (void)k;
@@ -167,9 +176,13 @@ JNIEXPORT jstring JNICALL Java_io_github_metalzinhooo_infiniteworld_MainActivity
 }
 JNI(type)(JNIEnv *e, jclass k, jstring s) {
     (void)k;
-    const char *t = g_ses_typing ? (*e)->GetStringUTFChars(e, s, NULL) : NULL;
+    const char *t = g_ses_typing || ui_up() ? (*e)->GetStringUTFChars(e, s, NULL) : NULL;
     if (!t) return;
-    ses_type(t);
+    if (!ui_up()) ses_type(t);
+    else if (*t == '\b') ui_key(UK_ERASE);
+    else if (*t == '\n') ui_key(UK_OK);
+    else if (*t == 27) ui_key(UK_BACK);
+    else if (ui_typing()) ui_text(t);
     (*e)->ReleaseStringUTFChars(e, s, t);
 }
 
@@ -209,20 +222,77 @@ void plat_audio_output(const int16_t *f) {
 }
 JNI(pause)(JNIEnv *e, jclass k, jboolean on) { (void)e; (void)k; s_quiet = on; }
 
-/* ------------------------------------------------------------------ controls */
-static volatile uint32_t s_buttons, s_sticks = 0x80808080u;   /* right x, right y, left x, left y */
+/* ------------------------------------------------------------------ controls: the buttons on the glass, a controller's
+   (by the player's own map of it, config.h), and the finger where a menu or a screen of the port takes it */
+static volatile uint32_t s_glass, s_keys, s_sticks = 0x80808080u;   /* right x, right y, left x, left y */
 static volatile uint32_t s_tap, s_tap_until;   /* a press shorter than a picture still counts */
-uint32_t plat_pad_buttons(void) {
-    uint32_t t = (int32_t)(s_tap_until - (uint32_t)(plat_time_us() / 1000)) > 0 ? s_tap : 0;
-    return s_buttons | t | pad_script_buttons();
+static volatile int s_had;                     /* there is a controller */
+static uint32_t mapped(uint32_t k, uint8_t st[4]) {   /* a controller's buttons, as k_in_bit has them, to the game's */
+    static const uint8_t pb[IN_SELECT + 1] = {PB_UP, PB_RIGHT, PB_DOWN, PB_LEFT, PB_Y, PB_B, PB_A, PB_X, PB_LB, PB_RB, PB_LT, PB_RT, PB_START, PB_BACK};
+    uint32_t b = 0;
+    for (int i = 0; i <= IN_SELECT; i++) {
+        int in = k & k_in_bit[i] ? g_pad_map[PK_XBOX][pb[i]] - 1 : -1;
+        if (in < 0) continue;
+        b |= k_in_bit[in];
+        if (in >= IN_SUP) st[in == IN_SUP || in == IN_SDOWN ? 3 : 2] = in == IN_SUP || in == IN_SLEFT ? 0 : 255;
+    }
+    return b;
 }
-void plat_pad_sticks(uint8_t out[4]) { uint32_t v = s_sticks; memcpy(out, &v, 4); }
-JNI(pad)(JNIEnv *e, jclass k, jint b, jint st) {
+static uint32_t pad_now(uint8_t st[4]) {
+    uint32_t v = s_sticks, t = (int32_t)(s_tap_until - (uint32_t)(plat_time_us() / 1000)) > 0 ? s_tap : 0;
+    const int dead = g_cfg[CF_DEAD] * 128 / 20;
+    memcpy(st, &v, 4);
+    for (int i = 0; i < 4; i += 2) {
+        int x = st[i] - 128, y = st[i + 1] - 128;
+        if (x * x + y * y < dead * dead) st[i] = st[i + 1] = 0x80;
+    }
+    return s_glass | t | mapped(s_keys, st) | pad_script_buttons();
+}
+uint32_t plat_pad_buttons(void) { uint8_t st[4]; return ui_pad(pad_now(st)); }
+void plat_pad_sticks(uint8_t out[4]) { if (ui_up()) memset(out, 0x80, 4); else pad_now(out); }
+JNI(pad)(JNIEnv *e, jclass k, jint glass, jint keys, jint st) {
     (void)e; (void)k;
-    uint32_t fresh = (uint32_t)b & ~s_buttons;
+    uint32_t fresh = (uint32_t)glass & ~s_glass;
     if (fresh) { s_tap = fresh; s_tap_until = (uint32_t)(plat_time_us() / 1000) + 50; }
-    s_buttons = (uint32_t)b; s_sticks = (uint32_t)st;
+    if (ui_wants_key() == 2 && keys & ~(jint)s_keys) {
+        static const uint8_t pb[IN_SELECT + 1] = {PB_UP, PB_RIGHT, PB_DOWN, PB_LEFT, PB_Y, PB_B, PB_A, PB_X, PB_LB, PB_RB, PB_LT, PB_RT, PB_START, PB_BACK};
+        for (int i = 0; i <= IN_SELECT; i++) if ((uint32_t)keys & ~s_keys & k_in_bit[i]) { ui_got_key(-1, pb[i]); break; }
+    }
+    if (keys || st != (jint)0x80808080) s_had = 1;
+    s_glass = (uint32_t)glass, s_keys = (uint32_t)keys, s_sticks = (uint32_t)st;
 }
+/* the finger over the picture, 0 to 1 */
+JNI(touch)(JNIEnv *e, jclass k, jfloat x, jfloat y, jint how) {   /* how: 1 down or moved, 0 up */
+    (void)e; (void)k;
+    static int was;
+    if (ui_up()) { ui_mouse(x * UI_W, y * UI_H, how); was = 0; return; }
+    extern volatile int g_ux_menu43;          /* runtime/ux.c */
+    if (g_ux_menu43 || !iw_wide()) x = (x - .5f) * 4 / 3 + .5f;
+    ui_game_point(x, y, was && !how && ui_game_exact());
+    was = how;
+}
+/* what the app is to show: 1 a screen of the port's is up, 2 a fight is being fought */
+JNIEXPORT jint JNICALL Java_io_github_metalzinhooo_infiniteworld_MainActivity_screen(JNIEnv *e, jclass k) {
+    (void)e; (void)k;
+    return (ui_up() ? 1 : 0) | (panel_fight() == 1 ? 2 : 0);
+}
+static void *ui_thread(void *arg) {           /* (as the PC's window does, 30 times a second) */
+    (void)arg;
+    for (;;) {
+        uint8_t st[4];
+        uint32_t b = pad_now(st);
+        ui_feed(b | (st[3] < 40 ? 0x1000u : st[3] > 215 ? 0x4000u : st[2] < 40 ? 0x8000u : st[2] > 215 ? 0x2000u : 0));
+        if (ui_tick()) s_ui_fresh = s_ui_ready = 1;
+        else if (!ui_up()) s_ui_ready = 0;
+        plat_sleep_us(33000);
+    }
+    return NULL;
+}
+int plat_pad_kind(void) { return s_had ? PK_XBOX : -1; }
+const char *plat_key_name(int sc) { (void)sc; return ""; }
+int plat_can(int what) { return what == 4; }
+void plat_restart(void) {}
+void plat_rumble(int small, int large) { (void)small; (void)large; }
 
 /* ------------------------------------------------------------------ the game's thread */
 void thor_fatal_text(void) {
@@ -257,10 +327,12 @@ JNI(start)(JNIEnv *e, jclass k, jstring data, jint disc) {
         if (f) fclose(f);
     }
     (*e)->ReleaseStringUTFChars(e, data, d);
+    config_load();
     g_thor_disc = disc;
     pthread_attr_t at;
     pthread_t t;
     pthread_attr_init(&at);
     pthread_attr_setstacksize(&at, 16u << 20);
     pthread_create(&t, &at, game_thread, NULL);
+    pthread_create(&t, NULL, ui_thread, NULL);
 }

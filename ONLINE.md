@@ -11,6 +11,9 @@ Tudo é código nativo compilado no executável. Não há overlay nem janela aux
 | `runtime/emblems.h`, `runtime/cover.h` | os 13 emblemas e a arte que esconde o oponente; gerados por `tools/emblemas.py` e `tools/capa.py` |
 | `runtime/rematch.c` | o menu depois da luta, com as duas setas |
 | `runtime/secret.c` | a seleção de personagens que não mostra (nem toca) o que o outro escolhe |
+| `runtime/ui.c`, `thor/ui.h`, `thor/ui_draw.h`, `thor/ui_gl.h` | as telas próprias: configurações, loja e perfil (desenhadas em CPU, postas por cima do quadro); também o mouse |
+| `runtime/config.c`, `thor/config.h` | `config.txt`: opções e botões de cada controle |
+| `runtime/lang.c`, `thor/lang_table.h` | os textos nos seis idiomas; a chave é o texto em inglês |
 | `runtime/balance.c` | as regras que são nossas: sem Aura Burst, vida fixa, cápsulas fora |
 | `runtime/replay.[ch]` | grava e lê os replays |
 | `runtime/netses.c`, `thor/netses.h` | a sessão com o servidor: conta, perfil, ranking, amigos, lobbies, chat |
@@ -47,6 +50,11 @@ As funções originais continuam rodando; o código novo só as envolve (`__wrap
    (senão o jogo esperaria por ele para sempre) e o menu ONLINE diz o motivo.
 8. Durante a partida o modo de 60 quadros intermediários fica desligado: a câmera é atualizada nas tarefas de desenho,
    e desenhar em ritmos diferentes separaria as duas lutas.
+
+9. Nada que pare o outro jogo sai deste: START (pausa, na luta) e SELECT (o guia de botões) são tirados dos controles
+   enviados. START segurado por 3 s desiste. Na seleção, a bandeja de cápsulas do outro sai da fila de sprites, e as
+   listas do Skill Edit vêm do progresso padrão (`2b81f0`) quando os dois jogos são da 1.4 em diante (o byte final do
+   nome no HELLO, repassado a espectadores e replays na primeira região).
 
 ### Por que atraso e não rollback
 
@@ -162,7 +170,8 @@ resumo comparado; em ranqueada, com 30 s de atraso. Lobby vazio some; quem cai d
 | `partida.py`, `decisao.py` | a partida (repasse, resultado, queda, espectadores); o menu depois da luta |
 | `banco.py`, `ranque.py` | SQLite em `dados/online.db`; rating, RP e patentes |
 | `rede.py`, `legado.py` | WebSocket e leitura; a versão 1.0 do jogo continua jogando |
-| `config.json` | todos os limites e regras |
+| `loja.py` | Zeni, presente diário, objetivos, loja (a conta de cada moeda fica em `ledger`) |
+| `config.json` | todos os limites e regras; `moedas` e `loja` (itens: `id`, `cat`, `nome`, `preco`, e `de`/`ate` opcionais) |
 | `admin.py` | ver conta, avisos, banir, liberar, senha nova, encerrar temporada |
 | `teste_salas.py`, `carga.py`, `cliente.py` | testes, carga e o cliente simulado deles |
 

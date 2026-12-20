@@ -33,7 +33,7 @@ B
 chmod 700 ~/.termux/boot/00-servicos
 
 mkdir -p ~/servidores/salas
-for f in admin banco decisao legado lobby partida ranque rede salas sessao; do
+for f in admin banco decisao legado lobby loja partida ranque rede salas sessao; do
     install -m 644 "$SRC/$f.py" ~/servidores/salas/$f.py
 done
 # (as regras vem novas; o que se mudou fica em ajustes.json, por cima delas; as contas ficam em ~/servidores/salas/dados)

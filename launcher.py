@@ -47,6 +47,7 @@ LOGS = os.path.join(LAUNCH, 'logs')
 BACKUPS = os.path.join(LAUNCH, 'backups')
 SAVES = os.path.join(JOGO, 'mc0')                    # (o cartão de memória: runtime/mc.c)
 SETTINGS = os.path.join(JOGO, 'settings.txt')        # (runtime/ux.c: o jogo lê ao abrir e grava no menu HACKS)
+GAME_CONFIG = os.path.join(JOGO, 'config.txt')            # (runtime/config.c: a tela de configurações do próprio jogo)
 ONLINE = os.path.join(JOGO, 'online.txt')            # (runtime/online_menu.c: idem, no menu ONLINE)
 KEEP_LOGS = 5
 
@@ -70,23 +71,24 @@ KINDS = {'pri': (('#FFAF38', '#F08C14', '#FFC265', INK), ('#FFC561', '#F9A032', 
                  ('#121A3E', '#121A3E', EDGE2, SOFT), (CARD, CARD, EDGE, '#56629A'))}
 UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36'
 
-# as opções do jogo. Onde fica cada uma: 'file' é uma chave de settings.txt (o jogo também a grava); 'env' é uma
-# variável de ambiente que o executável lê ao abrir, guardada em config.json; 'res' é as duas coisas (70 a 100% no
-# arquivo, PS2 e Máxima em IW_RES); 'win' é feita na janela já aberta. O primeiro valor é o padrão do jogo.
+# as opções do jogo, também mudadas na tela de configurações dele: o arquivo onde cada uma fica, a chave e os valores.
+# O primeiro valor é o padrão do jogo.
 OPTIONS = (
-    ('win', 'window', 'Janela do jogo', 'Como ela abre. Dentro do jogo, a tecla F alterna a tela cheia.',
-     (('padrao', 'Padrão'), ('1280x720', '1280 x 720'), ('cheia', 'Tela cheia'))),
-    ('env', 'IW_WIDE', 'Formato da tela', '16:9 mostra mais cenário. 4:3 é o do PS2, com barras pretas.',
+    (GAME_CONFIG, 'language', 'Idioma do jogo', 'Menus novos, configurações e online. A história fica em inglês.',
+     (('', 'Automático'), ('pt', 'PT'), ('en', 'EN'), ('es', 'ES'), ('fr', 'FR'), ('de', 'DE'), ('it', 'IT'))),
+    (GAME_CONFIG, 'fullscreen', 'Tela cheia', 'Dentro do jogo, F11 ou Alt + Enter alternam.',
+     (('0', 'Janela'), ('1', 'Tela cheia'))),
+    (GAME_CONFIG, 'wide', 'Formato da tela', '16:9 mostra mais cenário. 4:3 é o do PS2, com barras pretas.',
      (('1', '16:9'), ('0', '4:3'))),
-    ('res', 'resolution', 'Resolução interna', 'Menos de 100% alivia a placa de vídeo. PS2 é a original.',
-     (('100', '100%'), ('90', '90%'), ('80', '80%'), ('70', '70%'), ('1', 'PS2'), ('4', 'Máxima'))),
-    ('file', 'menus', 'Menus em 16:9', 'Esticados até as bordas ou no formato original, no centro.',
+    (GAME_CONFIG, 'resolution', 'Resolução interna', 'Menos de 100% alivia a placa de vídeo. PS2 é a original.',
+     (('4', '100%'), ('3', '90%'), ('2', '80%'), ('1', '70%'), ('0', 'PS2'), ('5', 'Máxima'))),
+    (SETTINGS, 'menus', 'Menus em 16:9', 'Esticados até as bordas ou no formato original, no centro.',
      (('stretched', 'Esticados'), ('border', 'Moldura dourada'), ('black', 'Barras pretas'))),
-    ('file', 'hud', 'Barras de vida em 16:9', 'Onde ficam vida, ki e tempo durante a luta.',
+    (SETTINGS, 'hud', 'Barras de vida em 16:9', 'Onde ficam vida, ki e tempo durante a luta.',
      (('edges', 'Nas bordas'), ('middle', 'No centro'), ('stretched', 'Esticadas'))),
-    ('env', 'IW_GRADE', 'Cores', 'Realçadas: mais contraste e saturação que no PS2.',
+    (GAME_CONFIG, 'colours', 'Cores', 'Realçadas: mais contraste e saturação que no PS2.',
      (('1', 'Realçadas'), ('0', 'Originais'))),
-    ('env', 'IW_SKIN', 'Skin de teste', 'A primeira roupa do Goku, só na forma normal. Só você vê.',
+    (GAME_CONFIG, 'skin', 'Skin de teste', 'A primeira roupa do Goku. Só você vê.',
      (('0', 'Nenhuma'), ('1', 'Preto e dourado'), ('2', 'Astronauta'))),
 )
 
@@ -144,9 +146,7 @@ def write_kv(p, new):
 PTR, INT, DWORD = ctypes.c_void_p, ctypes.c_int, ctypes.c_ulong
 try:
     U32, K32 = ctypes.WinDLL('user32'), ctypes.WinDLL('kernel32')
-    for _f, _a in (('GetWindowLongW', [INT]), ('SetWindowLongW', [INT, ctypes.c_long]), ('ShowWindow', [INT]), ('IsIconic', []), ('IsWindowVisible', []),
-                   ('SetWindowPos', [PTR, INT, INT, INT, INT, DWORD]), ('GetWindowRect', [PTR]), ('GetClientRect', [PTR]), ('GetWindowThreadProcessId', [PTR]),
-                   ('PostMessageW', [DWORD, ctypes.c_size_t, ctypes.c_ssize_t]), ('GetClassNameW', [ctypes.c_wchar_p, INT])):
+    for _f, _a in (('GetWindowLongW', [INT]), ('SetWindowLongW', [INT, ctypes.c_long]), ('ShowWindow', [INT]), ('IsIconic', [])):
         getattr(U32, _f).argtypes = [PTR] + _a
     K32.CreateToolhelp32Snapshot.restype = K32.OpenProcess.restype = PTR
     K32.CloseHandle.argtypes = [PTR]
@@ -159,10 +159,6 @@ except (AttributeError, OSError):
 class ProcEntry(ctypes.Structure):
     _fields_ = [('size', DWORD), ('usage', DWORD), ('pid', DWORD), ('heap', ctypes.c_size_t), ('module', DWORD), ('threads', DWORD), ('parent', DWORD),
                 ('pri', ctypes.c_long), ('flags', DWORD), ('name', ctypes.c_wchar * 260)]
-
-
-class Rect(ctypes.Structure):
-    _fields_ = [(n, ctypes.c_long) for n in 'ltrb']
 
 
 def game_running():
@@ -183,23 +179,6 @@ def game_running():
         more = K32.Process32NextW(snap, ctypes.byref(e))
     K32.CloseHandle(snap)
     return found
-
-
-def game_window(pid):
-    """A janela do jogo (não uma caixa de mensagem dele), ou None"""
-    found = []
-
-    @ctypes.WINFUNCTYPE(INT, PTR, ctypes.c_ssize_t)
-    def each(h, _):
-        p, name = DWORD(), ctypes.create_unicode_buffer(64)
-        U32.GetWindowThreadProcessId(h, ctypes.byref(p))
-        if p.value == pid and U32.IsWindowVisible(h):
-            U32.GetClassNameW(h, name, 64)
-            if name.value.startswith('SDL'):
-                found.append(h)
-        return 1
-    U32.EnumWindows(each, 0)
-    return found[0] if found else None
 
 
 # ---- imagens: o Canvas não suaviza bordas, então cantos, ícones e o emblema são PNG feitos aqui
@@ -422,7 +401,7 @@ PROTO = 6                    # NP_VERSION em runtime/netplay.c: o jogo e o servi
 KIT = os.path.join(LAUNCH, 'Conversor', 'kit')     # o pacote do PC vem sem kit/android; o do Android, sem kit/win
 FAZ_APK = os.path.isfile(os.path.join(KIT, 'android', 'infinite-world.apk'))
 SO_APK = FAZ_APK and not os.path.isdir(os.path.join(KIT, 'win'))
-VERSION = '1.2'              # a desta cópia; as publicadas são as tags do GitHub
+VERSION = '1.4'              # a desta cópia; as publicadas são as tags do GitHub
 REPO = 'Metalzinhooo/dbz-infinite-world-online'
 REGIONS = (('', '—'), ('SA', 'SA'), ('NA', 'NA'), ('EU', 'EU'), ('AF', 'AF'), ('AS', 'AS'), ('OC', 'OC'))
 
@@ -562,6 +541,7 @@ class App:
             root.bind(key, fn)
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.iconphoto(False, self.pic(('ball', 64), lambda: ball_png(64)))
+        self.old_options()
         self.draw_titlebar()
         self.show('jogo')
         self.root.after(10, self.to_taskbar)
@@ -977,10 +957,10 @@ class App:
         h = H - 24 - y
         self.card(X0, y, CW, h)
         self.txt(x, y + 16, 'CONTROLES DO TECLADO', 'tag', MUTED)
-        self.txt(X1 - 24, y + 15, 'Um controle de Xbox ou compatível também funciona.', 's', DIM, 'ne')
-        keys = (('Setas', 'Direcional'), ('W A S D', 'Analógico esquerdo'), ('F', 'Tela cheia'),
+        self.txt(X1 - 24, y + 15, 'Teclas e controles (Xbox, PlayStation e outros): configurações do jogo, aba Controles.', 's', DIM, 'ne')
+        keys = (('Setas', 'Direcional'), ('W A S D', 'Analógico esquerdo'), ('F11', 'Tela cheia'),
                 ('J', 'Quadrado'), ('K', 'X'), ('I', 'Triângulo'), ('L', 'Círculo'), ('Q  E', 'L1, R1'), ('U  O', 'L2, R2'),
-                ('Enter', 'START'), ('Backspace', 'SELECT'), ('Segurar SELECT', 'Menu HACKS'))
+                ('Enter', 'START'), ('Backspace', 'SELECT'), ('F1', 'Configurações'))
         cols = 4
         cw, rh = (CW - 48) / cols, (h - 54) / 3
         for i, (key, what) in enumerate(keys):
@@ -1049,38 +1029,35 @@ class App:
             return
         self.played = time.time()
         try:
-            self.proc = subprocess.Popen([EXE], cwd=JOGO, env=dict(os.environ, **self.game_env()))
+            self.proc = subprocess.Popen([EXE], cwd=JOGO, env=dict(os.environ))
         except Exception as e:
             messagebox.showerror('Jogo', f'Não consegui abrir o jogo: {e}')
             return
         self.came_back = False
         self.toast('Abrindo o jogo…')
-        self.set_window(self.cfg.get('window'), time.time() + 10)
+        self.out_of_the_way()
 
-    def game_env(self):
-        """Só o que difere do padrão do jogo, e só o que está em OPTIONS"""
-        saved = self.cfg.get('env') or {}
-        out = {key: saved[key] for kind, key, _, _, vals in OPTIONS if kind == 'env' and saved.get(key) in [v for v, _ in vals[1:]]}
-        if saved.get('IW_RES') in ('1', '4'):
-            out['IW_RES'] = saved['IW_RES']
-        return out
+    def old_options(self):
+        """Até a versão 1.3 o launcher guardava estas opções: passam uma vez para o arquivo do jogo"""
+        env, window, have, new = self.cfg.get('env') or {}, self.cfg.get('window'), read_kv(GAME_CONFIG), {}
+        if not env and not window:
+            return
+        for k, key in (('IW_WIDE', 'wide'), ('IW_GRADE', 'colours'), ('IW_SKIN', 'skin')):
+            if env.get(k):
+                new[key] = env[k]
+        new.update({'1': {'resolution': '0'}, '4': {'resolution': '5'}}.get(env.get('IW_RES'), {}))
+        new.update({'cheia': {'fullscreen': '1'}, '1280x720': {'window': '1'}}.get(window, {}))
+        try:
+            new = {k: v for k, v in new.items() if k not in have}
+            if new:
+                os.makedirs(JOGO, exist_ok=True)
+                write_kv(GAME_CONFIG, new)
+            self.set_cfg('env', None)
+            self.set_cfg('window', None)
+        except OSError:
+            pass
 
-    def set_window(self, mode, until):
-        """O jogo não tem opção de janela: espera a dele aparecer e a ajusta (tela cheia: a tecla F, que é a do jogo)"""
-        if mode in ('1280x720', 'cheia') and U32:
-            h = game_window(self.proc.pid)
-            if not h and self.proc.poll() is None and time.time() < until:
-                self.root.after(80, lambda: self.set_window(mode, until))
-                return
-            if h and mode == 'cheia':
-                U32.PostMessageW(h, 0x100, 0x46, 1 | 0x21 << 16)
-                U32.PostMessageW(h, 0x101, 0x46, 1 | 0x21 << 16 | 3 << 30)
-            elif h:
-                o, i = Rect(), Rect()
-                U32.GetWindowRect(h, ctypes.byref(o))
-                U32.GetClientRect(h, ctypes.byref(i))
-                w, t = 1280 + o.r - o.l - i.r, 720 + o.b - o.t - i.b
-                U32.SetWindowPos(h, None, (o.l + o.r - w) // 2, max(0, (o.t + o.b - t) // 2), w, t, 0x14)
+    def out_of_the_way(self):
         if self.proc.poll() is None:
             if self.cfg.get('close_on_play', False):
                 self.root.destroy()
@@ -1482,45 +1459,28 @@ class App:
                 self.rule(X0 + 24, y + 8 + i * rh, CW - 48)
             self.row(X0 + 24, y + 8 + i * rh, CW - 48, title, desc, control, rh, mid=os.sep in desc)
 
-    def option(self, kind, key, vals):
+    def option(self, file, key, vals):
         """O valor atual de uma opção do jogo"""
-        env, first = self.cfg.get('env') or {}, vals[0][0]
-        if kind == 'win':
-            return self.cfg.get(key, first)
-        if kind == 'env':
-            return env.get(key, first)
-        return kind == 'res' and env.get('IW_RES') or read_kv(SETTINGS).get(key, '').strip() or first
+        v = read_kv(file).get(key, '').strip()
+        return v if v in [x for x, _ in vals] else vals[0][0]
 
-    def set_option(self, kind, key, vals, v):
+    def set_option(self, file, key, v):
         """False: não mudou"""
-        env = dict(self.cfg.get('env') or {})
-        if kind == 'win':
-            self.set_cfg(key, v)
-        elif kind == 'env':
-            env[key] = v
-            if v == vals[0][0]:
-                del env[key]
-        elif kind == 'res' and v in ('1', '4'):
-            env['IW_RES'] = v
-        else:
-            if game_running():
-                self.toast('Feche o jogo primeiro: ele grava essa opção também.', RED)
-                return False
-            try:
-                os.makedirs(JOGO, exist_ok=True)
-                write_kv(SETTINGS, {key: v})
-            except OSError as e:
-                self.toast('Não consegui gravar settings.txt: %s' % (e.strerror or e), RED)
-                return False
-            if kind == 'res':
-                env.pop('IW_RES', None)
-        self.set_cfg('env', env or None)
+        if game_running():
+            self.toast('Feche o jogo primeiro: ele grava essa opção também.', RED)
+            return False
+        try:
+            os.makedirs(JOGO, exist_ok=True)
+            write_kv(file, {key: v})
+        except OSError as e:
+            self.toast('Não consegui gravar %s: %s' % (os.path.basename(file), e.strerror or e), RED)
+            return False
         self.toast('Salvo. Vale na próxima vez que o jogo abrir.')
 
     def rows_game(self):
-        def control(kind, key, vals):
-            return lambda xr, cy: self.choice(xr, cy, vals, self.option(kind, key, vals), lambda v: self.set_option(kind, key, vals, v))
-        return [(title, desc, control(kind, key, vals)) for kind, key, title, desc, vals in OPTIONS]
+        def control(file, key, vals):
+            return lambda xr, cy: self.choice(xr, cy, vals, self.option(file, key, vals), lambda v: self.set_option(file, key, v))
+        return [(title, desc, control(file, key, vals)) for file, key, title, desc, vals in OPTIONS]
 
     def btns(self, *items):
         return lambda xr, cy: self.buttons(xr, cy - 18, items, right=True, h=36)

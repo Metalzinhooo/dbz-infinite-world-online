@@ -20,6 +20,8 @@
 #include <math.h>
 #include <stdio.h>
 #include "netplay.h"
+#include "lang.h"
+#include "ui.h"
 
 FN(__real_F_0020ae70);
 FN(__real_F_0024f890);
@@ -85,8 +87,17 @@ static int arrow_step(const NpVote *v) {
     if (!all) s_rm.released = 1;
     uint32_t press = b & ~s_rm.last;
     s_rm.last = b;
+    float mx, my;
+    int moved, hit;
+    if (ui_game_mouse(&mx, &my, &moved, &hit) && (moved || hit) && !s_rm.ok && s_rm.steps >= GUARD) {   /* (the window is in the middle of 640 x 448) */
+        int at = (int)floorf((my * 448 - 224 - ROW_Y0 + ROW_DY / 2) / ROW_DY);
+        if (at >= 0 && at < 4 && fabsf(mx - .5f) < .3f) {
+            if (at != s_rm.row) s_rm.row = at, snd = SND_MOVE;
+            if (hit) press |= 0x40u, s_rm.released = 1;
+        }
+    }
     s_rm.held = b & 0x5000u ? s_rm.held + 1 : 0;
-    if (!v->known || v->flow >= 0 || s_rm.steps < GUARD || !s_rm.released) return 0;
+    if (!v->known || v->flow >= 0 || s_rm.steps < GUARD || !s_rm.released) return snd;
     if (s_rm.steps == GUARD && !(v->allowed >> s_rm.row & 1)) s_rm.row = NV_LOBBY;
     int by = press & 0x1000u ? -1 : press & 0x4000u ? 1 : s_rm.held > 22 && s_rm.held % 7 == 0 ? (b & 0x1000u ? -1 : 1) : 0;
     if (s_rm.ok) {                      /* (confirmed: only undone, for as long as the other has not) */
@@ -104,19 +115,19 @@ static void say_outcome(const NpVote *v) {
     char *t = s_rm.text;
     size_t n = sizeof s_rm.text;
     switch (v->flow) {
-    case NV_REMATCH: snprintf(t, n, "REMATCH!"); break;
+    case NV_REMATCH: snprintf(t, n, tr("REMATCH!")); break;
     case NV_CHANGE:
-        if (x == y) snprintf(t, n, "CHOOSE YOUR FIGHTERS!");
-        else snprintf(t, n, "%s WANTS ANOTHER FIGHTER", x == NV_CHANGE ? a : b);
+        if (x == y) snprintf(t, n, tr("CHOOSE YOUR FIGHTERS!"));
+        else snprintf(t, n, tr("%s WANTS ANOTHER FIGHTER"), x == NV_CHANGE ? a : b);
         break;
     case NV_LOBBY:
-        if (x == y && x == NV_LOBBY) snprintf(t, n, "THE MATCH IS OVER");
-        else if (x == NV_LOBBY || y == NV_LOBBY) snprintf(t, n, "%s LEFT THE REMATCH", x == NV_LOBBY ? a : b);
-        else snprintf(t, n, "TIME IS UP: THE MATCH IS OVER");
+        if (x == y && x == NV_LOBBY) snprintf(t, n, tr("THE MATCH IS OVER"));
+        else if (x == NV_LOBBY || y == NV_LOBBY) snprintf(t, n, tr("%s LEFT THE REMATCH"), x == NV_LOBBY ? a : b);
+        else snprintf(t, n, tr("TIME IS UP: THE MATCH IS OVER"));
         break;
     default:
-        if (x == y) snprintf(t, n, "TO THE MAIN MENU");
-        else snprintf(t, n, "%s WENT TO THE MAIN MENU", x == NV_MAIN ? a : b);
+        if (x == y) snprintf(t, n, tr("TO THE MAIN MENU"));
+        else snprintf(t, n, tr("%s WENT TO THE MAIN MENU"), x == NV_MAIN ? a : b);
     }
 }
 
@@ -219,7 +230,7 @@ static void draw(CPU *restrict c, uint8_t *restrict m) {
     int row[2], ok[2];
     for (int i = 0; i < 2; i++) row[i] = i == v.side ? s_rm.row : v.row[i], ok[i] = i == v.side ? s_rm.ok : v.ok[i];
     float beat = .5f + .5f * sinf(og_draws * .13f);
-    words(c, m, np_is_ranked() ? "RANKED MATCH" : "NEXT FIGHT", OT_SMALL, 1, 0, -WIN_H / 2 + 4, WHITE, 1);
+    words(c, m, tr(np_is_ranked() ? "RANKED MATCH" : "NEXT FIGHT"), OT_SMALL, 1, 0, -WIN_H / 2 + 4, WHITE, 1);
     if (v.known && v.flow < 0 && !s_rm.gone) {
         snprintf(t, sizeof t, "0:%02d", v.secs > 59 ? 59 : v.secs);
         words(c, m, t, OT_TINY, 2, WIN_W / 2 - 18, -WIN_H / 2 + 12, v.secs <= 10 ? RED : GREY, v.secs <= 10 ? .6f + .4f * beat : 1);
@@ -228,13 +239,13 @@ static void draw(CPU *restrict c, uint8_t *restrict m) {
         float x = i ? WIN_W / 2 - 18 : -WIN_W / 2 + 18;
         snprintf(t, sizeof t, "%dP %s", i + 1, np_side_name(i));
         words(c, m, t, OT_TINY, 2 * i, x, -102, i ? RED : BLUE, 1);
-        words(c, m, ok[i] ? "CONFIRMED" : v.open[i] || i == v.side ? "SELECTING" : "WAITING", OT_TINY, 2 * i, x, -82, ok[i] ? GREEN : GREY, ok[i] ? 1 : .6f + .4f * beat);
+        words(c, m, tr(ok[i] ? "CONFIRMED" : v.open[i] || i == v.side ? "SELECTING" : "WAITING"), OT_TINY, 2 * i, x, -82, ok[i] ? GREEN : GREY, ok[i] ? 1 : .6f + .4f * beat);
     }
     for (int r = 0; r < 4; r++) {
         float y = ROW_Y0 + ROW_DY * r;
         int on = (row[0] == r) + (row[1] == r), sure = (row[0] == r && ok[0]) || (row[1] == r && ok[1]), can = v.allowed >> r & 1;
         if (on) put(c, m, og_text("0", PIC_GLOW, 0), -128, y - 32, 2, sure ? GOLD : row[0] == row[1] ? WHITE : row[0] == r ? BLUE : RED, sure ? .55f : .25f + .1f * beat, 0);
-        words(c, m, k_rows[r], OT_MENU, 1, 0, y - 20, !can ? DARK : sure ? GOLD : WHITE, can ? 1 : .7f);
+        words(c, m, tr(k_rows[r]), OT_MENU, 1, 0, y - 20, !can ? DARK : sure ? GOLD : WHITE, can ? 1 : .7f);
     }
     for (int i = 0; i < 2; i++) {       /* the arrows: outside of the words, each on its side */
         float want = ROW_Y0 + ROW_DY * row[i];
@@ -250,17 +261,17 @@ static void draw(CPU *restrict c, uint8_t *restrict m) {
     int me = v.side, tint = GREY;
     t[0] = 0;
     if (s_rm.gone || s_rm.flow >= 0) snprintf(t, sizeof t, "%s", s_rm.text), tint = s_rm.gone || s_rm.flow >= NV_LOBBY ? RED : GREEN;
-    else if (!v.known) snprintf(t, sizeof t, "WAITING FOR THE SERVER...");
-    else if (v.secs <= 10) snprintf(t, sizeof t, "THE MATCH ENDS IN %d", v.secs), tint = RED;
-    else if (me >= 0 && ok[me] && row[0] != row[1]) snprintf(t, sizeof t, "%s IS ON ANOTHER CHOICE", np_side_name(1 - me)), tint = GOLD;
-    else if (me >= 0 && ok[me]) snprintf(t, sizeof t, "WAITING FOR %s...", np_side_name(1 - me));
-    else if (np_is_ranked()) snprintf(t, sizeof t, v.left ? "ONE REMATCH LEFT IN THIS MATCH" : "NO REMATCH LEFT IN THIS MATCH"), tint = v.left ? WHITE : GOLD;
-    else if (v.left != NV_NONE) snprintf(t, sizeof t, "REMATCHES LEFT: %d", v.left);
-    else snprintf(t, sizeof t, "REMATCHES: NO LIMIT");
+    else if (!v.known) snprintf(t, sizeof t, tr("WAITING FOR THE SERVER..."));
+    else if (v.secs <= 10) snprintf(t, sizeof t, tr("THE MATCH ENDS IN %d"), v.secs), tint = RED;
+    else if (me >= 0 && ok[me] && row[0] != row[1]) snprintf(t, sizeof t, tr("%s IS ON ANOTHER CHOICE"), np_side_name(1 - me)), tint = GOLD;
+    else if (me >= 0 && ok[me]) snprintf(t, sizeof t, tr("WAITING FOR %s..."), np_side_name(1 - me));
+    else if (np_is_ranked()) snprintf(t, sizeof t, tr(v.left ? "ONE REMATCH LEFT IN THIS MATCH" : "NO REMATCH LEFT IN THIS MATCH")), tint = v.left ? WHITE : GOLD;
+    else if (v.left != NV_NONE) snprintf(t, sizeof t, tr("REMATCHES LEFT: %d"), v.left);
+    else snprintf(t, sizeof t, tr("REMATCHES: NO LIMIT"));
     for (char *p = t; *p; p++) if (*p == '\n') *p = ' ';
     words(c, m, t, OT_TINY, 1, 0, 88, tint, 1);
     if (!s_rm.gone && s_rm.flow < 0)
-        words(c, m, me < 0 ? "YOU ARE WATCHING" : ok[me] ? "CIRCLE: CHANGE YOUR MIND" : "CROSS: CONFIRM", OT_TINY, 1, 0, 110, GREY, .8f);
+        words(c, m, tr(me < 0 ? "YOU ARE WATCHING" : ok[me] ? "CIRCLE: CHANGE YOUR MIND" : "CROSS: CONFIRM"), OT_TINY, 1, 0, 110, GREY, .8f);
 }
 
 void __wrap_F_0024cf10(CPU *restrict c, uint8_t *restrict m) {

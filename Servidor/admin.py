@@ -6,6 +6,7 @@
   python3 admin.py partida ID           as lutas de um confronto
   python3 admin.py banir ID  /  desbanir ID
   python3 admin.py liberar ID           tira a espera por abandono
+  python3 admin.py moedas ID QUANTAS    da moedas (ou tira: -100)
   python3 admin.py senha ID             quem esqueceu a senha: cria uma provisoria e sai de todos os aparelhos
   python3 admin.py temporada fim        encerra a temporada agora: o servidor abre a proxima em ate 10 minutos
 Antes do comando: --dados PASTA (padrao: dados, ao lado deste arquivo)."""
@@ -42,6 +43,7 @@ def show(b, p):
         k, level = b.rank(r['rp'])[:2]
         rank = '%s %s, %d RP' % (b.cfg['patentes'][k][0], ('III', 'II', 'I')[level], r['rp']) if r['placed'] else 'em colocacao'
         print('  temporada %d: %s, rating %d (+-%d), %d V %d D %d E' % (b.season, rank, r['mmr'], 2 * r['rd'], r['w'], r['l'], r['d']))
+    print('  moedas: %d' % b.shop.wallet(p['id'])['coins'])
     flags(b, 10, p['id'])
 
 
@@ -54,8 +56,9 @@ def main(argv=None):
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument('--dados', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dados'))
     a.add_argument('--config', default='')
-    a.add_argument('comando', choices=('ver', 'avisos', 'partida', 'banir', 'desbanir', 'liberar', 'senha', 'temporada'))
+    a.add_argument('comando', choices=('ver', 'avisos', 'partida', 'banir', 'desbanir', 'liberar', 'senha', 'moedas', 'temporada'))
     a.add_argument('arg', nargs='?', default='')
+    a.add_argument('quantas', nargs='?', type=int, default=0)
     a = a.parse_args(argv)
     path = os.path.join(a.dados, 'online.db')
     if not os.path.exists(path):
@@ -78,6 +81,8 @@ def main(argv=None):
             b.run('UPDATE players SET banned=? WHERE id=?', int(a.comando == 'banir'), p['id'])
         elif a.comando == 'liberar':
             b.run('UPDATE players SET locked=0 WHERE id=?', p['id'])
+        elif a.comando == 'moedas':
+            print('Saldo: %d' % b.shop.adjust(p['id'], a.quantas, 'admin'))
         elif a.comando == 'senha':
             new = ''.join(secrets.choice('abcdefghjkmnpqrstuvwxyz23456789') for _ in range(10))
             b.set_pass(p['id'], hash_pass(new, b.cfg['contas']['scrypt_n']))

@@ -482,6 +482,9 @@ static Img *portrait(int id, int red, int tall, int *cut) {   /* tall: how high 
     art_free(a); art_free(b);
     return o;
 }
+/* (ui.c) a fighter's big drawing and face, its name's picture; free them with art_free */
+Img *panel_portrait(int id, int tall) { int cut; return s_art ? portrait(id, 0, tall, &cut) : NULL; }
+Img *panel_face(int id, float k) { return id >= 0 && id < 42 ? load_scaled(ART_CMN, 1088, -1, id, k, 0) : NULL; }
 static float soft(float v) { v = v < 0 ? 0 : v > 1 ? 1 : v; return v * v * (3 - 2 * v); }
 static void back_duel(int a, int b, int tall, uint32_t dark) {   /* player 1 at the left edge, player 2 at the right one */
     const int h = TAB_Y - 16;
@@ -793,6 +796,12 @@ static void cheat_press(int i) {
 /* ------------------------------------------------------------------ the Mac's menu: SELECT held, the same cheats in a list */
 static volatile int s_menu, s_menu_at;
 int panel_menu(void) { return s_menu; }
+int panel_fight(void) {
+    pthread_mutex_lock(&s_mx);
+    int f = !s_state.running || !s_state.fight ? 0 : s_state.paused ? 2 : 1;
+    pthread_mutex_unlock(&s_mx);
+    return f;
+}
 uint32_t panel_menu_pad(uint32_t b) {   /* the buttons the game gets; a short SELECT reaches it when let go */
     static uint32_t last, since, tap, until_start, eat;
     static int held, resume;

@@ -1059,5 +1059,100 @@ class Lobbies(Base):
         await ma.see(lambda l: self.st(ma, 1)[3] == '1' and self.st(ma, 1)[4] == 'P0')
 
 
+
+class Economia(Base):
+    """Moedas, recompensas, loja e o cartao do perfil."""
+    def pay(self, a, b, n, win=0, steps=5000, kind='Q', left=-1):
+        bank = self.s.bank
+        bank.casual('M%07d' % n, 0, kind, [a.pid, b.pid], (3, 7), win, 'ok', 90, steps)
+        return bank.shop.fight('M%07d' % n, 0, kind, [a.pid, b.pid], win, steps, left)
+
+    async def two(self):
+        a, b = self.who('ANA'), self.who('BIA')
+        self.ma, self.mb = await a.session(), await b.session()
+        return a, b
+
+    async def test_lutas_pagam_uma_vez(self):
+        a, b = await self.two()
+        c, shop = self.s.cfg['moedas'], self.s.bank.shop
+        self.assertEqual(self.pay(a, b, 1), [c['vitoria'] + c['primeira_vitoria'], c['derrota']])
+        self.assertEqual(shop.fight('M0000001', 0, 'Q', [a.pid, b.pid], 0, 5000, -1), [0, 0])          # (a mesma luta)
+        self.assertEqual(self.pay(a, b, 2), [c['vitoria'], c['derrota']])                              # (a primeira do dia, so uma)
+        self.assertEqual(self.pay(a, b, 3, steps=100), [0, 0])                                       # curta
+        self.assertEqual(self.pay(a, b, 4, left=1), [c['vitoria'], 0])                                # quem saiu
+        self.assertEqual(self.pay(a, b, 5, win=-2), [0, 0])                                          # nao valeu
+        self.assertEqual(shop.wallet(a.pid)['coins'], sum(r['amount'] for r in self.s.bank.all('SELECT amount FROM ledger WHERE player=?', a.pid)))
+
+    async def test_combinar_lutas_para_de_pagar(self):
+        a, b = await self.two()
+        c = self.s.cfg['moedas']
+        got = [sum(self.pay(a, b, n)) for n in range(40)]
+        self.assertEqual(sum(got[c['par_max']:]), 0)
+        self.assertLess(got[c['par_cheio']], got[1])
+        self.clock.t += 86400
+        self.assertGreater(sum(self.pay(a, b, 99)), 0)
+
+    async def test_limite_do_dia(self):
+        a, b = await self.two()
+        c = self.s.cfg['moedas']
+        c.update(par_cheio=999, par_max=999, dia_max=200, primeira_vitoria=0)
+        for n in range(20):
+            self.pay(a, b, n)
+        self.assertEqual(self.s.bank.shop.wallet(a.pid)['coins'], 200)
+
+    async def test_presente_do_dia(self):
+        a, _ = await self.two()
+        gifts = self.s.cfg['moedas']['diario']
+        self.assertEqual(await self.ma.ask('DAILY'), 'OK DAILY %d' % gifts[0])
+        self.assertEqual(await self.ma.ask('DAILY'), 'NO TAKENTODAY')
+        self.clock.t += 86400
+        self.assertEqual(await self.ma.ask('DAILY'), 'OK DAILY %d' % gifts[1])
+        self.clock.t += 3 * 86400
+        self.assertEqual(await self.ma.ask('DAILY'), 'OK DAILY %d' % gifts[0])                             # (faltou: do comeco)
+
+    async def test_objetivos(self):
+        a, b = await self.two()
+        self.assertEqual(await self.ma.ask('CLAIM D2'), 'NO NOTYET')
+        for n in range(3):
+            self.pay(a, b, n)
+        self.assertEqual(await self.ma.ask('CLAIM D2'), 'OK CLAIM 120')
+        self.assertEqual(await self.ma.ask('CLAIM D2'), 'NO CLAIMED')
+        self.assertEqual(await self.ma.ask('CLAIM W1'), 'NO NOTYET')
+        self.assertEqual(await self.ma.ask('CLAIM X9'), 'NO GONE')
+        self.clock.t += 86400
+        self.assertEqual(await self.ma.ask('CLAIM D2'), 'NO NOTYET')
+
+    async def test_comprar(self):
+        a, b = await self.two()
+        shop = self.s.bank.shop
+        self.assertEqual(self.s.cfg['loja']['itens'], [])                                          # (a loja abre vazia)
+        self.s.cfg['loja']['itens'] = [{'id': 'ASTRO', 'cat': 'SKINS', 'nome': 'ASTRONAUTA', 'preco': 500}]
+        self.assertEqual(await self.ma.ask('BUY ASTRO|500'), 'NO COINS')
+        shop.adjust(a.pid, 900, 'teste')
+        self.assertEqual(await self.ma.ask('BUY ASTRO|1'), 'NO PRICE')
+        self.assertEqual(await self.ma.ask('BUY ASTRO|-500'), 'NO PRICE')
+        self.assertEqual(await self.ma.ask('WEAR SKINS|ASTRO'), 'NO NOTYOURS')
+        self.assertEqual(await self.ma.ask('BUY ASTRO|500'), 'OK BUY ASTRO')
+        self.assertEqual(await self.ma.ask('BUY ASTRO|500'), 'NO OWNED')
+        self.assertEqual(await self.ma.ask('WEAR SKINS|ASTRO'), 'OK WEAR ASTRO')
+        self.assertEqual(shop.wallet(a.pid)['coins'], 400)
+        self.assertIn('I ASTRO|SKINS|500|1|1|-|ASTRONAUTA', await self.ma.block('SHOP', 'SHOP'))
+        self.assertIn('I ASTRO|SKINS|500|0|0|-|ASTRONAUTA', await self.mb.block('SHOP', 'SHOP'))
+        self.assertEqual(await self.ma.ask('WEAR SKINS|'), 'OK WEAR ')
+        self.assertEqual(shop.adjust(a.pid, -9999, 'teste'), 0)
+
+    async def test_cartao_esconde_o_saldo(self):
+        a, b = await self.two()
+        self.s.bank.shop.adjust(a.pid, 777, 'teste')
+        self.pay(a, b, 1)
+        mine, seen = (await self.ma.block('CARD', 'CARD'))[0].split('|'), (await self.mb.block('CARD ' + a.pid, 'CARD'))[0].split('|')
+        coins = str(self.s.bank.shop.wallet(a.pid)['coins'])
+        self.assertEqual((mine[28], seen[28]), (coins, '-1'))
+        self.assertNotIn(coins, seen)
+        self.assertNotIn(coins, (await self.mb.block('PROF ' + a.pid, 'PROF'))[0].split('|'))
+        self.assertEqual(seen[31:], ['90', '3', '1'])
+        self.assertEqual(await self.mb.block('FIND AN', 'FOUND'), ['FOUND', 'R %s|ANA|1' % a.pid])
+        self.assertEqual(await self.mb.block('FIND %', 'FOUND'), ['NO NAME'])
+
 if __name__ == '__main__':
     unittest.main()

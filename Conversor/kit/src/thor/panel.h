@@ -24,6 +24,7 @@ uint32_t panel_buttons(void);               /* game thread: the controller butto
 void panel_touch(int x, int y);             /* UI thread: a tap, in panel pixels */
 void panel_step(uint8_t *m, int fight);      /* game thread: reads the fighters from the game's memory */
 enum { MENU_W = 640, MENU_H = 540 };
+int panel_fight(void);                      /* 0 none, 1 one goes on, 2 it is paused */
 int panel_menu(void);                       /* the Mac's menu of cheats is up */
 uint32_t panel_menu_pad(uint32_t buttons);  /* game thread: SELECT held opens it; the buttons left to the game */
 void panel_menu_draw(uint32_t *px);         /* UI thread: PANEL_W x PANEL_H, the menu in its top left corner */

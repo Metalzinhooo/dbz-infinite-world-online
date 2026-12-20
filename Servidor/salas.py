@@ -434,6 +434,7 @@ class Server:
             self.bank.ranked(m.mid, k, pids, chars, winner, reason, m.seconds(), steps, left)
         else:
             self.bank.casual(m.mid, k, m.kind, pids, chars, winner, reason, m.seconds(), steps)
+        self.bank.shop.fight(m.mid, k, m.kind, pids, winner, steps, left)
         for p in m.players:
             self.refresh(p)
 

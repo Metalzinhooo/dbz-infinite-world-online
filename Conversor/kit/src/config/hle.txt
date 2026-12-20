@@ -151,3 +151,5 @@ site 00132ab8 hle_mpk_lookup2
 0020f000 hle_fight_capsules asguest
 002bf040 hle_options_row asguest
 002bf410 hle_options_draw asguest
+# (the online version) the sprite queue drawn: the rival's window of capsules left out (runtime/secret.c)
+001b1a00 hle_spr_group asguest

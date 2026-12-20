@@ -22,6 +22,13 @@
 #include "../runtime/online_text.h"
 #include "panel.h"
 #include "thor.h"
+#ifdef _WIN32
+#include <mmsystem.h>
+#endif
+#include "config.h"
+#include "lang.h"
+#include "ui.h"
+#include "ui_gl.h"
 
 
 void thor_view_fit(void *view, void *layer, int w, int h);   /* macos.m, win/win.c */
@@ -132,7 +139,15 @@ static volatile int s_hud_w, s_hud_new;
 static void hud_draw(void) {                /* (the main thread) */
     static char was[96];
     char t[96] = "";
-    if (!ses_hud(t, sizeof t)) { s_hud_w = 0; was[0] = 0; return; }
+    int any = ses_hud(t, sizeof t);
+    if (g_cfg[CF_FPS]) {
+        static uint32_t at, shown, fps;
+        uint32_t now = (uint32_t)SDL_GetTicks();
+        if (now - at >= 1000) fps = (uint32_t)((uint64_t)(s_presents - shown) * 1000 / (now - at)), at = now, shown = s_presents;
+        if (strlen(t) < 84) snprintf(t + strlen(t), sizeof t - strlen(t), "%s%u FPS", any ? "   " : "", fps);
+        any = 1;
+    }
+    if (!any) { s_hud_w = 0; was[0] = 0; return; }
     if (!strcmp(t, was)) return;
     strcpy(was, t);
     static uint8_t px[HUD_W * HUD_H], pal[1024];
@@ -179,12 +194,16 @@ static void hud_present(int w, int h) {
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
+static volatile int s_ui_ready;
 void plat_gl_present(int w, int h) {
+    static int vsync = 1;
+    if (vsync != g_cfg[CF_VSYNC]) vsync = g_cfg[CF_VSYNC], eglSwapInterval(s_dpy, vsync);
     s_presents++;
     int menu = s_menu_ready, hud = s_hud_w > 0;
     if (hud) hud_present(w, h);
     if (menu) menu_present(w, h);
     menu |= hud;
+    if (ui_up() && s_ui_ready && eglMakeCurrent(s_dpy, s_surf, s_surf, s_menu_ctx)) ui_gl_draw(w, h), menu = 1;
     if (s_shot_top) {
         SDL_Surface *s = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ABGR8888);
         if (s) {
@@ -264,117 +283,289 @@ static void xi_open(void) {
     padlog("pad: xinput %s", s_xi_get ? "ready" : "not available");
 }
 #endif
-static volatile uint32_t s_buttons;
+static volatile uint32_t s_buttons, s_script, s_mouse_b, s_mouse_until;   /* s_mouse_b: what a click or the wheel stands for in the game's menus */
 static volatile uint32_t s_sticks = 0x80808080u;   /* right x, right y, left x, left y */
 uint32_t pad_script_buttons(void);
 uint32_t plat_pad_buttons(void) {
-    uint32_t b = s_buttons | pad_script_buttons();
-    b = panel_menu_pad(b);
+    s_script = pad_script_buttons();
+    uint32_t b = s_buttons | s_script;
+    if ((int32_t)(s_mouse_until - (uint32_t)SDL_GetTicks()) > 0) b |= s_mouse_b;
+    b = panel_menu_pad(ui_pad(b));
     return b | panel_buttons();
 }
-void plat_pad_sticks(uint8_t out[4]) { uint32_t v = panel_menu() ? 0x80808080u : s_sticks; memcpy(out, &v, 4); }
+void plat_pad_sticks(uint8_t out[4]) { uint32_t v = panel_menu() || ui_up() ? 0x80808080u : s_sticks; memcpy(out, &v, 4); }
 
-static uint8_t axis(SDL_GamepadAxis a) {
-    int v = SDL_GetGamepadAxis(s_pad, a) / 256 + 128;
+/* what the controller in use has pressed, as PB_*; st: its sticks */
+static int s_kind = -1;                            /* PK_*, -1 none */
+int plat_pad_kind(void) { return s_kind; }
+static uint8_t stick(int v, int up) {              /* -32768 to 32767 */
+    int dead = g_cfg[CF_DEAD] * 1638;
+    if (v > -dead && v < dead) return 0x80;
+    v = (up ? -v : v) / 256 + 128;
     return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
 }
-static void read_controls(void) {
-    static const struct { SDL_Scancode k; SDL_GamepadButton g; uint32_t b; } map[] = {
-        {SDL_SCANCODE_UP, SDL_GAMEPAD_BUTTON_DPAD_UP, 0x1000}, {SDL_SCANCODE_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 0x2000},
-        {SDL_SCANCODE_DOWN, SDL_GAMEPAD_BUTTON_DPAD_DOWN, 0x4000}, {SDL_SCANCODE_LEFT, SDL_GAMEPAD_BUTTON_DPAD_LEFT, 0x8000},
-        {SDL_SCANCODE_I, SDL_GAMEPAD_BUTTON_NORTH, 0x0010}, {SDL_SCANCODE_L, SDL_GAMEPAD_BUTTON_EAST, 0x0020},
-        {SDL_SCANCODE_K, SDL_GAMEPAD_BUTTON_SOUTH, 0x0040}, {SDL_SCANCODE_J, SDL_GAMEPAD_BUTTON_WEST, 0x0080},
-        {SDL_SCANCODE_Q, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 0x0004}, {SDL_SCANCODE_E, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 0x0008},
-        {SDL_SCANCODE_U, SDL_GAMEPAD_BUTTON_INVALID, 0x0001}, {SDL_SCANCODE_O, SDL_GAMEPAD_BUTTON_INVALID, 0x0002},
-        {SDL_SCANCODE_RETURN, SDL_GAMEPAD_BUTTON_START, 0x0800}, {SDL_SCANCODE_BACKSPACE, SDL_GAMEPAD_BUTTON_BACK, 0x0100}};
-    const bool *k = SDL_GetKeyboardState(NULL);
-    uint32_t b = 0;
-    uint8_t st[4] = {0x80, 0x80, 0x80, 0x80};
-    int typing = g_ses_typing;                /* (the letters are a text's: only the arrows still play) */
-    for (size_t i = 0; i < SDL_arraysize(map); i++)
-        if ((k[map[i].k] && (!typing || map[i].b & 0xf000u)) || (s_pad && map[i].g != SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(s_pad, map[i].g))) b |= map[i].b;
-    if (s_pad) {
-        if (SDL_GetGamepadAxis(s_pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8000) b |= 0x0001;
-        if (SDL_GetGamepadAxis(s_pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8000) b |= 0x0002;
-        st[0] = axis(SDL_GAMEPAD_AXIS_RIGHTX); st[1] = axis(SDL_GAMEPAD_AXIS_RIGHTY);
-        st[2] = axis(SDL_GAMEPAD_AXIS_LEFTX);  st[3] = axis(SDL_GAMEPAD_AXIS_LEFTY);
-    } else if (s_joy) {
-        /* raw joystick: the usual Xbox/PS/generic button order, hats as the D-pad, the first two axes as the stick */
-        static const struct { int i; uint32_t b; } jb[] = {
-            {0, 0x0040}, {1, 0x0020}, {2, 0x0080}, {3, 0x0010}, {4, 0x0004}, {5, 0x0008},
-            {6, 0x0001}, {7, 0x0002}, {8, 0x0100}, {9, 0x0800}, {10, 0x0002}, {11, 0x0001}};
-        int nb = SDL_GetNumJoystickButtons(s_joy);
-        for (size_t i = 0; i < SDL_arraysize(jb); i++)
-            if (jb[i].i < nb && SDL_GetJoystickButton(s_joy, jb[i].i)) b |= jb[i].b;
-        if (SDL_GetNumJoystickHats(s_joy) > 0) {
-            Uint8 h = SDL_GetJoystickHat(s_joy, 0);
-            if (h & SDL_HAT_UP) b |= 0x1000;
-            if (h & SDL_HAT_RIGHT) b |= 0x2000;
-            if (h & SDL_HAT_DOWN) b |= 0x4000;
-            if (h & SDL_HAT_LEFT) b |= 0x8000;
-        }
-        if (SDL_GetNumJoystickAxes(s_joy) > 1) {
-            int lx = SDL_GetJoystickAxis(s_joy, 0), ly = SDL_GetJoystickAxis(s_joy, 1);
-            st[2] = (uint8_t)((lx / 256 + 128) < 0 ? 0 : (lx / 256 + 128) > 255 ? 255 : (lx / 256 + 128));
-            st[3] = (uint8_t)((ly / 256 + 128) < 0 ? 0 : (ly / 256 + 128) > 255 ? 255 : (ly / 256 + 128));
-            if (lx > 16000) b |= 0x2000; else if (lx < -16000) b |= 0x8000;
-            if (ly > 16000) b |= 0x4000; else if (ly < -16000) b |= 0x1000;
-        }
-    }
+static uint32_t hat(int up, int right, int down, int left) { return (up ? 1u << PB_UP : 0) | (right ? 1u << PB_RIGHT : 0) | (down ? 1u << PB_DOWN : 0) | (left ? 1u << PB_LEFT : 0); }
 #ifdef _WIN32
-    if (!s_pad && s_xi_get) {   /* (XInput: the pads SDL's gamepad layer does not offer, the 8BitDo receivers included) */
-        int seen = 0;
-        for (DWORD i = 0; i < 4; i++) {
-            XiState xs;
-            if (s_xi_get(i, &xs) != 0) continue;
-            seen = 1;
-            if (s_xi_pad != i) {
-                s_xi_pad = i;
-                padlog("pad: xinput pad %u connected", (unsigned)i);
-            }
-            WORD w = xs.pad.wButtons;
-            if (w & 0x0001) b |= 0x1000;   /* up */
-            if (w & 0x0002) b |= 0x4000;   /* down */
-            if (w & 0x0004) b |= 0x8000;   /* left */
-            if (w & 0x0008) b |= 0x2000;   /* right */
-            if (w & 0x0010) b |= 0x0800;   /* start */
-            if (w & 0x0020) b |= 0x0100;   /* back */
-            if (w & 0x0040) b |= 0x0002;   /* L3 */
-            if (w & 0x0080) b |= 0x0001;   /* R3 */
-            if (w & 0x0100) b |= 0x0004;   /* L1 */
-            if (w & 0x0200) b |= 0x0008;   /* R1 */
-            if (w & 0x1000) b |= 0x0040;   /* A: cross */
-            if (w & 0x2000) b |= 0x0020;   /* B: circle */
-            if (w & 0x4000) b |= 0x0080;   /* X: square */
-            if (w & 0x8000) b |= 0x0010;   /* Y: triangle */
-            if (xs.pad.bLeftTrigger > 30) b |= 0x0001;
-            if (xs.pad.bRightTrigger > 30) b |= 0x0002;
-            int lx = xs.pad.LX, ly = xs.pad.LY, rx = xs.pad.RX, ry = xs.pad.RY;
-            if (lx > 8000 || lx < -8000) st[2] = (uint8_t)(128 + (lx >> 8));
-            if (ly > 8000 || ly < -8000) st[3] = (uint8_t)(128 - (ly >> 8));
-            if (rx > 8000 || rx < -8000 || ry > 8000 || ry < -8000) {
-                st[0] = (uint8_t)(128 + (rx >> 8));
-                st[1] = (uint8_t)(128 - (ry >> 8));
-            }
-            break;
-        }
-        if (!seen && s_xi_pad != 0xFFFFFFFFu) {
-            padlog("pad: xinput pad %u lost", (unsigned)s_xi_pad);
-            s_xi_pad = 0xFFFFFFFFu;
-        }
+/* PlayStation and other controllers, by the joysticks Windows itself reads (nothing of ours opens the device): asked for
+   only while no XInput one was ever there, the ids one after the other */
+static uint32_t read_joy(uint8_t st[4]) {
+    static int id = -1, next;
+    static Uint64 at;
+    static JOYCAPSA cap;
+    JOYINFOEX j = {.dwSize = sizeof j, .dwFlags = JOY_RETURNALL};
+    if (!g_cfg[CF_OTHERPADS]) { id = -1; return 0; }
+    if (id < 0) {
+        if (SDL_GetTicks() - at < 400) return 0;
+        at = SDL_GetTicks();
+        next = (next + 1) & 3;
+        if (joyGetPosEx((UINT)next, &j) || joyGetDevCapsA((UINT)next, &cap, sizeof cap) || cap.wNumButtons > 32 || cap.wNumButtons < 6) return 0;
+        id = next;
+        padlog("pad: joystick %d: vendor %04x product %04x, %u buttons, %u axes", id, cap.wMid, cap.wPid, cap.wNumButtons, cap.wNumAxes);
+    } else if (joyGetPosEx((UINT)id, &j)) { padlog("pad: joystick %d lost", id); id = -1; return 0; }
+    uint32_t b = 0;
+    static const uint8_t sony[14] = {PB_X, PB_A, PB_B, PB_Y, PB_LB, PB_RB, PB_LT, PB_RT, PB_BACK, PB_START, PB_LS, PB_RS, PB_START, PB_BACK};
+    s_kind = cap.wMid == 0x054c ? PK_SONY : PK_OTHER;
+    for (int i = 0; i < (s_kind == PK_SONY ? 12 : 16); i++) if (j.dwButtons >> i & 1) b |= 1u << (s_kind == PK_SONY ? sony[i] : PB_RAW + i);
+    if (cap.wCaps & JOYCAPS_HASPOV && j.dwPOV <= 35999) {
+        int a = (int)(j.dwPOV + 2250) / 4500 % 8;                /* eighths, clockwise from up */
+        b |= hat(a == 7 || a <= 1, a >= 1 && a <= 3, a >= 3 && a <= 5, a >= 5 && a <= 7);
     }
+    st[2] = stick((int)j.dwXpos - 32768, 0), st[3] = stick((int)j.dwYpos - 32768, 0);
+    if (cap.wNumAxes >= 4) st[0] = stick((int)j.dwZpos - 32768, 0), st[1] = stick((int)j.dwRpos - 32768, 0);
+    return b;
+}
+static uint32_t read_xinput(uint8_t st[4], int *seen) {
+    static const uint8_t to[16] = {PB_UP, PB_DOWN, PB_LEFT, PB_RIGHT, PB_START, PB_BACK, PB_LS, PB_RS, PB_LB, PB_RB, 255, 255, PB_A, PB_B, PB_X, PB_Y};
+    uint32_t b = 0;
+    for (DWORD i = 0; i < 4 && s_xi_get; i++) {   /* (the pads SDL's gamepad layer does not offer, the 8BitDo receivers included) */
+        XiState xs;
+        if (s_xi_get(i, &xs) != 0) continue;
+        *seen = 1;
+        if (s_xi_pad != i) s_xi_pad = i, padlog("pad: xinput pad %u connected", (unsigned)i);
+        for (int k = 0; k < 16; k++) if (xs.pad.wButtons >> k & 1 && to[k] != 255) b |= 1u << to[k];
+        if (xs.pad.bLeftTrigger > 30) b |= 1u << PB_LT;
+        if (xs.pad.bRightTrigger > 30) b |= 1u << PB_RT;
+        st[0] = stick(xs.pad.RX, 0), st[1] = stick(xs.pad.RY, 1), st[2] = stick(xs.pad.LX, 0), st[3] = stick(xs.pad.LY, 1);
+        s_kind = PK_XBOX;
+        return b;
+    }
+    if (s_xi_pad != 0xFFFFFFFFu) padlog("pad: xinput pad %u lost", (unsigned)s_xi_pad), s_xi_pad = 0xFFFFFFFFu;
+    return 0;
+}
 #endif
-    if (k[SDL_SCANCODE_A]) st[2] = 0;
-    if (k[SDL_SCANCODE_D]) st[2] = 255;
-    if (k[SDL_SCANCODE_W]) st[3] = 0;
-    if (k[SDL_SCANCODE_S]) st[3] = 255;
+static uint32_t read_pad(uint8_t st[4]) {
+    uint32_t b = 0;
+    if (s_pad) {
+        static const uint8_t g[][2] = {{SDL_GAMEPAD_BUTTON_DPAD_UP, PB_UP}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, PB_RIGHT}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN, PB_DOWN}, {SDL_GAMEPAD_BUTTON_DPAD_LEFT, PB_LEFT},
+            {SDL_GAMEPAD_BUTTON_NORTH, PB_Y}, {SDL_GAMEPAD_BUTTON_EAST, PB_B}, {SDL_GAMEPAD_BUTTON_SOUTH, PB_A}, {SDL_GAMEPAD_BUTTON_WEST, PB_X}, {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, PB_LB},
+            {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PB_RB}, {SDL_GAMEPAD_BUTTON_START, PB_START}, {SDL_GAMEPAD_BUTTON_BACK, PB_BACK}, {SDL_GAMEPAD_BUTTON_LEFT_STICK, PB_LS}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK, PB_RS}};
+        static const uint8_t ax[4] = {SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY};
+        SDL_GamepadType t = SDL_GetGamepadType(s_pad);
+        s_kind = t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 || t == SDL_GAMEPAD_TYPE_PS5 ? PK_SONY : PK_XBOX;
+        for (size_t i = 0; i < SDL_arraysize(g); i++) if (SDL_GetGamepadButton(s_pad, g[i][0])) b |= 1u << g[i][1];
+        if (SDL_GetGamepadAxis(s_pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8000) b |= 1u << PB_LT;
+        if (SDL_GetGamepadAxis(s_pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8000) b |= 1u << PB_RT;
+        for (int i = 0; i < 4; i++) st[i] = stick(SDL_GetGamepadAxis(s_pad, ax[i]), 0);
+        return b;
+    }
+    if (s_joy) {                                   /* (raw: hats as the D-pad, the first two axes as the stick) */
+        s_kind = PK_OTHER;
+        for (int i = 0; i < 16 && i < SDL_GetNumJoystickButtons(s_joy); i++) if (SDL_GetJoystickButton(s_joy, i)) b |= 1u << (PB_RAW + i);
+        Uint8 h = SDL_GetNumJoystickHats(s_joy) > 0 ? SDL_GetJoystickHat(s_joy, 0) : 0;
+        b |= hat(h & SDL_HAT_UP, h & SDL_HAT_RIGHT, h & SDL_HAT_DOWN, h & SDL_HAT_LEFT);
+        if (SDL_GetNumJoystickAxes(s_joy) > 1) st[2] = stick(SDL_GetJoystickAxis(s_joy, 0), 0), st[3] = stick(SDL_GetJoystickAxis(s_joy, 1), 0);
+        return b;
+    }
+    s_kind = -1;
+#ifdef _WIN32
+    static int ever;
+    b = read_xinput(st, &ever);
+    if (s_kind < 0 && !ever) b = read_joy(st);
+#endif
+    return b;
+}
+void plat_rumble(int small, int large) {           /* (the game's thread) */
+    static int was = -1;
+    int k = g_cfg[CF_RUMBLE], now = large * 257 * k / 10 << 1 | (small && k);
+    if (now == was) return;
+    was = now;
+#ifdef _WIN32
+    static DWORD (WINAPI *set)(DWORD, WORD *);
+    static int asked;
+    if (!asked++) {
+        HMODULE h = GetModuleHandleA("xinput1_4.dll");
+        if (!h) h = GetModuleHandleA("xinput1_3.dll");
+        if (!h) h = GetModuleHandleA("xinput9_1_0.dll");
+        if (h) set = (DWORD (WINAPI *)(DWORD, WORD *))(void *)GetProcAddress(h, "XInputSetState");
+    }
+    WORD v[2] = {(WORD)(large * 257 * k / 10), (WORD)(small ? 6553 * k : 0)};
+    if (set && s_xi_pad < 4) set(s_xi_pad, v);
+#else
+    if (s_pad) SDL_RumbleGamepad(s_pad, (Uint16)(large * 257 * k / 10), (Uint16)(small ? 6553 * k : 0), 3000);
+#endif
+}
+static void give(int in, uint32_t *b, uint8_t st[4]) {        /* in: an input of the game's, plus 1 */
+    if (in < 1 || in > IN_N) return;
+    *b |= k_in_bit[--in];
+    if (in >= IN_SUP) st[in == IN_SUP || in == IN_SDOWN ? 3 : 2] = in == IN_SUP || in == IN_SLEFT ? 0 : 255;
+}
+static void read_controls(void) {
+    static uint32_t was;
+    const bool *k = SDL_GetKeyboardState(NULL);
+    uint32_t b = 0, kb = 0;
+    uint8_t st[4] = {0x80, 0x80, 0x80, 0x80}, kst[4] = {0x80, 0x80, 0x80, 0x80};
+    const int typing = g_ses_typing, up = ui_up(), fight = panel_fight();
+    uint32_t pb = read_pad(st);
     static int script = -1;                   /* (a test's pads: not whoever is playing another game here) */
     if (script < 0) script = getenv("IW_PAD_SEQ") != NULL;
-    if (script) b = 0, memset(st, 0x80, 4);
+    if (script) pb = 0, memset(st, 0x80, 4);
+    if (ui_wants_key() == 2 && pb & ~was) for (int i = 0; i < PB_N; i++) if ((pb & ~was) >> i & 1) { ui_got_key(-1, i); pb = 0; break; }
+    was = pb;
+    if (s_kind >= 0) for (int i = 0; i < PB_N; i++) if (pb >> i & 1) give(g_pad_map[s_kind][i], &b, st);
+    if (up) {                                 /* (the screen's own: the left stick is its arrows too; the keys come as events) */
+        static int hold;
+        const int at = 128 - (hold ? 60 : 90);
+        hold = st[2] < at || st[2] > 255 - at || st[3] < at || st[3] > 255 - at;
+        ui_feed(b | s_script | (st[3] < at ? 0x1000u : st[3] > 255 - at ? 0x4000u : st[2] < at ? 0x8000u : st[2] > 255 - at ? 0x2000u : 0));
+    } else ui_feed(b | s_script);
+    for (int i = 0; i < 512 && !script; i++) {
+        if (!k[i]) continue;
+        if (typing && (i < SDL_SCANCODE_RIGHT || i > SDL_SCANCODE_UP)) continue;      /* (the letters are a text's: only the arrows still play) */
+        if (i == SDL_SCANCODE_RETURN && (k[SDL_SCANCODE_LALT] || k[SDL_SCANCODE_RALT])) continue;
+        if (g_key_map[i]) give(g_key_map[i], &kb, kst);
+        else if (i == SDL_SCANCODE_ESCAPE) kb |= fight ? 0x800u : 0x10u;
+        else if (i == SDL_SCANCODE_SPACE && fight != 1) kb |= 0x40u;
+    }
+    for (int i = 0; i < 4; i++) if (kst[i] != 0x80) st[i] = kst[i];
     uint32_t v;
     memcpy(&v, st, 4);
     s_sticks = v;
-    s_buttons = b;
+    s_buttons = b | kb;
+}
+const char *plat_key_name(int sc) {
+    static char t[4][24];
+    static int n;
+    char *o = t[n = (n + 1) & 3], *p = o;
+    for (const uint8_t *q = (const uint8_t *)SDL_GetKeyName(SDL_GetKeyFromScancode((SDL_Scancode)sc, 0, false)); *q && p < o + 23; q++) {
+        if (*q < 128) *p++ = (char)*q;
+        else if ((*q == 0xc2 || *q == 0xc3) && q[1]) { *p++ = (char)((*q & 3) << 6 | (q[1] & 63)); q++; }
+    }
+    *p = 0;
+    return tr(o);
+}
+int plat_can(int what) {
+#ifdef _WIN32
+    return what >= 1 && what <= 4;
+#else
+    return what == 1 || what == 2 || what == 4;
+#endif
+}
+void plat_restart(void) {
+#ifdef _WIN32
+    wchar_t exe[1024], cmd[4096];
+    STARTUPINFOW si = {.cb = sizeof si};
+    PROCESS_INFORMATION pi;
+    GetModuleFileNameW(NULL, exe, 1024);
+    lstrcpynW(cmd, GetCommandLineW(), 4096);
+    if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { fflush(NULL); _exit(0); }
+#endif
+}
+
+/* ---- the keyboard and the mouse: the port's screen when it is up, else the game's menus */
+extern volatile int g_mute, g_ux_menu43;          /* runtime/audio.c, ux.c */
+static void mouse_means(uint32_t b) { s_mouse_b = b, s_mouse_until = (uint32_t)SDL_GetTicks() + 70; }
+static Uint64 s_mouse_at;
+static int where(float px, float py, float *x, float *y) {            /* a window's point, 0 to 1 over the picture */
+    int w = 1, h = 1;
+    SDL_GetWindowSize(s_top, &w, &h);
+    float fw = (float)w, fh = fw * 9 / 16;
+    if (fh > (float)h) fh = (float)h, fw = fh * 16 / 9;
+    *x = (px - ((float)w - fw) / 2) / fw, *y = (py - ((float)h - fh) / 2) / fh;
+    return *x >= 0 && *x < 1 && *y >= 0 && *y < 1;
+}
+static void mouse_to(float x, float y, int down, int hit) {
+    s_mouse_at = SDL_GetTicks();
+    if (ui_up()) { ui_mouse(x * UI_W, y * UI_H, down); return; }
+    if (!g_cfg[CF_MOUSE] || panel_fight() == 1) return;
+    if (g_ux_menu43 || !iw_wide()) x = (x - .5f) * 4 / 3 + .5f;      /* (the menus in 4:3) */
+    if (hit && !ui_game_exact()) mouse_means(0x40u);
+    else ui_game_point(x, y, hit);
+}
+static int window_event(const SDL_Event *e) {                         /* 1: it was for here */
+    float x, y;
+    const int sc = e->type == SDL_EVENT_KEY_DOWN ? (int)e->key.scancode : 0;
+    static int down;
+    switch (e->type) {
+    case SDL_EVENT_KEY_DOWN:
+        if (ui_wants_key()) { if (!e->key.repeat) ui_got_key(sc, -1); return 1; }
+        if (!e->key.repeat && (sc == SDL_SCANCODE_F11 || (sc == SDL_SCANCODE_RETURN && e->key.mod & SDL_KMOD_ALT) || (sc == SDL_SCANCODE_F && !g_key_map[sc] && !ui_typing() && !g_ses_typing))) {
+            config_set(CF_FULL, !g_cfg[CF_FULL]), config_flush();
+            return 1;
+        }
+        if (sc == SDL_SCANCODE_F1 && !e->key.repeat && !g_ses_typing) { if (ui_up()) ui_close(); else ui_open(UI_SETTINGS, UT_VIDEO, 0); return 1; }
+        if (!ui_up()) return 0;
+        {
+            static const uint16_t key[][2] = {{SDL_SCANCODE_RETURN, UK_OK}, {SDL_SCANCODE_KP_ENTER, UK_OK}, {SDL_SCANCODE_ESCAPE, UK_BACK}, {SDL_SCANCODE_UP, UK_UP}, {SDL_SCANCODE_DOWN, UK_DOWN},
+                {SDL_SCANCODE_LEFT, UK_LEFT}, {SDL_SCANCODE_RIGHT, UK_RIGHT}, {SDL_SCANCODE_PAGEUP, UK_PREV}, {SDL_SCANCODE_PAGEDOWN, UK_NEXT}, {SDL_SCANCODE_BACKSPACE, UK_ERASE}};
+            static const uint8_t in[IN_N] = {[IN_UP] = UK_UP, [IN_RIGHT] = UK_RIGHT, [IN_DOWN] = UK_DOWN, [IN_LEFT] = UK_LEFT, [IN_CROSS] = UK_OK, [IN_TRIANGLE] = UK_BACK, [IN_CIRCLE] = UK_BACK,
+                [IN_L1] = UK_PREV, [IN_R1] = UK_NEXT, [IN_SUP] = UK_UP, [IN_SRIGHT] = UK_RIGHT, [IN_SDOWN] = UK_DOWN, [IN_SLEFT] = UK_LEFT};
+            for (size_t i = 0; i < SDL_arraysize(key); i++) if (key[i][0] == sc) { ui_key(key[i][1]); return 1; }
+            if (ui_typing()) return 1;
+            if (sc == SDL_SCANCODE_TAB) ui_key(e->key.mod & SDL_KMOD_SHIFT ? UK_PREV : UK_NEXT);
+            else if (sc == SDL_SCANCODE_SPACE) ui_key(UK_OK);
+            else if (sc < 512 && g_key_map[sc] && in[g_key_map[sc] - 1]) ui_key(in[g_key_map[sc] - 1]);
+        }
+        return 1;
+    case SDL_EVENT_TEXT_INPUT:
+        if (!ui_typing()) return 0;
+        ui_text(e->text.text);
+        return 1;
+    case SDL_EVENT_MOUSE_MOTION:
+        if (s_bot && e->motion.windowID == SDL_GetWindowID(s_bot)) return 0;
+        if (where(e->motion.x, e->motion.y, &x, &y) || down) mouse_to(x, y, down, 0);
+        return 1;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
+        if (s_bot && e->button.windowID == SDL_GetWindowID(s_bot)) return 0;
+        int on = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN, in = where(e->button.x, e->button.y, &x, &y);
+        if (e->button.button == SDL_BUTTON_LEFT) { if (in || !on) down = on, mouse_to(x, y, on, on); }
+        else if (e->button.button == SDL_BUTTON_RIGHT && on) {
+            if (ui_up()) ui_key(UK_BACK);
+            else if (g_cfg[CF_MOUSE] && panel_fight() != 1) mouse_means(0x10u);
+        }
+        return 1;
+    }
+    case SDL_EVENT_MOUSE_WHEEL: {
+        int by = e->wheel.y > 0 ? 1 : e->wheel.y < 0 ? -1 : 0;
+        if (!by) return 1;
+        if (ui_up()) ui_wheel(by);
+        else if (g_cfg[CF_MOUSE] && panel_fight() != 1) mouse_means(by > 0 ? 0x1000u : 0x4000u);
+        return 1;
+    }
+    }
+    return 0;
+}
+/* what was set, done: the window, the cursor, the silence */
+static void window_step(void) {
+    static uint32_t seen;
+    static int full = -1, size = -1, hidden, typing;
+    if (seen != g_cfg_serial) {
+        seen = g_cfg_serial;
+        if (size != g_cfg[CF_SIZE]) {
+            if (g_cfg[CF_SIZE]) SDL_SetWindowSize(s_top, k_sizes[g_cfg[CF_SIZE]][0], k_sizes[g_cfg[CF_SIZE]][1]), SDL_SetWindowPosition(s_top, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+            size = g_cfg[CF_SIZE];
+        }
+        if (full != g_cfg[CF_FULL]) {
+            if (full >= 0 || g_cfg[CF_FULL]) SDL_SetWindowFullscreen(s_top, g_cfg[CF_FULL]);
+            full = g_cfg[CF_FULL];
+        }
+    }
+    g_mute = g_cfg[CF_BACKMUTE] && !(SDL_GetWindowFlags(s_top) & SDL_WINDOW_INPUT_FOCUS);
+    int hide = SDL_GetTicks() - s_mouse_at > 3000 || (panel_fight() == 1 && !ui_up());
+    if (hide != hidden) { hidden = hide; if (hide) SDL_HideCursor(); else SDL_ShowCursor(); }
+    int type = g_ses_typing || ui_typing();
+    if (type != typing) { typing = type; if (type) SDL_StartTextInput(s_top); else SDL_StopTextInput(s_top); }
+    if (ui_tick()) s_ui_fresh = s_ui_ready = 1;
+    else if (!ui_up()) s_ui_ready = 0;
 }
 
 /* ------------------------------------------------------------------ the game's thread */
@@ -468,6 +659,13 @@ int main(int argc, char **argv) {
             SDL_free(d);
         }
     }
+    if (!getenv("IW_LANG")) {                       /* (until one is chosen: the computer's) */
+        int n = 0;
+        SDL_Locale **l = SDL_GetPreferredLocales(&n);
+        if (l && n && l[0]->language) setenv("IW_LANG", l[0]->language, 1);
+        SDL_free(l);
+    }
+    config_load();
 #ifndef IW_STUB_GAME
     char disc[1100];
     snprintf(disc, sizeof disc, "%s/disc.iso", getenv("IW_DATA") ? getenv("IW_DATA") : "data");
@@ -532,8 +730,7 @@ int main(int argc, char **argv) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) run = 0;
-            else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F && !e.key.repeat && !thor && !g_ses_typing)
-                SDL_SetWindowFullscreen(s_top, !(SDL_GetWindowFlags(s_top) & SDL_WINDOW_FULLSCREEN));
+            else if (!s_gltest && window_event(&e)) {}
             else if (e.type == SDL_EVENT_TEXT_INPUT && g_ses_typing) ses_type(e.text.text);
             else if (e.type == SDL_EVENT_KEY_DOWN && g_ses_typing &&
                      (e.key.scancode == SDL_SCANCODE_BACKSPACE || e.key.scancode == SDL_SCANCODE_ESCAPE || (e.key.scancode == SDL_SCANCODE_RETURN && !e.key.repeat)))
@@ -589,8 +786,7 @@ int main(int argc, char **argv) {
                 panel_touch((int)(e.button.x * PANEL_W / (float)bw), (int)(e.button.y * PANEL_H / (float)bh));
         }
         read_controls();
-        static int typing;
-        if (typing != g_ses_typing) { typing = g_ses_typing; if (typing) SDL_StartTextInput(s_top); else SDL_StopTextInput(s_top); }
+        window_step();
         static Uint64 last_hud;
         if (SDL_GetTicks() - last_hud > 100) { last_hud = SDL_GetTicks(); hud_draw(); }
         static const char *taps;   /* (tests) IW_TAPS="90:620:1000,...": seconds, x, y */
@@ -598,7 +794,14 @@ int main(int argc, char **argv) {
         double at;
         int tx, ty;
         if (sscanf(taps, "%lf:%d:%d", &at, &tx, &ty) == 3 && (double)(SDL_GetTicks() - t0) / 1000.0 >= at) {
-            panel_touch(tx, ty);
+            if (thor) panel_touch(tx, ty);
+            else {                                  /* (a click, over 1280 x 720) */
+                mouse_to((float)tx / UI_W, (float)ty / UI_H, 0, 0);
+                ui_tick();
+                mouse_to((float)tx / UI_W, (float)ty / UI_H, 1, 1);
+                ui_tick();
+                mouse_to((float)tx / UI_W, (float)ty / UI_H, 0, 0);
+            }
             taps = strchr(taps, ',') ? strchr(taps, ',') + 1 : "";
         }
         thor_view_fit(mv, s_layer, THOR_TOP_W, THOR_TOP_H);
@@ -641,6 +844,8 @@ int main(int argc, char **argv) {
         }
         SDL_Delay(2);
     }
+    config_flush();
+    plat_rumble(0, 0);
     fflush(NULL);
     _exit(0);   /* (the game's threads never end) */
 }

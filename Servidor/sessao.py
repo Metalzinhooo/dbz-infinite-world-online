@@ -7,6 +7,7 @@ import time
 
 from banco import check_pass, hash_pass
 from lobby import Lobby
+from loja import No
 from rede import line
 
 QUIET_S = 45
@@ -57,6 +58,8 @@ class Session:
                     out = fn(rest) if fn else 'NO COMMAND\n'
                     if inspect.isawaitable(out):
                         out = await out
+                except No as e:
+                    out = 'NO %s\n' % e
                 except (ValueError, IndexError, KeyError):
                     out = 'NO BAD\n'
                 if out:
@@ -81,12 +84,38 @@ class Session:
         r = b.one('SELECT * FROM ranks WHERE season=? AND player=?', b.season, pid)
         rp = r['rp'] if r and r['placed'] else -1
         k, l, floor, nxt = b.rank(rp) if rp >= 0 else (-1, 0, 0, 0)
+        return 'PROF ' + '|'.join(map(str, self.card(pid, p, r, rp, k, l, floor, nxt))) + '\n' + ''.join(self.hist(pid, m) for m in b.history(pid)) + 'END\n'
+
+    def card(self, pid, p, r, rp, k, l, floor, nxt):
+        b = self.b
         pk = b.rank(p['peak'])[:2] if p['peak'] >= 0 else (-1, 0)
         z = r or dict.fromkeys(('w', 'l', 'd', 'streak', 'best', 'games'), 0)
-        f = (pid, p['name'], p['title'], p['region'], k, l, rp, floor, nxt, *pk, b.position(r), b.position(r, p['region']) if r else 0, z['w'], z['l'],
+        return (pid, p['name'], p['title'], p['region'], k, l, rp, floor, nxt, *pk, b.position(r), b.position(r, p['region']) if r else 0, z['w'], z['l'],
              z['d'], z['streak'], z['best'], z['games'], b.cfg['rating']['colocacao'], p['w'], p['l'], p['d'], int(pid in self.s.players),
-             int(pid in b.links(self.p.pid, 'F')), int(pid in self.p.blocked), b.season, b.locked(pid) if pid == self.p.pid else 0)
-        return 'PROF ' + '|'.join(map(str, f)) + '\n' + ''.join(self.hist(pid, m) for m in b.history(pid)) + 'END\n'
+             int(pid in b.links(self.p.pid, 'F')), int(pid in self.p.blocked), b.season, b.locked(pid) if pid == self.p.pid else 0,
+             b.shop.wallet(pid)['coins'] if pid == self.p.pid else 0)
+
+    def do_card(self, pid):
+        """O cartao de um jogador. O saldo so vai para o dono: para os outros, -1."""
+        b, pid = self.b, pid or self.p.pid
+        p = b.player(pid)
+        if not p or p['banned']:
+            return 'NO GONE\n'
+        r = b.one('SELECT * FROM ranks WHERE season=? AND player=?', b.season, pid)
+        rp = r['rp'] if r and r['placed'] else -1
+        me = pid == self.p.pid
+        hid = self.s.players.get(pid)
+        f = self.card(pid, p, r, rp, *(b.rank(rp) if rp >= 0 else (-1, 0, 0, 0)))[:-1]
+        f += (b.shop.wallet(pid)['coins'] if me else -1, p['created'] or 0, 0 if hid and hid.session else b.now() - (p['seen'] or 0),
+              b.played(pid), *b.favourite(pid))
+        return 'CARD ' + '|'.join(map(str, f)) + '\n' + ''.join(self.hist(pid, m) for m in b.history(pid, 8)) + 'END\n'
+
+    def do_find(self, name):
+        """Quem tem esse nome, ou um que comeca assim."""
+        if not NAME.match(name) or not name.strip():
+            return 'NO NAME\n'
+        rows = self.b.find(name.strip())
+        return 'FOUND\n' + ''.join('R %s|%s|%d\n' % (r['id'], r['name'], int(r['id'] in self.s.players)) for r in rows) + 'END\n'
 
     def hist(self, pid, m):
         i = 0 if m['p0'] == pid else 1
@@ -202,6 +231,41 @@ class Session:
             on, name = self.s.players.get(pid), self.b.player(pid)['name']
             o.append((not on, name, 'R %s|%s|%d|%s\n' % (pid, name, bool(on), on.lobby.code if on and on.lobby and not on.lobby.private else '-')))
         return 'FRIENDS\n' + ''.join(x[2] for x in sorted(o)[:60]) + 'END\n'
+
+    # ---- moedas, objetivos e loja (loja.py)
+    def do_shop(self, _):
+        s, p = self.b.shop, self.p.pid
+        worn, o = s.worn(p), ['SHOP %d\n' % s.wallet(p)['coins']]
+        o += ['K %s\n' % c for c in self.b.cfg['loja']['categorias']]
+        o += ['I %s|%s|%d|%d|%d|%s|%s\n' % (i['id'], i['cat'], i['preco'], s.has(p, i['id']), worn.get(i['cat']) == i['id'], i.get('icone', '-'), i['nome']) for i in s.items()[:90]]
+        return ''.join(o) + 'END\n'
+
+    def do_goals(self, _):
+        s, p, now = self.b.shop, self.p.pid, self.b.now()
+        n, gift, taken = s.daily(p)
+        o = ['GOALS %d|%d|%d|%d|%d|%d|%d\n' % (s.wallet(p)['coins'], n, gift, taken, len(self.b.cfg['moedas']['diario']), s.day_start(s.today() + 1) - now,
+                                              s.week_start() + 7 * 86400 - now)]
+        o.append('P %s\n' % '|'.join(map(str, self.b.cfg['moedas']['diario'])))
+        o += ['G %s|%s|%s|%d|%d|%d|%d\n' % g for g in s.goals(p)]
+        o += ['E %d|%s|%d\n' % (r['amount'], r['reason'], now - r['at']) for r in self.b.all('SELECT * FROM ledger WHERE player=? ORDER BY id DESC LIMIT 8', p)]
+        return ''.join(o) + 'END\n'
+
+    def do_daily(self, _):
+        return 'OK DAILY %d\n' % self.b.shop.take_daily(self.p.pid)
+
+    def do_claim(self, gid):
+        return 'OK CLAIM %d\n' % self.b.shop.claim(self.p.pid, gid)
+
+    def do_buy(self, rest):
+        item, price = rest.split('|')
+        self.b.shop.buy(self.p.pid, item, int(price))
+        log.info('%s comprou %s por %s', self.p.name, item, price)
+        return 'OK BUY %s\n' % item
+
+    def do_wear(self, rest):
+        slot, item = rest.split('|')
+        self.b.shop.wear(self.p.pid, slot, item)
+        return 'OK WEAR %s\n' % item
 
     # ---- salas e partidas abertas
     def do_rooms(self, _):
