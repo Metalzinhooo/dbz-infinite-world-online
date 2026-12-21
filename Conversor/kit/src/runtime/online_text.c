@@ -112,6 +112,7 @@ static const Style k_style[OT_STYLES] = {
     [OT_HELP] = {0.98f, 13.8f, 0, 0, 0.66f, 1.3f, 3.0f, 26.0f, 0, 1, 78},
     [OT_SMALL] = {1.6f, 11.0f, 1.8f, 2.0f, 0.84f, 2.2f, 13.5f, 0, 1, 0, 40},
     [OT_TINY] = {0.98f, 9.4f, 1.5f, 0, 0.80f, 1.6f, 6.5f, 0, 0, 0, 24},
+    [OT_KAME] = {2.05f, 12.9f, 2.4f, 0, 0.96f, 2.6f, 12.0f, 0, 1, 0, 40},
 };
 
 /* the palette: 0 clear; 1.. the gradient (GRADS steps) over black (LEVELS amounts); then black; black over the halo;
@@ -130,20 +131,22 @@ void online_text_palette(uint8_t pal[1024], int style) {
     for (int g = 0; g < GRADS; g++)
         for (int l = 0; l < LEVELS; l++) {
             float t = (float)g / (GRADS - 1), k = (float)(l + 1) / LEVELS;
-            if (style == OT_TINY) put(pal + 4 * (P_FILL + g * LEVELS + l), k * (255 - 40 * t), k * (255 - 22 * t), k * 255, 1);
+            if (style == OT_KAME) put(pal + 4 * (P_FILL + g * LEVELS + l), k * (196 - 150 * t), k * (250 - 92 * t), k * 255, 1);   /* (pale cyan to blue) */
+            else if (style == OT_TINY) put(pal + 4 * (P_FILL + g * LEVELS + l), k * (255 - 40 * t), k * (255 - 22 * t), k * 255, 1);
             else put(pal + 4 * (P_FILL + g * LEVELS + l), k * (255 - 8 * t), k * (145 - 133 * t), k * (134 - 102 * t), 1);
         }
-    put(pal + 4 * P_BLACK, 0, 0, 0, 1);
+    const float ink[3] = {style == OT_KAME ? 8.0f : 0, style == OT_KAME ? 24.0f : 0, style == OT_KAME ? 64.0f : 0};   /* (the outline: navy, or black) */
+    put(pal + 4 * P_BLACK, ink[0], ink[1], ink[2], 1);
     for (int l = 0; l < LINES; l++) {      /* black, k of it, over the halo */
         float k = (float)(l + 1) / (LINES + 1), a = k + HALO_A * (1 - k), v = 255 * HALO_A * (1 - k) / a;
-        put(pal + 4 * (P_LINE + l), v, v, v, a);
+        put(pal + 4 * (P_LINE + l), v + ink[0] * k, v + ink[1] * k, v + ink[2] * k, a);
     }
     for (int h = 0; h < HALOS; h++)        /* the halo, h of it, over s of the shadow */
         for (int s = 0; s < SHADES; s++) {
             float w = HALO_A * h / (HALOS - 1), d = SHADE_A * s / (SHADES - 1), a = w + d * (1 - w), v = a > 0 ? 255 * w / a : 0;
             put(pal + 4 * (P_HALO + h * SHADES + s), v, v, v, a);
         }
-    for (int l = 0; l < EDGES; l++) put(pal + 4 * (P_EDGE + l), 0, 0, 0, (float)(l + 1) / (EDGES + 1));
+    for (int l = 0; l < EDGES; l++) put(pal + 4 * (P_EDGE + l), ink[0], ink[1], ink[2], (float)(l + 1) / (EDGES + 1));
 }
 
 /* the marks of the other Latin-1 letters, about the letter's middle, over a capital (a small letter's: 5.5 lower) */

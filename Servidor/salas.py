@@ -18,6 +18,7 @@ Depois do WELCOME, a primeira linha diz para que ela serve:
   qualquer outra -> a sessao (sessao.py)
 """
 import argparse
+import base64
 import asyncio
 import logging
 import os
@@ -106,6 +107,7 @@ class Server:
     def __init__(self, cfg, path=':memory:', clock=time.time):
         self.cfg, self.bank = cfg, Bank(path, cfg, clock)
         self.conns, self.per_ip, self.new_ip, self.wrong = 0, {}, {}, {}
+        self.saved = {}                                            # (quando cada conta mandou o save pela ultima vez)
         self.hashing = asyncio.Semaphore(2)
         self.players, self.rooms, self.queue, self.matches, self.lobbies = {}, {}, [], {}, {}
         self.legacy, self.played = Legacy(), 0
@@ -196,12 +198,60 @@ class Server:
             kind, _, rest = word.partition(' ')
             if kind in ('HOST', 'JOIN', 'QUEUE', 'RESUME', 'WATCH'):
                 await getattr(self, 'do_' + kind.lower())(conn, p, rest)
+            elif kind in ('SAVEGET', 'SAVEPUT'):
+                await getattr(self, 'do_' + kind.lower())(conn, p)
             else:
                 await Session(self, conn, p, token).run(word)
         finally:
             p.conns -= 1
             if not p.conns and not p.lobby and not p.match:
                 self.players.pop(pid, None)
+
+    # ---- o save da conta: o do cartao de memoria do jogo, guardado aqui. So o dono le e troca o seu; nada mais muda por aqui
+    SAVE_FILES = {'BASLUS-21842DBZIW': 65536, 'icon.sys': 2048, 'icon0.ico': 65536}
+
+    async def do_saveget(self, conn, p):
+        for r in self.bank.all('SELECT name, data FROM saves WHERE player=? ORDER BY name', p.pid):
+            b = base64.b64encode(r['data']).decode()
+            conn.write(('F %s %d\n' % (r['name'], len(r['data']))).encode() + b''.join(b'D %s\n' % b[i:i + 240].encode() for i in range(0, len(b), 240)))
+        conn.write(b'END\n')
+        await conn.drain()
+
+    async def do_saveput(self, conn, p):
+        """F nome tamanho, linhas D com o conteudo em base64, ...; END. Tudo ou nada; no maximo um a cada 3 s por conta."""
+        files, name, want, got = {}, None, 0, []
+
+        def close():
+            if name is not None:
+                data = base64.b64decode(''.join(got), validate=True)
+                if len(data) != want:
+                    raise ValueError('tamanho')
+                files[name] = data
+        while True:
+            l = await line(conn.r, QUIET_S)
+            if l.startswith('D ') and name is not None:
+                got.append(l[2:])
+                if sum(map(len, got)) > 4 * self.SAVE_FILES[name] // 3 + 8:
+                    raise ValueError('grande')
+                continue
+            close()
+            if l == 'END':
+                break
+            k, n, size = l.split(' ')
+            if k != 'F' or n not in self.SAVE_FILES or n in files or not 0 < int(size) <= self.SAVE_FILES[n]:
+                raise ValueError('arquivo')
+            name, want, got = n, int(size), []
+        now = time.monotonic()
+        if not files or now - self.saved.get(p.pid, -99) < 3:
+            conn.write(b'NO SAVE\n')
+        else:
+            self.saved[p.pid] = now
+            with self.bank:
+                self.bank.run('DELETE FROM saves WHERE player=?', p.pid)
+                for n, data in files.items():
+                    self.bank.run('INSERT INTO saves VALUES(?,?,?,?)', p.pid, n, data, self.bank.now())
+            conn.write(b'OK SAVE\n')
+        await conn.drain()
 
     async def slow(self, fn, *a):
         """O calculo de uma senha, noutra thread: as lutas nao esperam por ele."""

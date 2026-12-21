@@ -37,7 +37,7 @@ enum { N_BIG = 6, N_ROW = 22, N_TINY = 44, SLOTS = N_BIG + N_ROW + N_TINY, PX_BI
 #define OFF_LIST (OFF_SLOTS + SLOTS * SLOT_EXTRA + N_BIG * PX_BIG + N_ROW * PX_ROW + N_TINY * PX_TINY)
 #define OFF_SPR A16(OFF_LIST + LIST_MAX * 8u)
 #define BLOCK_SIZE (OFF_SPR + SPR_MAX * 0x60u + 64u)
-enum { PIC_EMBLEM = 100, PIC_BAR, PIC_ARROW, PIC_GLOW, PIC_COVER, PIC_QUESTION };     /* styles that are no lettering: the text is a number */
+enum { PIC_EMBLEM = 100, PIC_BAR, PIC_ARROW, PIC_GLOW, PIC_COVER, PIC_QUESTION, PIC_FILL };   /* PIC_FILL: one colour, 0xRRGGBB     /* styles that are no lettering: the text is a number */
 enum { ARROW_W = 48, ARROW_H = 32 };
 extern uint32_t og_block;                /* in the game's heap, for as long as the menu that has it is */
 extern uint32_t og_draws;

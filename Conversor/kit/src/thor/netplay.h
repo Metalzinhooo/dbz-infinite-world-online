@@ -63,6 +63,7 @@ void np_fight(int on, int state, int winner, int kind, int c0, int c1, int stage
 /* the server, for the menus (runtime/netses.c): a connection with this player known to it, -1: err says why; lines of text */
 int64_t np_login(char *err, int n);
 int np_has_server(void);
+int np_account_id(char id[8]);  /* the account this computer has a key to, its id; 0 none */
 int np_has_account(void);       /* this computer has a key to an account at the server */
 void np_forget_account(void);
 int np_account(int make, char name[NP_NAME], const char *password, char *err, int n);   /* waits for the server */

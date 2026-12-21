@@ -125,6 +125,12 @@ int og_text(const char *s, int style, int max_w) {
         full = used = COVER_W, h = COVER_H;
         memcpy(px, k_cover_px[k % 10 % COVER_PARTS], sizeof k_cover_px[0]);
         memcpy(pal, k_cover_pal[k / 10 & 1], 1024);
+    } else if (style == PIC_FILL) {
+        unsigned long k = strtoul(s, NULL, 10);
+        full = used = h = 16;
+        memset(pal, 0, sizeof pal);
+        pal[4] = (uint8_t)(k >> 16), pal[5] = (uint8_t)(k >> 8), pal[6] = (uint8_t)k, pal[7] = 128;
+        memset(px, 1, 256);
     } else if (style == PIC_QUESTION) {
         full = used = QUESTION_W, h = QUESTION_H;
         memcpy(px, k_question_px, sizeof k_question_px);

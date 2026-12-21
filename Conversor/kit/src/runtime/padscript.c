@@ -290,7 +290,11 @@ static uint32_t pad_script_timed(void) {
             } else if (!strncmp(line, "type ", 5) || !strncmp(line, "enter", 5)) {   /* "type ABC": letters to a text being written; "enter" */
                 extern void ui_text(const char *), ui_key(int);
                 cmdpos = ftell(cf);
-                if (line[0] == 't') { line[strcspn(line, "\r\n")] = 0; ui_text(line + 5); } else ui_key(1);
+                extern volatile int g_ses_typing;
+                extern void ses_type(const char *);
+                if (line[0] == 't') { line[strcspn(line, "\r\n")] = 0; if (g_ses_typing) ses_type(line + 5); else ui_text(line + 5); }
+                else if (g_ses_typing) ses_type("\n");
+                else ui_key(1);
                 line[0] = 0;
             } else if (!strncmp(line, "tasks", 5)) {   /* "tasks": the game's task list, to the log */
                 cmdpos = ftell(cf);

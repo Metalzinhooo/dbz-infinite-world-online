@@ -153,7 +153,7 @@ static volatile int s_page, s_ask_page, s_ask_tab, s_ask_new, s_wish;
 static char s_who[12], s_ask_who[12];
 static int s_tab, s_main;                                /* s_main: opened from the main menu, where the game can be asked for its own screens */
 static struct { int on, in; } s_grab;                    /* a key or button asked for: on 1 a key, 2 a button; in: for what */
-static struct { int on, max; char t[40]; } s_edit;       /* on: 1 being written, 2 done */
+static struct { int on, max, raw; char t[40]; } s_edit;  /* on: 1 being written, 2 done; raw: as typed (a password) */
 static int s_confirm;
 
 /* ---- settings */
@@ -842,8 +842,8 @@ static void events(void) {
     if (s_edit.on == 1) {
         size_t l = strlen(s_edit.t);
         for (const char *p = t; *p && l < (size_t)s_edit.max; p++) {
-            char c = *p >= 'a' && *p <= 'z' ? (char)(*p - 32) : *p;
-            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr(" ._!-", c)) s_edit.t[l++] = c, s_edit.t[l] = 0;
+            char c = *p >= 'a' && *p <= 'z' && !s_edit.raw ? (char)(*p - 32) : *p;
+            if ((s_edit.raw && c > 32 && c < 127) || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr(" ._!-", c)) s_edit.t[l++] = c, s_edit.t[l] = 0;
         }
     }
     for (int i = 0; i < n; i++) {

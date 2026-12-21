@@ -3,7 +3,7 @@
 #define ONLINE_TEXT_H
 #include <stdint.h>
 
-enum { OT_MENU, OT_TITLE, OT_HELP, OT_SMALL, OT_TINY, OT_STYLES };   /* a menu row, the page's title, the help bubble, a value in a row, a line of the side panel */
+enum { OT_MENU, OT_TITLE, OT_HELP, OT_SMALL, OT_TINY, OT_KAME, OT_STYLES };   /* OT_KAME: like the game's New Game / Load Game */   /* a menu row, the page's title, the help bubble, a value in a row, a line of the side panel */
 
 /* pal: 256 entries r g b a (a as the GS has it: 128 is opaque), in order */
 void online_text_palette(uint8_t pal[1024], int style);

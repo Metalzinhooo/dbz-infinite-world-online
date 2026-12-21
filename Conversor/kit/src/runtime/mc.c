@@ -18,6 +18,14 @@
 
 static int s_cmd, s_result, s_pending;
 static FILE *s_fd[16];
+static int s_mi[16];                    /* an account's card, in memory (cloud.c): its file's number plus 1; 0 a file on disc */
+static uint32_t s_pos[16];
+int cmem_on(void), cmem_find(const char *p), cmem_make(const char *p, int dir), cmem_dir(int i), cmem_read(int i, uint32_t at, uint8_t *out, uint32_t n);
+int cmem_write(int i, uint32_t at, const uint8_t *in, uint32_t n), cmem_delete(const char *p), cmem_rename(const char *a, const char *b);
+uint32_t cmem_size(int i);
+const char *cmem_path(int i);
+static int mem(void) { const char *e = getenv("IW_MC"); return cmem_on() && !(e && *e); }
+static int live(int fd) { return fd >= 0 && fd < 16 && (s_fd[fd] || s_mi[fd]); }
 static uint32_t s_rd[16], s_wr[16], s_rdn[16], s_wrn[16];   /* bytes read / written, calls (logged at close) */
 static char s_cwd[256] = "/";
 
@@ -39,12 +47,18 @@ static const char *mc_dir(void) {
     return e && *e ? e : "mc0";
 }
 
+/* a name on the card, from its root ("/BASLUS-21842DBZIW/icon.sys"; "/" the root) */
+static void card_path(char *p, size_t n, const char *name) {
+    if (name[0] == '/') snprintf(p, n, "%s", name);
+    else snprintf(p, n, "%s%s%s", s_cwd, s_cwd[strlen(s_cwd) - 1] == '/' ? "" : "/", name);
+    size_t l = strlen(p);
+    while (l > 1 && p[l - 1] == '/') p[--l] = 0;
+    if (l > 2 && !strcmp(p + l - 2, "/.")) p[l - 2] = 0;
+    if (!p[0]) snprintf(p, n, "/");
+}
 static void host_path(char *out, size_t n, const char *name) {
     char p[256];
-    if (name[0] == '/')
-        snprintf(p, sizeof p, "%s", name);
-    else
-        snprintf(p, sizeof p, "%s%s%s", s_cwd, s_cwd[strlen(s_cwd) - 1] == '/' ? "" : "/", name);
+    card_path(p, sizeof p, name);
     snprintf(out, n, "%s/%s%s", plat_data_dir(), mc_dir(), p);
 }
 
@@ -87,12 +101,23 @@ HLE(hle_sceMcOpen) {
     int mode = (int)A3;
     int fd = -1;
     for (int i = 0; i < 16; i++)
-        if (!s_fd[i]) {
+        if (!live(i)) {
             fd = i;
             break;
         }
     if (fd < 0) {
         done(c, 2, -7);
+        return;
+    }
+    if (mem()) {
+        char p[256];
+        card_path(p, sizeof p, name);
+        int e = cmem_find(p);
+        if (e < 0 && (mode & 0x200)) e = cmem_make(p, 0);
+        if (e < 0 || cmem_dir(e)) { rt_log("mc: open %s (mode %x): no such file (the account's card)", name, mode); done(c, 2, -4); return; }
+        s_mi[fd] = e + 1, s_pos[fd] = 0;
+        rt_log("mc: open %s (mode %x) -> %d (the account's card)", name, mode, fd);
+        done(c, 2, fd);
         return;
     }
     FILE *f = NULL;
@@ -115,12 +140,13 @@ HLE(hle_sceMcOpen) {
 HLE(hle_sceMcClose) {
     (void)m;
     int fd = (int)A0;
-    if (fd >= 0 && fd < 16 && s_fd[fd]) {
+    if (live(fd)) {
         rt_log("mc: close %d: %u bytes read in %u, %u written in %u, %ld bytes long", fd, s_rd[fd], s_rdn[fd], s_wr[fd],
-               s_wrn[fd], (fseek(s_fd[fd], 0, SEEK_END), ftell(s_fd[fd])));
+               s_wrn[fd], s_mi[fd] ? (long)cmem_size(s_mi[fd] - 1) : (fseek(s_fd[fd], 0, SEEK_END), ftell(s_fd[fd])));
+        if (s_wrn[fd] && s_mi[fd]) cloud_written();
         s_rd[fd] = s_wr[fd] = s_rdn[fd] = s_wrn[fd] = 0;
-        fclose(s_fd[fd]);
-        s_fd[fd] = NULL;
+        if (s_fd[fd]) fclose(s_fd[fd]);
+        s_fd[fd] = NULL, s_mi[fd] = 0;
         done(c, 3, 0);
     } else
         done(c, 3, -4);
@@ -129,8 +155,15 @@ HLE(hle_sceMcClose) {
 HLE(hle_sceMcSeek) {
     (void)m;
     int fd = (int)A0;
-    if (fd < 0 || fd >= 16 || !s_fd[fd]) {
+    if (!live(fd)) {
         done(c, 4, -4);
+        return;
+    }
+    if (s_mi[fd]) {
+        int64_t at = (int)A2 == 0 ? 0 : (int)A2 == 1 ? (int64_t)s_pos[fd] : (int64_t)cmem_size(s_mi[fd] - 1);
+        at += (int32_t)A1;
+        s_pos[fd] = at < 0 ? 0 : (uint32_t)at;
+        done(c, 4, (int)s_pos[fd]);
         return;
     }
     fseek(s_fd[fd], (int32_t)A1, (int)A2);
@@ -141,11 +174,12 @@ HLE(hle_sceMcRead) {
     (void)m;
     int fd = (int)A0;
     uint8_t *p = gptr(A1);
-    if (fd < 0 || fd >= 16 || !s_fd[fd] || !p) {
+    if (!live(fd) || !p) {
         done(c, 5, -4);
         return;
     }
-    int n = (int)fread(p, 1, A2, s_fd[fd]);
+    int n = s_mi[fd] ? cmem_read(s_mi[fd] - 1, s_pos[fd], p, A2) : (int)fread(p, 1, A2, s_fd[fd]);
+    if (s_mi[fd]) s_pos[fd] += (uint32_t)n;
     s_rd[fd] += (uint32_t)n;
     s_rdn[fd]++;
     if (n != (int)A2)
@@ -157,12 +191,13 @@ HLE(hle_sceMcWrite) {
     (void)m;
     int fd = (int)A0;
     uint8_t *p = gptr(A1);
-    if (fd < 0 || fd >= 16 || !s_fd[fd] || !p) {
+    if (!live(fd) || !p) {
         done(c, 6, -4);
         return;
     }
-    int n = (int)fwrite(p, 1, A2, s_fd[fd]);
-    fflush(s_fd[fd]);
+    int n;
+    if (s_mi[fd]) { n = cmem_write(s_mi[fd] - 1, s_pos[fd], p, A2); if (n > 0) s_pos[fd] += (uint32_t)n; }
+    else { n = (int)fwrite(p, 1, A2, s_fd[fd]); fflush(s_fd[fd]); }
     s_wr[fd] += (uint32_t)(n > 0 ? n : 0);
     s_wrn[fd]++;
     if (n != (int)A2)
@@ -178,6 +213,7 @@ HLE(hle_sceMcMkdir) {
     rt_strncpy_from_guest(name, A2, sizeof name);
     host_path(path, sizeof path, name);
     rt_log("mc: mkdir %s", name);
+    if (mem()) { char p[256]; card_path(p, sizeof p, name); done(c, 11, cmem_make(p, 1) >= 0 ? 0 : -4); return; }
     struct stat st;
     if (stat(path, &st) == 0) {
         done(c, 11, -4);   /* exists */
@@ -236,8 +272,41 @@ HLE(hle_sceMcGetDir) {
         snprintf(pat, sizeof pat, "%s", name);
     }
     host_path(path, sizeof path, dir[0] ? dir : (name[0] == '/' ? "/" : "."));
-    DIR *d = opendir(path);
     int n = 0;
+    if (mem()) {
+        char p[256];
+        card_path(p, sizeof p, dir[0] ? dir : (name[0] == '/' ? "/" : "."));
+        int sub = strcmp(p, "/") != 0;
+        if (sub && cmem_find(p) < 0) { rt_log("mc: getdir %s -> 0 (the account's card)", name); done(c, 13, 0); return; }
+        size_t l = strlen(p);
+        for (int k = 0; sub && k < 2 && n < maxent; k++) {
+            const char *dn = k ? ".." : ".";
+            if (!match(pat, dn)) continue;
+            uint8_t ent[64] = {0};
+            uint16_t attr = 0x8427;
+            memcpy(ent + 20, &attr, 2), strncpy((char *)ent + 32, dn, 31);
+            uint8_t *tp = gptr(table + (uint32_t)n * 64);
+            if (tp) memcpy(tp, ent, 64);
+            n++;
+        }
+        for (int i = 0; i < 24 && n < maxent; i++) {
+            const char *q = cmem_path(i), *leaf;
+            if (!q) continue;
+            leaf = sub ? (strncmp(q, p, l) || q[l] != '/' ? NULL : q + l + 1) : q + 1;
+            if (!leaf || strchr(leaf, '/') || !match(pat, leaf)) continue;
+            uint8_t ent[64] = {0};
+            uint32_t size = cmem_size(i);
+            uint16_t attr = cmem_dir(i) ? 0x8427 : 0x8497;
+            memcpy(ent + 16, &size, 4), memcpy(ent + 20, &attr, 2), strncpy((char *)ent + 32, leaf, 31);
+            uint8_t *tp = gptr(table + (uint32_t)n * 64);
+            if (tp) memcpy(tp, ent, 64);
+            n++;
+        }
+        rt_log("mc: getdir %s (%d at most) -> %d (the account's card)", name, maxent, n);
+        done(c, 13, n);
+        return;
+    }
+    DIR *d = opendir(path);
     if (d) {
         /* (build 232) a PS2 card's folder lists "." and ".." first, as the PC's readdir has them; the Vita's
            (sceIoDread) has neither, and the game's Load Game found 3 entries for its folder where it expects 5: it
@@ -294,6 +363,7 @@ HLE(hle_sceMcDelete) {
     rt_strncpy_from_guest(name, A2, sizeof name);
     host_path(path, sizeof path, name);
     rt_log("mc: delete %s", name);
+    if (mem()) { char p[256]; card_path(p, sizeof p, name); int r = cmem_delete(p); if (!r) cloud_written(); done(c, 15, r); return; }
     int r = remove(path);
     done(c, 15, r == 0 ? 0 : -4);
 }
@@ -306,6 +376,14 @@ HLE(hle_sceMcRename) {
     char a[256], b[256], pa[512], pb[512];
     rt_strncpy_from_guest(a, A2, sizeof a);
     rt_strncpy_from_guest(b, A3, sizeof b);
+    if (mem()) {
+        char p[256], q[256];
+        card_path(p, sizeof p, a), card_path(q, sizeof q, b);
+        int r = cmem_rename(p, q);
+        if (!r) cloud_written();
+        done(c, 19, r);
+        return;
+    }
     host_path(pa, sizeof pa, a);
     host_path(pb, sizeof pb, b);
     done(c, 19, rename(pa, pb) == 0 ? 0 : -4);

@@ -1169,6 +1169,53 @@ class Economia(Base):
             self.assertEqual(await self.ma.ask('CODE ERRADO99'), 'NO CODE')
         self.assertEqual(await self.ma.ask('CODE ERRADO99'), 'NO CODEWAIT')
 
+    async def test_save_da_conta(self):
+        """O save do cartao de memoria vai e volta pela conta; so arquivos conhecidos, tudo ou nada, cada um ve so o seu."""
+        import base64
+
+        async def put(c, files, extra=''):
+            r, w = await c.login()
+            w.write(b'SAVEPUT\n')
+            for n, data in files:
+                b = base64.b64encode(data).decode()
+                w.write(('F %s %d\n' % (n, len(data)) + ''.join('D %s\n' % b[i:i + 240] for i in range(0, len(b), 240))).encode())
+            w.write((extra + 'END\n').encode())
+            try:
+                return (await asyncio.wait_for(r.readline(), 5)).decode().strip()
+            except (asyncio.IncompleteReadError, ConnectionError):
+                return ''
+            finally:
+                w.close()
+
+        async def get(c):
+            r, w = await c.login()
+            w.write(b'SAVEGET\n')
+            out, name = {}, None
+            while True:
+                l = (await asyncio.wait_for(r.readline(), 5)).decode().strip()
+                if l == 'END':
+                    break
+                if l.startswith('F '):
+                    name = l.split()[1]
+                    out[name] = ''
+                else:
+                    out[name] += l[2:]
+            w.close()
+            return {k: base64.b64decode(v) for k, v in out.items()}
+        a, b = await self.two()
+        save = bytes(range(256)) * 67
+        self.assertEqual(await get(a), {})
+        self.assertEqual(await put(a, [('BASLUS-21842DBZIW', save), ('icon.sys', b'x' * 964)]), 'OK SAVE')
+        self.assertEqual(await get(a), {'BASLUS-21842DBZIW': save, 'icon.sys': b'x' * 964})
+        self.assertEqual(await get(b), {})
+        self.assertEqual(await put(a, [('BASLUS-21842DBZIW', b'outro')]), 'NO SAVE')          # (cedo demais)
+        self.s.saved.clear()
+        self.assertEqual(await put(a, [('../senhas', b'x')]), '')                               # (nome estranho: nada muda)
+        self.assertEqual(await put(a, [('BASLUS-21842DBZIW', b'x' * 70000)]), '')
+        self.assertEqual(await get(a), {'BASLUS-21842DBZIW': save, 'icon.sys': b'x' * 964})
+        self.assertEqual(await put(a, [('BASLUS-21842DBZIW', b'novo')]), 'OK SAVE')
+        self.assertEqual(await get(a), {'BASLUS-21842DBZIW': b'novo'})
+
     async def test_itens_da_loja(self):
         ids, icons = [i['id'] for i in self.s.cfg['loja']['itens']], [i['icone'] for i in self.s.cfg['loja']['itens']]
         self.assertEqual((len(set(ids)), len(set(icons))), (len(ids), len(ids)))

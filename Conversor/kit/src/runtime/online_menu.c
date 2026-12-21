@@ -94,6 +94,7 @@ static void set_load(void) {
     if (!s_set.title[0]) snprintf(s_set.title, sizeof s_set.title, "%.10s ROOM", s_set.name);
     set_use();
 }
+void online_settings(void) { set_load(); }      /* (ux.c) online.txt read, before the main menu: who plays */
 static void set_save(void) {
     char p[300];
     set_path(p, sizeof p);
@@ -1411,7 +1412,7 @@ void __wrap_F_002c64f0(CPU *restrict c, uint8_t *restrict m) {
         if (s_after != PG_ONLINE) go(s_after);
         again(SES_PROF);
         s_after = 0;
-    } else if (!s_booted && np_has_server() && !np_has_account()) show(PG_LOGIN, 0, 0);      /* who plays, before anything */
+    }
     s_booted = 1;
 }
 
@@ -1430,7 +1431,7 @@ void __wrap_F_002c58a0(CPU *restrict c, uint8_t *restrict m) {
     }
     int was = (int)rd(ctx + C_ROW);
     uint32_t press = PRESSED, rep = REPEAT;
-    int moved, hit, where, on = pointed(ROWS, &moved, &hit, &where);
+    int moved, hit, where, on = pointed(cloud_mode() == 1 ? ROWS - 1 : ROWS, &moved, &hit, &where);
     if (on >= 0 && (moved || hit)) {
         if (on != was) { wr(ctx + C_ROW, (uint32_t)on); og_sound(c, m, SND_MOVE); }
         was = on;
@@ -1444,7 +1445,8 @@ void __wrap_F_002c58a0(CPU *restrict c, uint8_t *restrict m) {
     }
     __real_F_002c58a0(c, m);             /* (from row 6 it goes up to 5 and down to 0 by itself; Cross does nothing) */
     if (press & B_HELP) return;
-    if ((was == 5 && (rep & B_DOWN) && !(rep & B_UP)) || (was == 0 && (rep & B_UP) && !(rep & B_DOWN))) wr(ctx + C_ROW, ONLINE_ROW);
+    if (cloud_mode() == 1) ;                                      /* (offline: no ONLINE row) */
+    else if ((was == 5 && (rep & B_DOWN) && !(rep & B_UP)) || (was == 0 && (rep & B_UP) && !(rep & B_DOWN))) wr(ctx + C_ROW, ONLINE_ROW);
     else if (was == ONLINE_ROW && (press & B_OK) && !(rep & (B_UP | B_DOWN)) && !(press & B_BACK)) {
         og_sound(c, m, SND_OK);
         s_depth = 0;
@@ -1592,7 +1594,7 @@ static void layout(uint32_t ctx) {
         }
     }
     if (dump && page && og_draws - s_ui.since > 60u) dump--;
-    if (model && !page) {                                      /* ONLINE, under the last row */
+    if (model && !page && cloud_mode() != 1) {                 /* ONLINE, under the last row (not offline) */
         int slot = og_text("ONLINE", OT_MENU, 264);
         Spr *d = slot >= 0 ? spr_new(model, model_z) : NULL;
         if (d) { og_spr(d, slot, 0.9f); d->y = ROW_Y(model->y + 58.0f) - 18.0f; d->x = model->x + ROWS_X; }

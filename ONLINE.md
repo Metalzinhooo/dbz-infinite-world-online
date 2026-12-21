@@ -272,6 +272,20 @@ O jogo e o servidor falam o mesmo protocolo (`NP_VERSION` em `runtime/netplay.c`
 `ERR VERSION` e o jogo mostra "Seu jogo está desatualizado. Atualize no launcher." sem entrar no online. O launcher procura sozinho,
 ao abrir, a release mais nova do GitHub e pergunta uma vez se abre a página (depois só lembra na barra do título).
 
+## Quem joga: conta ou offline
+
+Na tela do Mestre Kame (antes de New Game / Load Game) o próprio menu do jogo mostra Entrar, Criar Conta e Jogar Offline
+(`runtime/who.c`). As linhas do jogo saem da fila de desenho e as nossas entram com a letra no estilo delas (`OT_KAME`).
+
+- **Jogar Offline**: o cartão de memória deste computador (`mc0`), New Game / Load Game como sempre, e sem ONLINE no menu principal.
+- **Entrar / Criar Conta**: o cartão da conta fica no servidor (`saves` no banco; comandos `SAVEGET` e `SAVEPUT`, só os três
+  arquivos do jogo, tudo ou nada, um envio a cada 3 s por conta). Fica só na memória do jogo, nunca no disco: é baixado ao
+  entrar, o jogo lê e grava nele ali (`runtime/mc.c` com `runtime/cloud.c`), e ele volta ao servidor pouco depois de cada
+  gravação e quando o jogo fecha. Na primeira vez, uma conta sem save recebe uma cópia do deste computador.
+  Jogar com conta precisa de internet; se o jogo for fechado à força, o último segundo antes do envio pode se perder.
+  Depois de entrar, o jogo carrega esse save sozinho e vai direto ao menu principal, com todos os lutadores e mapas liberados.
+- O que o jogo manda nunca muda conta, moedas, ranque ou itens: só o cartão da própria conta.
+
 ## Códigos de presente
 
 Na loja, aba Recompensas: "Resgatar código". Quem cria é o dono do servidor, no celular servidor:

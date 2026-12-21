@@ -309,6 +309,10 @@ static int boot(Aim *a, float x, float y) {
     if (task(0x2da2e0)) { a->click = START; return 1; }                  /* PRESS START */
     const uint32_t t = task(0x2c2ac0);
     if (!t) return -1;
+    extern int who_rows(float *y0, float *dy, int *n, int *cur);
+    float y0, dy;
+    int n, cur;
+    if (who_rows(&y0, &dy, &n, &cur)) return in(x, 100, 430) && list(a, cur, row(y, y0, dy, n), 0);   /* (who.c: who plays) */
     return in(x, 130, 400) && list(a, (int)w(w(t + 0x30) + 0x12c) - 1, row(y, 170, 58, 2), 0);
 }
 static int card(Aim *a, float x, float y) {
@@ -325,6 +329,11 @@ void pointer_at(float x, float y, int down, int hit) {
     if (hit) s_at.hit = plat_ms() | 1u, s_at.moved = s_at.hit;
 }
 int pointer_over(void) { return s_busy; }
+int pointer_has_task(uint32_t fn) {                                     /* (any thread) the game runs this task now */
+    uint32_t n = w(0x4acd58);
+    for (int i = 0; i < T_MAX && n && (n & 0x1FFFFFFu) != 0x4acd70u; n = w(n + 0x28), i++) if (w(n + 0x1c) == fn) return 1;
+    return 0;
+}
 /* a fight's window is up: the pause, or what comes after it */
 int pointer_window(void) {
     uint32_t n = w(0x4acd58);
@@ -352,6 +361,13 @@ uint32_t pointer_pad(void) {
     const uint32_t t = plat_ms();
     static uint32_t seen;
     static Aim a;
+    {   /* (who.c: after a log in, the game's windows answered by itself until the main menu: Yes to make a save, then Cross) */
+        extern int who_auto(int done);
+        if (who_auto(pointer_has_task(0x2c58a0))) {
+            if (t % 450u > 90u) return 0;
+            return t - s_card < 200 && (w(kernel_main_gp() - 0x71e4) & 1u) ? UP : CROSS;
+        }
+    }
     if (!g_cfg[CF_MOUSE] || !s_at.moved || ui_up()) { g.goal = 0, s_busy = -1, s_walk.on = 0; return 0; }
     if (g.bit && (int32_t)(g.until - t) > 0) return g.bit;
     if (g.bit && (int32_t)(g.until + 40 - t) > 0) return 0;                  /* (up long enough to be seen) */

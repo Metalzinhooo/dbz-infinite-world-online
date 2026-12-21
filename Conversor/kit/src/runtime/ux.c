@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "netplay.h"
+#include "ui.h"
 #include "rt.h"
 #include "target.h"
 
@@ -143,7 +144,7 @@ void ux_settings_save(void) {
 
 int ux_menus(void) { settings_load(); return s_menus; }
 int ux_hud(void) { settings_load(); return s_hud; }
-int ux_unlock_all(void) { settings_load(); return s_unlock; }
+int ux_unlock_all(void) { settings_load(); return s_unlock || cloud_mode() == 2; }   /* (an account: everything) */
 int ux_res_pct(void) { settings_load(); return k_res_pct[s_res]; }   /* (gs_gles.c res_init, once) */
 /* (tasks.c, each drawn step of a fight) the even pace asked for: the setting, or IW_DEC_EVEN for tests */
 int ux_fight_even(void) {
@@ -537,7 +538,7 @@ void ux_step(uint8_t *m, int fight) {
         ux_batch_stats_log();
     }
     refresh_step(m, fight);
-    if (!s_unlock || fight || (n_step & 31u)) return;
+    if (!ux_unlock_all() || fight || (n_step & 31u)) return;
     uint32_t n = CAPS_ALL;   /* (not read from the game's table: it is there only in some menus) */
     int sl = own_slots(m);   /* (the memory card's copy is read only in some menus) */
     uint32_t story = story_caps(m);

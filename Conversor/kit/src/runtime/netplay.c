@@ -1084,6 +1084,15 @@ int np_has_account(void) {
     pthread_mutex_unlock(&s_login_mx);
     return ok;
 }
+int np_account_id(char id[8]) {
+    char server[64], key[40];
+    server_name(server);
+    pthread_mutex_lock(&s_login_mx);
+    int ok = server[0] && id_read(server, id, key);
+    pthread_mutex_unlock(&s_login_mx);
+    memset(key, 0, sizeof key);
+    return ok;
+}
 void np_forget_account(void) {
     char server[64];
     server_name(server);

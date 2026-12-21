@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS rewards(player TEXT, season INT, title TEXT, PRIMARY 
 CREATE TABLE IF NOT EXISTS flags(player TEXT, kind TEXT, match TEXT, other TEXT, at INT);
 CREATE INDEX IF NOT EXISTS flags_p ON flags(player, kind, at);
 CREATE TABLE IF NOT EXISTS links(player TEXT, other TEXT, kind TEXT, PRIMARY KEY(player, other, kind));
+CREATE TABLE IF NOT EXISTS saves(player TEXT, name TEXT, data BLOB NOT NULL, at INT, PRIMARY KEY(player, name));
 CREATE TABLE IF NOT EXISTS thrones(lobby TEXT, station INT, player TEXT, wins INT DEFAULT 0, best INT DEFAULT 0, points INT DEFAULT 0,
   PRIMARY KEY(lobby, station, player));
 '''

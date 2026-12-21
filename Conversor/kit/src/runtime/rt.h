@@ -146,6 +146,12 @@ void plat_cond_signal(PlatCond *c);
 void plat_cond_broadcast(PlatCond *c);
 uint64_t plat_time_us(void);
 void plat_sleep_us(uint32_t us);
+/* (cloud.c) who plays: 0 not chosen yet, 1 offline, 2 an account, whose memory card the server keeps */
+int cloud_mode(void);
+int cloud_has_save(void);                      /* an account's card has the game's save */
+void cloud_offline(void);
+int cloud_enter(char *err, int n);             /* waits for the server: 1 the account's card is here */
+void cloud_written(void);                      /* (mc.c) the game wrote to the card */
 const char *plat_data_dir(void);              /* where the disc image, saves and the log live */
 void plat_log_write(const char *s, size_t n);
 void plat_init(void);
