@@ -1,6 +1,8 @@
 """Teste de carga: muitos jogadores falsos num servidor de verdade. Mede o servidor, nao a luta: nenhum jogo roda aqui.
-  python carga.py [--host 127.0.0.1] [--port 7780] [--partidas 40] [--plateia 2] [--segundos 20]
-Cada partida manda 60 controles por segundo de cada lado, como o jogo. Mostra quanto um controle demora para chegar ao rival."""
+  python carga.py [--host 127.0.0.1] [--port 7780] [--partidas 40] [--plateia 2] [--segundos 20] [--tunel 1] [--lote 4] [--compacto 1]
+Cada partida manda 60 controles por segundo de cada lado, como o jogo.
+--tunel 1: por WebSocket, como chega quem vem pelo tunel. --lote 4: quatro controles por mensagem, como o jogo manda
+com a ligacao direta aberta. Mostra quanto um controle demora para chegar ao rival."""
 import argparse
 import asyncio
 import secrets
@@ -14,7 +16,8 @@ RUN = '%04X' % secrets.randbelow(1 << 16)                        # (cada conta d
 
 
 async def match(n, a, late, seen):
-    x, y = Client(a.port, 'A%s %d' % (RUN, n), a.host), Client(a.port, 'B%s %d' % (RUN, n), a.host)
+    ip = '9.%d.%d.' % (n >> 8, n & 255) if a.tunel else ''
+    x, y = (Client(a.port, '%s%s %d' % (c, RUN, n), a.host, ip and ip + c) for c in 'AB')
     rid = '%08X' % (n + 0x10000)
     host = asyncio.ensure_future(x.wait('HOST %s|1|3|CARGA %d|' % (rid, n), seconds=60))
     for _ in range(100):
@@ -31,9 +34,13 @@ async def match(n, a, late, seen):
         s.begin()
         t = time.perf_counter()
         while time.perf_counter() < stop:
-            sent[s.side][s.step] = time.perf_counter()
-            s.play(1, 1)
-            t += 1 / 60
+            for k in range(a.lote):
+                sent[s.side][s.step + k] = time.perf_counter()
+            if a.compacto:
+                s.pack(a.lote, 1)
+            else:
+                s.play(a.lote, 1, True)
+            t += a.lote / 60
             await asyncio.sleep(max(0, t - time.perf_counter()))
 
     async def hear(s):
@@ -41,6 +48,9 @@ async def match(n, a, late, seen):
             kind, d = await s.recv(left)
             if kind == partida.PAD:
                 late.append(time.perf_counter() - sent[1 - s.side].pop(struct.unpack('<I', d[:4])[0]))
+            elif kind == partida.PADS:
+                first, pads = partida.unpack(d)
+                late.extend(time.perf_counter() - sent[1 - s.side].pop(first + i) for i in range(len(pads)))
 
     async def watch(k):
         await asyncio.sleep(2)
@@ -64,7 +74,7 @@ async def match(n, a, late, seen):
 async def main():
     p = argparse.ArgumentParser()
     p.add_argument('--host', default='127.0.0.1')
-    for k, v in (('port', 7780), ('partidas', 40), ('plateia', 2), ('segundos', 20)):
+    for k, v in (('port', 7780), ('partidas', 40), ('plateia', 2), ('segundos', 20), ('tunel', 0), ('lote', 1), ('compacto', 0)):
         p.add_argument('--' + k, type=int, default=v)
     a = p.parse_args()
     late, seen = [], []

@@ -153,10 +153,21 @@ class Side:
             self.send(partida.REGION, b'\1\2\3\4' + b'x' * 100)
             self.send(partida.GO)
 
-    def play(self, n, press=0):
+    def play(self, n, press=0, together=False):
+        """n controles; together: numa mensagem so, como o jogo com a ligacao direta aberta."""
+        out = b''
         for _ in range(n):
-            self.send(partida.PAD, struct.pack('<II4B', self.step, press and (self.step // 7 % 5 << 4), 128, 128, 128, 128))
+            out += frame(partida.PAD, struct.pack('<II4B', self.step, press and (self.step // 7 % 5 << 4), 128, 128, 128, 128))
             self.step += 1
+            if not together or _ == n - 1:
+                self.w.write(out)
+                out = b''
+
+    def pack(self, n, press=0):
+        """n controles numa mensagem PADS, como o jogo novo."""
+        pads = [struct.pack('<I4B', press and ((self.step + i) // 7 % 5 << 4), 128, 128, 128, 128) for i in range(n)]
+        self.send(partida.PADS, partida.pack(self.step, pads))
+        self.step += n
 
     def hash(self, value):
         self.send(partida.HASH, struct.pack('<II', self.step, value))

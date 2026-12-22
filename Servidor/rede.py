@@ -41,25 +41,45 @@ async def websocket(r, w):
 class WebSocket:
     """O que o resto do servidor usa de StreamReader e StreamWriter, por cima de quadros WebSocket."""
     def __init__(self, r, w):
-        self.r, self.w, self.buf, self.end = r, w, b'', False
+        self.r, self.w, self.buf, self.raw, self.end = r, w, b'', b'', False
 
     async def fill(self):
-        a, b = await self.r.readexactly(2)
-        op, n = a & 15, b & 127
-        if n > 125:
-            n = int.from_bytes(await self.r.readexactly(2 if n == 126 else 8), 'big')
-        if not b & 128 or n > 16 * CHUNK or (op > 7 and n > 125):
-            raise ValueError('quadro invalido')
-        mask = await self.r.readexactly(4)
-        data = await self.r.readexactly(n)
-        if n:
-            data = (int.from_bytes(data, 'big') ^ int.from_bytes((mask * (n // 4 + 1))[:n], 'big')).to_bytes(n, 'big')
-        if op == 8:
-            self.end = True
-        elif op == 9:
-            self.frame(10, data)
-        elif op < 3:
-            self.buf += data
+        """Le o que houver, ate ter ao menos um quadro inteiro."""
+        while not self.frames():
+            data = await self.r.read(CHUNK)
+            if not data:
+                raise asyncio.IncompleteReadError(self.raw, None)
+            self.raw += data
+
+    def frames(self):
+        """Todos os quadros inteiros que ja chegaram, de uma vez -> quantos."""
+        raw, at, count, size, out = self.raw, 0, 0, len(self.raw), []
+        while size - at >= 2 and not self.end:
+            a, b = raw[at], raw[at + 1]
+            op, n, h = a & 15, b & 127, at + 2
+            if n > 125:
+                h += 2 if n == 126 else 8
+                if size < h:
+                    break
+                n = int.from_bytes(raw[at + 2:h], 'big')
+            if not b & 128 or n > 16 * CHUNK or (op > 7 and n > 125):
+                raise ValueError('quadro invalido')
+            at_data = h + 4
+            if size < at_data + n:
+                break
+            mask, data = raw[h:at_data], raw[at_data:at_data + n]
+            if n:
+                data = (int.from_bytes(data, 'big') ^ int.from_bytes((mask * (n // 4 + 1))[:n], 'big')).to_bytes(n, 'big')
+            at, count = at_data + n, count + 1
+            if op == 8:
+                self.end = True
+            elif op == 9:
+                self.frame(10, data)
+            elif op < 3:
+                out.append(data)
+        if count:
+            self.raw, self.buf = raw[at:], self.buf + b''.join(out)
+        return count
 
     async def read(self, n):
         while not self.buf and not self.end:

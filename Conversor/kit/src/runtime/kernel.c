@@ -1730,6 +1730,8 @@ static void timer_thread(void *arg) {
             } else {
                 kernel_vblank(0);
                 next += period - 1400;
+                extern volatile int g_net_nudge_us;      /* (netplay.c: two games kept level) */
+                next = (uint64_t)((int64_t)next + g_net_nudge_us);
                 /* in step with the display's own blanks when it has them (the Vita): the game's frames then come
                    once per refresh instead of drifting against it (two in one refresh make the second wait). A
                    phase-locked loop: the blank moves at most 1 ms a frame towards the display's nearest one, so the

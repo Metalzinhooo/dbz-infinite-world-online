@@ -401,7 +401,7 @@ PROTO = 6                    # NP_VERSION em runtime/netplay.c: o jogo e o servi
 KIT = os.path.join(LAUNCH, 'Conversor', 'kit')     # o pacote do PC vem sem kit/android; o do Android, sem kit/win
 FAZ_APK = os.path.isfile(os.path.join(KIT, 'android', 'infinite-world.apk'))
 SO_APK = FAZ_APK and not os.path.isdir(os.path.join(KIT, 'win'))
-VERSION = '1.6'              # a desta cópia; as publicadas são as tags do GitHub
+VERSION = '1.6.1'            # a desta cópia; as publicadas são as tags do GitHub
 REPO = 'Metalzinhooo/dbz-infinite-world-online'
 REGIONS = (('', '—'), ('SA', 'SA'), ('NA', 'NA'), ('EU', 'EU'), ('AF', 'AF'), ('AS', 'AS'), ('OC', 'OC'))
 

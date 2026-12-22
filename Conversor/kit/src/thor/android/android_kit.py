@@ -102,7 +102,7 @@ def manifest(version):
     ref, hexa = (lambda v: (1, v)), (lambda v: (0x11, v))
     def perm(n):
         return ('uses-permission', {'name': 'android.permission.' + n}, [])
-    tree = ('manifest', {'versionCode': int(version.replace('.', '')), 'versionName': version, '_package': PACKAGE}, [
+    tree = ('manifest', {'versionCode': sum(int(n) * w for n, w in zip(version.split('.'), (10000, 100, 1))), 'versionName': version, '_package': PACKAGE}, [
         ('uses-sdk', {'minSdkVersion': 28, 'targetSdkVersion': 33}, []),
         perm('INTERNET'), perm('ACCESS_NETWORK_STATE'),
         ('uses-feature', {'glEsVersion': hexa(0x20000), 'required': True}, []),

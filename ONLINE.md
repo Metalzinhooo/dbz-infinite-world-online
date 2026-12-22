@@ -71,6 +71,14 @@ o que chegar primeiro. Os endereços se descobrem por STUN (Cloudflare e Google)
 (`M_PEER`, só se o servidor disser que repassa: bit 8 do GO). Roteadores que não deixam: continua só pelo servidor.
 Um jogo nunca passa mais de 30 passos do que o servidor já tem, para as decisões dele chegarem a tempo.
 
+O atraso do servidor vale para o caminho por ele. Se a ligação direta abre antes da luta, o dono da partida mede o ping dela e diz
+o HELLO de novo com um atraso menor (metade do ping de 9 em 10 medidas, mais 12 ms; no mínimo 2 passos), se o servidor
+aceitar (bit 16 do GO); o do servidor vale para quem assiste. Exemplo medido: ping 76 ms, de 6 passos para 4. Se ela não abre, ou
+fecha, o jogo tenta de novo com outra porta. Os dois jogos se mantêm no mesmo passo mudando o próprio relógio em até 0,5 ms
+por quadro (`g_net_nudge_us`). Com ela aberta, os controles vão ao servidor de 6 em 6, numa mensagem
+só (PADS: de cada passo, um byte e, só se o controle mudou, o controle). O servidor diz que a aceita com 32 no GO e só a manda a
+quem já mandou uma, mesmo vazia: a um jogo de antes, repassa os controles um a um.
+
 O rival recebe o IP do jogador. Desliga em ONLINE > SETTINGS > DIRECT LINK (`direct=0` em online.txt). Teste em rede
 simulada (17 ms por trecho, travadas de TCP): 42 a 58 passos/s sem, 59 a 60 com, mesmo perdendo 5% dos pacotes UDP.
 O registro diz se abriu ("the direct way ... is open") e, no fim, quantos passos esperaram.
@@ -229,7 +237,7 @@ No celular Android (Termux): `Servidor/LEIA-ME.txt`.
 
 ## Testes
 
-- `python Servidor/teste_salas.py`: 56 testes do servidor (clientes simulados). `python Servidor/carga.py`: carga.
+- `python Servidor/teste_salas.py`: 75 testes do servidor (clientes simulados). `python Servidor/carga.py`: carga.
 - Com dois e três jogos reais no mesmo PC: ranqueada, revanche única, sala, lobby, rei do morro, chat e desafio,
   espectador com o estado conferido a cada 60 passos, queda durante a luta e durante o menu, desistência, rede local,
   saves diferentes e uma luta inteira pelo servidor do celular via internet.
@@ -238,9 +246,11 @@ No celular Android (Termux): `Servidor/LEIA-ME.txt`.
 ## Limites conhecidos
 
 - Com o servidor fora do ar: pela internet, quem cria a sala precisa redirecionar a TCP 7777 ou usar VPN.
-- O atraso dos controles é fixo durante a partida. Com ping acima de ~2 x delay x 16 ms, o jogo engasga esperando.
+- O atraso dos controles é fixo durante a partida (escolhido antes dela). Com ping acima de ~2 x delay x 16 ms, o jogo engasga esperando.
 - Só `wss://` é cifrado: num servidor em `host:porta`, a senha passa aberta pela rede. Pela rede local, qualquer um com o endereço e a porta entra na sala sem senha.
 - Os resultados vêm dos jogos dos dois: dois jogadores combinados podem mentir juntos (há limite por dia e avisos).
+- O túnel grátis (ngrok) tem 1 GB de saída por mês: cada luta gasta uns 2 MB por hora entre dois jogos da 1.6.1 (conta de simulação), e uns
+  8 com jogos de antes.
 - O chat e os nomes só têm letras sem acento.
 - Os dois precisam da mesma versão compilada.
 

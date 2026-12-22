@@ -200,7 +200,7 @@ class Salas(Base):
     async def test_quick_match(self):
         a, b, c = self.who('A'), self.who('B'), self.who('C')
         x, y = await self.queue(a, b, 'C')
-        self.assertEqual((x.mid, x.flags), (y.mid, 12))
+        self.assertEqual((x.mid, x.flags), (y.mid, 60))
         wait = asyncio.ensure_future(c.wait('HOST 00000001|1|3|S|'))
         await asyncio.sleep(.2)
         d = await self.who('D').wait('QUEUE C')                   # (uma sala aberta serve)
@@ -224,6 +224,124 @@ class Salas(Base):
         class P:
             rtt = 35
         self.assertEqual(self.s.delay_for(P, P), 5)
+
+    async def test_atraso_da_ligacao_direta(self):
+        """O dono diz HELLO de novo com o atraso medido: vai para o rival e para quem assiste; no meio da luta, nao."""
+        x, y = await self.queue(self.who('A'), self.who('B'), 'C')
+        m = self.s.matches[x.mid]
+        m.delay = 6
+
+        def hello(d):
+            return struct.pack('<III12s', 0x4f4e4944, 6, d, b'A')
+        self.assertEqual(x.flags & 16, 16)
+        host, other = (x, y) if x.side == 0 else (y, x)
+        other.send(partida.HELLO, hello(1))                       # (so o dono escolhe)
+        host.send(partida.HELLO, hello(6))
+        host.send(partida.HELLO, hello(3))
+        host.send(partida.REGION, b'\1\2\3\4' + b'x' * 100), host.send(partida.GO)
+        self.assertEqual([(await other.recv())[1] for _ in range(2)], [hello(6), hello(3)])
+        self.assertEqual((m.delay, m.hello), (3, hello(3)))
+        host.play(8, 1, True), other.play(8, 1, True)
+        await host.see(lambda s: m.begun)
+        host.send(partida.HELLO, hello(2))
+        host.play(8, 1, True)
+        kinds = []
+        while kinds.count(partida.PAD) < 16:
+            kinds.append((await other.recv())[0])
+        self.assertNotIn(partida.HELLO, kinds)
+        self.assertEqual((m.delay, m.got[host.side]), (3, 16))
+
+    async def test_controles_juntos_ou_partidos(self):
+        """O mesmo chega ao rival e a plateia, venham os controles um a um, varios juntos ou cortados ao meio."""
+        x, y = await self.queue(self.who('A', forwarded='9.9.9.1'), self.who('B', forwarded='9.9.9.2'), 'C')
+        m = self.s.matches[x.mid]
+        x.begin()
+        x.play(64, 1, True), y.play(3, 1), y.play(61, 1, True)
+        raw = b''.join(partida.frame(partida.PAD, struct.pack('<II4B', 64 + i, i, 1, 2, 3, 4)) for i in range(8))
+        for i in range(0, len(raw), 7):                           # (cada pedaco noutro quadro)
+            x.w.write(raw[i:i + 7])
+        y.play(8, 1, True)
+        got = []
+        while len(got) < 72:
+            kind, d = await y.recv()
+            if kind == partida.PAD:
+                got.append(d)
+        self.assertEqual([struct.unpack('<I', d[:4])[0] for d in got], list(range(72)))
+        self.assertEqual(b''.join(partida.frame(partida.PAD, d) for d in got[64:]), raw)
+        await x.see(lambda s: m.spec_n == 72)
+        self.assertEqual((m.got, m.pads), ([72, 72], [[], []]))
+        x.send(partida.PAD, struct.pack('<IQ', 90, 0))            # (faltam passos: a conexao cai)
+        with self.assertRaises((EOFError, OSError, asyncio.IncompleteReadError)):
+            while True:
+                await x.recv(5)
+
+    async def test_controles_compactados(self):
+        """PADS chega igual a quem entende e um a um a quem nao; repetidos nao contam; torto ou com falha, cai."""
+        x, y = await self.queue(self.who('A'), self.who('B'), 'C')
+        m = self.s.matches[x.mid]
+        self.assertEqual(x.flags & 32, 32)
+        x.pack(12, 1), y.play(12, 1, True)                        # (y e um jogo de antes)
+        got = []
+        while len(got) < 12:
+            kind, d = await y.recv()
+            self.assertEqual(kind, partida.PAD)
+            got.append(d[4:])
+        self.assertEqual(got, [struct.pack('<I4B', i // 7 % 5 << 4, 128, 128, 128, 128) for i in range(12)])
+        y.pack(0)                                                 # (agora ele diz que entende)
+        y.pack(6, 1)
+        await y.see(lambda s: m.got[y.side] == 18) if m.got[y.side] == 18 else await asyncio.sleep(.2)
+        x.step = 6
+        x.pack(12, 1)                                             # (6 repetidos e 6 novos, como depois de uma queda)
+        kind = None
+        while kind != partida.PADS:
+            kind, d = await y.recv()
+        self.assertEqual((partida.unpack(d)[0], len(partida.unpack(d)[1])), (6, 12))
+        self.assertEqual((m.got, m.pads, m.spec_n), ([18, 18], [[], []], 18))
+        for bad in (b'', b'\0\0\0\0\1', b'\0\0\0\0\1\0', b'\0\0\0\0\1\2' + b'x' * 8, b'\0\0\0\0\1\1' + b'x' * 7, b'\0\0\0\0\1\1' + b'x' * 9):
+            with self.assertRaises(ValueError):
+                partida.unpack(bad)
+        x.step = 40
+        x.pack(1)
+        with self.assertRaises((EOFError, OSError, asyncio.IncompleteReadError)):
+            while True:
+                await x.recv(5)
+
+    async def test_quem_se_cala_cai(self):
+        """Uma conexao aberta que nao diz mais nada e fechada pelo relogio."""
+        x, y = await self.queue(self.who('A'), self.who('B'), 'C')
+        m = self.s.matches[x.mid]
+        x.begin(), y.begin(), x.play(5), y.play(5)
+        await x.see(lambda s: m.begun)
+        m.heard[x.side] -= 60
+        self.assertIn('AWAY', await y.until('AWAY', 5))
+        self.assertTrue(m.away[x.side])
+
+    async def test_copia_do_banco(self):
+        with tempfile.TemporaryDirectory() as f:
+            b = banco.Bank(os.path.join(f, 'online.db'), self.cfg, self.clock)
+            b.create('GOKU', 'x')
+            salas.copy(os.path.join(f, 'online.db'), os.path.join(f, 'copia.db'))
+            c = sqlite3.connect(os.path.join(f, 'copia.db'))
+            self.assertEqual(c.execute('SELECT name FROM players').fetchall(), [('GOKU',)])
+            c.close(), b.db.close()
+
+    async def test_fila_cheia_nao_repete_pedidos(self):
+        """Com muita gente na fila, o banco responde uma vez por jogador."""
+        class P:
+            rtt, region, ip, blocked, last_rival = 20, 'BR', '', (), ''
+        seats, asked = [], []
+        for i in range(40):
+            p = P()
+            p.pid = str(i)
+            s = type('S', (), {})()
+            s.p, s.kind, s.since, s.near = p, 'C', time.monotonic(), False
+            seats.append(s)
+        self.s.bank.rating = lambda pid: asked.append(pid) or {'mmr': 1500, 'rd': 350}
+        known = {}
+        for i, a in enumerate(seats):
+            for b in seats[:i]:
+                self.assertIsNotNone(self.s.cost(a, b, time.monotonic(), known))
+        self.assertEqual(len(asked), 40)
 
     async def test_quem_fica_volta_a_fila(self):
         a, b, c = self.who('A'), self.who('B'), self.who('C')
@@ -822,7 +940,9 @@ class Lobbies(Base):
 
     async def enter(self, c, m):
         """Entra na luta que o lobby mandou."""
-        _, mid, tok = (await m.until('MATCH')).split(' ')
+        early = [l for l in m.pushed if l.startswith('MATCH')]   # (pode ter chegado com a resposta de outro pedido)
+        m.pushed = [l for l in m.pushed if not l.startswith('MATCH')]
+        _, mid, tok = (early[-1] if early else await m.until('MATCH')).split(' ')
         return await c.wait('RESUME %s %s' % (mid, tok))
 
     async def test_criar_entrar_isolar(self):
@@ -879,7 +999,7 @@ class Lobbies(Base):
         self.assertEqual(await mb.ask('ACC ' + a.pid), 'OK ACC')
         self.assertEqual(await mb.ask('ACC ' + c.pid), 'NO GONE')           # (nao comeca duas)
         x, y = await asyncio.gather(self.enter(a, ma), self.enter(b, mb))
-        self.assertEqual((x.mid, x.flags, sorted((x.side, y.side))), (y.mid, 13, [0, 1]))
+        self.assertEqual((x.mid, x.flags, sorted((x.side, y.side))), (y.mid, 61, [0, 1]))
         self.assertEqual(await mc.ask('CHAL ' + a.pid), 'NO BUSY')
         self.assertEqual(await c.wait('RESUME %s %s' % (x.mid, x.token)), 'NO GONE')
         await self.fight(x, y, 0)

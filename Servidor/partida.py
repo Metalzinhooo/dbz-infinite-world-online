@@ -13,9 +13,10 @@ from decisao import CHANGE, REMATCH, Vote
 from rede import CHUNK
 
 log = logging.getLogger('salas')
-HELLO, PING, PONG, READY, REGION, GO, PAD, HASH, BYE, RESULT, FIGHT, RESUME, SPADS, VOTE, BOARD, DECIDE, PEER, SAY = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 64
-CLIENT = {HELLO: 64, PING: 8, PONG: 8, READY: 0, REGION: 0x4100, GO: 0, PAD: 12, HASH: 8, BYE: 0, RESULT: 28, FIGHT: 8, RESUME: 8, VOTE: decisao.VOTE.size, PEER: 20}
+HELLO, PING, PONG, READY, REGION, GO, PAD, HASH, BYE, RESULT, FIGHT, RESUME, SPADS, VOTE, BOARD, DECIDE, PEER, PADS, SAY = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 64
+CLIENT = {HELLO: 64, PING: 8, PONG: 8, READY: 0, REGION: 0x4100, GO: 0, PAD: 12, HASH: 8, BYE: 0, RESULT: 28, FIGHT: 8, RESUME: 8, VOTE: decisao.VOTE.size, PEER: 20, PADS: 5 + 9 * 32}
 RESULT_F = struct.Struct('<IIIffhhbBh')       # passo, passos da luta, resumo, vida 1P e 2P, personagens, vencedor, tipo, cenario
+PAD_HEAD = bytes((PAD, 12, 0, 0))             # (um controle inteiro: 12 bytes)
 SILENT_S = 20
 NONE_PAD = b'\0\0\0\0\x80\x80\x80\x80'
 BATCH = 8
@@ -23,6 +24,35 @@ BATCH = 8
 
 def frame(kind, data=b''):
     return bytes((kind,)) + len(data).to_bytes(3, 'little') + data
+
+
+def pack(first, pads):
+    """PADS: o primeiro passo, quantos, e de cada um so o que mudou desde o anterior da mesma mensagem."""
+    out, last = bytearray(struct.pack('<IB', first, len(pads))), None
+    for p in pads:
+        out += b'\0' if p == last else b'\1' + p
+        last = p
+    return bytes(out)
+
+
+def unpack(p):
+    """-> (primeiro passo, os controles), ou ValueError."""
+    if len(p) < 5:
+        raise ValueError('controles invalidos')
+    at, last, pads, size = 5, None, [], len(p)
+    for _ in range(p[4]):
+        if at >= size or p[at] > 1:
+            raise ValueError('controles invalidos')
+        if p[at]:
+            last = p[at + 1:at + 9]
+            at += 8
+        at += 1
+        if last is None or at > size:
+            raise ValueError('controles invalidos')
+        pads.append(last)
+    if at != size:
+        raise ValueError('controles invalidos')
+    return int.from_bytes(p[:4], 'little'), pads
 
 
 class Match:
@@ -38,6 +68,7 @@ class Match:
         self.over, self.closed, self.begun, self.opened = False, False, False, 0
         self.moved = [time.monotonic()] * 2                       # (quando cada lado mandou o ultimo controle)
         self.got, self.pads = [0, 0], [[], []]                    # (os controles que o outro lado ainda nao mandou)
+        self.packs, self.heard = [False, False], [time.monotonic()] * 2   # (quem entende PADS; quando cada conexao falou)
         self.hashes, self.results, self.settled = [{}, {}], [[], []], 0
         self.final = None                                         # (vencedor, motivo) da ultima luta
         self.chars, self.fight_at, self.born = [-1, -1], 0, time.monotonic()
@@ -65,7 +96,9 @@ class Match:
         # (8: este servidor passa PEER, o endereco de um jogo para o outro: os controles vao tambem direto, por UDP)
         # (dos bits 8 em diante, 4 para cada um: traje e aura do primeiro, traje e aura do segundo; jogos antigos nao olham)
         (s0, a0), (s1, a1) = self.looks
-        return self.one_fight | (self.kind == 'R') << 1 | self.votes << 2 | 8 | (s0 | a0 << 4 | s1 << 8 | a1 << 12) << 8
+        # (16: o dono pode dizer HELLO de novo antes do comeco, com um atraso menor: o que mediu na ligacao direta)
+        # (32: aceita PADS, varios controles numa mensagem; so os recebe quem ja mandou um, mesmo vazio)
+        return self.one_fight | (self.kind == 'R') << 1 | self.votes << 2 | 8 | 16 | 32 | (s0 | a0 << 4 | s1 << 8 | a1 << 12) << 8
 
     def line_go(self, side):
         o = self.players[1 - side]
@@ -78,6 +111,7 @@ class Match:
         if self.over:
             return False
         old, self.conn[side] = self.conn[side], conn
+        self.heard[side] = time.monotonic()
         if old:
             old.close()
         if not self.start.is_set():
@@ -88,6 +122,7 @@ class Match:
                 return False
         elif self.away[side]:
             self.back(side)
+        self.heard[side] = time.monotonic()
         conn.write(b'START\n')
         if self.decided:                                          # (pode nao ter chegado)
             conn.write(self.decided)
@@ -96,12 +131,18 @@ class Match:
         try:
             buf = b''
             while not bye:
-                data = await asyncio.wait_for(conn.r.read(CHUNK), SILENT_S)
+                data = await conn.r.read(CHUNK)                   # (quem se cala: watch_over a fecha. Um prazo por leitura custava um quarto do servidor)
                 if not data:
                     break
-                buf += data
+                self.heard[side] = time.monotonic()
+                buf = buf + data if buf else data
                 at, out = 0, bytearray()
                 while len(buf) - at >= 4:
+                    if buf.startswith(PAD_HEAD, at) and len(buf) - at >= 16:
+                        end = self.take(side, buf, at)
+                        out += buf[at:end]
+                        at = end
+                        continue
                     kind, n = buf[at], int.from_bytes(buf[at + 1:at + 4], 'little')
                     if kind not in CLIENT or n > CLIENT[kind]:
                         raise ValueError('mensagem invalida')
@@ -110,7 +151,9 @@ class Match:
                     if kind == BYE:
                         bye = True
                         break
-                    if self.see(side, kind, buf[at + 4:at + 4 + n]):
+                    if kind == PADS:
+                        out += self.take_packed(side, buf[at:at + 4 + n])
+                    elif self.see(side, kind, buf[at + 4:at + 4 + n]):
                         out += buf[at:at + 4 + n]
                     at += 4 + n
                     if self.over:
@@ -132,24 +175,49 @@ class Match:
             self.dropped(side, bye)
         return True
 
+    def take(self, side, buf, at):
+        """Os controles seguidos que ha em buf desde at, todos de uma vez (quase tudo o que passa aqui) -> onde acabam."""
+        was = got = self.got[side]
+        mine, size = self.pads[side], len(buf)
+        while size - at >= 16 and buf.startswith(PAD_HEAD, at):
+            n = int.from_bytes(buf[at + 4:at + 8], 'little')
+            if n == got:
+                mine.append(buf[at + 8:at + 16])
+                got += 1
+            elif n > got:
+                raise ValueError('faltou um passo')
+            at += 16
+        self.came(side, was, got)
+        return at
+
+    def take_packed(self, side, raw):
+        """Uma mensagem PADS -> o que vai para o outro: ela mesma, ou um a um se o jogo dele e de antes."""
+        self.packs[side] = True
+        first, pads = unpack(raw[4:])
+        was = self.got[side]
+        if first > was and pads:
+            raise ValueError('faltou um passo')
+        self.pads[side] += pads[was - first:]
+        self.came(side, was, max(was, first + len(pads)))
+        if self.packs[1 - side]:
+            return raw
+        return b''.join(PAD_HEAD + (first + i).to_bytes(4, 'little') + p for i, p in enumerate(pads))
+
+    def came(self, side, was, got):
+        if got != was:
+            self.got[side] = got
+            self.moved[side] = time.monotonic()
+            if self.pads[1 - side]:
+                self.record()
+            if not was and self.got[1 - side]:
+                self.begun, self.opened = True, time.monotonic()
+                self.moved = [self.opened] * 2
+                log.info('partida %s comecou: %s x %s (%s, atraso %d)', self.mid, *self.names(), self.kind, self.delay)
+
     def see(self, side, kind, p):
         """Confere uma mensagem; False: nao vai para o outro lado."""
-        if kind == PAD:
-            if len(p) != 12:
-                raise ValueError('controle invalido')
-            n = int.from_bytes(p[:4], 'little')
-            if n == self.got[side]:
-                self.got[side] += 1
-                self.moved[side] = time.monotonic()
-                self.pads[side].append(p[4:])
-                if self.pads[1 - side]:
-                    self.record()
-                if n == 0 and self.got[1 - side]:
-                    self.begun, self.opened = True, time.monotonic()
-                    self.moved = [self.opened] * 2
-                    log.info('partida %s comecou: %s x %s (%s, atraso %d)', self.mid, *self.names(), self.kind, self.delay)
-            elif n > self.got[side]:
-                raise ValueError('faltou um passo')
+        if kind == PAD:                                           # (os inteiros: take)
+            raise ValueError('controle invalido')
         elif kind == HASH and len(p) == 8:
             step, h = struct.unpack('<II', p)
             mine, its = self.hashes[side], self.hashes[1 - side]
@@ -171,8 +239,13 @@ class Match:
         elif kind == VOTE:
             self.hear(side, p)
             return False
-        elif kind == HELLO and side == 0 and not self.hello:
-            self.hello = p
+        elif kind == HELLO:
+            if self.begun:                                        # (o atraso nao muda no meio)
+                return False
+            if side == 0:
+                self.hello = p
+                if len(p) >= 12 and 1 <= (d := int.from_bytes(p[8:12], 'little')) < self.delay:
+                    self.delay = d
         elif kind in (REGION, GO) and side == 0:
             if self.begun or len(self.chunks) > 32:
                 raise ValueError('estado fora de hora')
@@ -264,6 +337,9 @@ class Match:
         """Um jogo que continua conectado mas parou de mandar controles prende o outro: e como se tivesse caido. E uma
         ranqueada nao fica para sempre na escolha dos lutadores."""
         c = self.s.cfg['partida']
+        for conn, t in zip(self.conn, self.heard):
+            if conn and self.start.is_set() and now - t > SILENT_S:
+                conn.abort()
         if self.over or not self.begun or any(self.away):
             return
         still = [now - t > c['parado_s'] for t in self.moved]
@@ -361,15 +437,24 @@ class Match:
         self.chunks.append((time.monotonic(), data))
 
     def record(self):
-        a, b = self.pads[0].pop(0), self.pads[1].pop(0)
-        if self.spec_n >= self.s.cfg['espectadores']['max_passos']:
-            return
-        flags = (a != self.spec_prev[0]) | (b != self.spec_prev[1]) << 1
-        self.spec_buf += bytes((flags,)) + (a if flags & 1 else b'') + (b if flags & 2 else b'')
-        self.spec_prev = [a, b]
-        self.spec_n += 1
-        if self.spec_n % BATCH == 0:
-            self.flush()
+        """Os passos de que ja ha os dois controles."""
+        (one, two), (pa, pb), most = self.pads, self.spec_prev, self.s.cfg['espectadores']['max_passos']
+        n = min(len(one), len(two))
+        for a, b in zip(one[:n], two[:n]):
+            if self.spec_n >= most:
+                break
+            flags = (a != pa) | (b != pb) << 1
+            self.spec_buf.append(flags)
+            if flags & 1:
+                self.spec_buf += a
+            if flags & 2:
+                self.spec_buf += b
+            pa, pb = a, b
+            self.spec_n += 1
+            if self.spec_n % BATCH == 0:
+                self.flush()
+        self.spec_prev = [pa, pb]
+        del one[:n], two[:n]
 
     def flush(self):
         n = self.spec_n % BATCH or BATCH

@@ -20,6 +20,7 @@ Depois do WELCOME, a primeira linha diz para que ela serve:
 import argparse
 import base64
 import asyncio
+import gc
 import logging
 import os
 import re
@@ -61,6 +62,10 @@ class Conn:
 
     def close(self):
         self.w.close()
+
+    def abort(self):
+        """Sem esperar que o que falta mandar saia: do outro lado nao ha ninguem."""
+        self.raw.transport.abort()
 
 
 class Player:
@@ -462,7 +467,7 @@ class Server:
             return
         p.watching = m
         try:
-            conn.write(('GO 2 %s - %d %d %s|%s\n' % (m.mid, m.delay, m.flags() & ~10, *m.names())).encode())
+            conn.write(('GO 2 %s - %d %d %s|%s\n' % (m.mid, m.delay, m.flags() & ~58, *m.names())).encode())
             while await line(conn.r, 10) != 'READY':
                 pass
             conn.write(b'START\n')
@@ -503,7 +508,7 @@ class Server:
             self.matches.pop(m.mid, None)
 
     # ---- o matchmaking
-    def cost(self, a, b, now):
+    def cost(self, a, b, now, known=None):
         """Quanto dois que esperam combinam: menor e melhor; None: ainda nao."""
         c, wait = self.cfg['busca'], now - max(a.since, b.since)
         if a.p is b.p or b.p.pid in a.p.blocked or a.p.pid in b.p.blocked:
@@ -517,7 +522,11 @@ class Server:
             if wait < c['outra_regiao_s'] or a.near or b.near:
                 return None
             cost += c['outra_regiao_custo']
-        ra, rb = self.bank.rating(a.p.pid), self.bank.rating(b.p.pid)
+        known = {} if known is None else known                    # (com a fila cheia, um pedido ao banco por jogador e nao por par)
+        for s in (a, b):
+            if s.p.pid not in known:
+                known[s.p.pid] = self.bank.rating(s.p.pid)
+        ra, rb = known[a.p.pid], known[b.p.pid]
         diff = abs(ra['mmr'] - rb['mmr'])
         if a.kind == 'R':
             if diff > c['janela_mmr'] + c['mmr_por_s'] * wait + (ra['rd'] + rb['rd']) / 4:
@@ -529,10 +538,10 @@ class Server:
         return cost + diff
 
     def matchmake(self):
-        now = time.monotonic()
+        now, known = time.monotonic(), {}
         for kind in 'RC':
             waiting = [s for s in self.queue if s.kind == kind and s.p.rtt and not s.go.done()]
-            pairs = sorted((c, i, k) for i, a in enumerate(waiting) for k, b in enumerate(waiting[:i]) if (c := self.cost(a, b, now)) is not None)
+            pairs = sorted((c, i, k) for i, a in enumerate(waiting) for k, b in enumerate(waiting[:i]) if (c := self.cost(a, b, now, known)) is not None)
             for _, i, k in pairs:
                 a, b = waiting[i], waiting[k]
                 if a in self.queue and b in self.queue:
@@ -542,7 +551,7 @@ class Server:
         for a in [s for s in self.queue if s.kind == 'C' and s.p.rtt]:     # (e as salas abertas, publicas e sem senha)
             for room in self.rooms.values():
                 h = room.seat
-                if room.public and not room.password and room.open() and h.p.rtt and self.cost(h, a, now) is not None:
+                if room.public and not room.password and room.open() and h.p.rtt and self.cost(h, a, now, known) is not None:
                     self.queue.remove(a)
                     room.match = self.pair(h, a, 'C', room.delay, False, room, room.name)
                     break
@@ -589,14 +598,24 @@ class Server:
             m.finish(-1, 'servidor')
 
 
+def copy(source, path):
+    """(noutra thread, por outra conexao: as lutas nao esperam pelo disco)"""
+    a, b = sqlite3.connect(source, timeout=30), sqlite3.connect(path)
+    try:
+        a.backup(b)
+    finally:
+        a.close(), b.close()
+
+
 async def backup(s, folder):
     """Uma copia do banco por dia, sete guardadas."""
     while True:
         path = os.path.join(folder, 'copia-%d.db' % (time.time() // 86400 % 7))
         if not os.path.exists(path) or time.time() - os.path.getmtime(path) > 86400:
-            to = sqlite3.connect(path)
-            s.bank.db.backup(to)
-            to.close()
+            try:
+                await asyncio.get_running_loop().run_in_executor(None, copy, os.path.join(folder, 'online.db'), path)
+            except sqlite3.Error:
+                log.exception('a copia do banco falhou')
         await asyncio.sleep(3600)
 
 
@@ -612,6 +631,7 @@ async def main():
     os.makedirs(a.dados, exist_ok=True)
     s, port = Server(cfg, os.path.join(a.dados, 'online.db')), a.port or cfg['porta']
     server = await asyncio.start_server(s.client, a.bind, port, limit=CHUNK)
+    gc.freeze()                                                   # (o que fica para sempre nao e olhado de novo a cada limpeza)
     stop = asyncio.Event()
     try:
         for n in (signal.SIGTERM, signal.SIGINT):
