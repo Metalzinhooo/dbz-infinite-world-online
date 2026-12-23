@@ -122,6 +122,7 @@ typedef struct DState {
     uint8_t date;            /* the destination alpha test: 0 off, 1 pass where the frame's alpha is under 0x80, 2 at or over it */
     uint8_t fge, fog_r, fog_g, fog_b;
     uint8_t mask_r, mask_g, mask_b, mask_a;
+    uint8_t magic;           /* an energy attack's colour (k_magic, skins.h; gs_core.c's 0x7E) */
     uint16_t sx0, sx1, sy0, sy1;
 } DState;
 
@@ -707,7 +708,7 @@ extern int tex_patch_decoded(uint32_t *px, uint32_t tw, uint32_t th);
 extern uint32_t skin_variant(uint64_t hash, uint32_t v);   /* (runtime/skins.c) */
 static int texture_slot(uint64_t t0, uint64_t texa) {
     uint32_t sv = (uint32_t)(texa >> 16) & 0x7FFF;   /* (the skin it is read for: gs_core.c's 0x7D) */
-    texa &= ~0x7FFF0000ull;
+    texa &= ~0xFF007FFF0000ull;
     uint32_t tbp = t0 & 0x3FFF, tbw = (t0 >> 14) & 0x3F, psm = (t0 >> 20) & 0x3F;
     uint32_t tw = 1u << ((t0 >> 26) & 15), th = 1u << ((t0 >> 30) & 15), cbp = (t0 >> 37) & 0x3FFF;
     if (tw > 1024) tw = 1024;
@@ -822,7 +823,8 @@ static int texture_slot(uint64_t t0, uint64_t texa) {
 #ifdef IW_THOR
     if (bits <= 8) {   /* (runtime/skins.c) */
         extern void skin_texture(uint64_t hash, uint32_t v, uint32_t *px, uint32_t w, uint32_t h);
-        if (sv) skin_texture(upload, sv, o->pixels, tw, th);
+        extern int skin_large(uint32_t v, uint32_t **px, uint32_t *w, uint32_t *h);
+        if (sv && !skin_large(sv, &o->pixels, &o->w, &o->h)) skin_texture(upload, sv, o->pixels, tw, th);
     }
     if (bits == 8 && tw == 512 && th == 256 && Gs_TextureUploadHash(t0) == 0xf7e0957ebd7f8bddull) {
         /* (Budokai 4's title: a picture the mod emptied, its colour left to whatever palette was there before) */
@@ -1009,6 +1011,7 @@ static void state_for(int ctx, DState *d) {
         d->fbw = 1;
     }
     d->tex = -1;
+    d->magic = (uint8_t)(gGs.texa >> 40);
     d->tsu = d->tsv = 1.0f;
     if ((prim >> 4) & 1) {   /* TME */
         uint32_t tbp = tex0 & 0x3FFF;
@@ -1120,6 +1123,8 @@ static void state_for(int ctx, DState *d) {
     d->sx1 = (uint16_t)((sc >> 16) & 0x7FF);
     d->sy0 = (uint16_t)((sc >> 32) & 0x7FF);
     d->sy1 = (uint16_t)((sc >> 48) & 0x7FF);
+    if (d->magic & 0x80)     /* (of an effect only its light: what is added to the picture) */
+        d->magic = d->abe && !d->ba && d->bb == 2 && d->bd == 1 ? d->magic & 0x7F : 0;
 }
 
 /* The draw states worked out before, by the registers they come from: the VU1 programs switch between a few
@@ -3280,6 +3285,9 @@ static const char *k_fs_var =
     "uniform float u_fix;\n"
     "uniform vec4 u_fog;\n"
     "uniform highp vec2 u_tsz;\n"
+    "#if MAGIC\n"
+    "uniform vec3 u_magic, u_heart;\n"
+    "#endif\n"
     "#if HALF\n"
     "#define CV4 half4\n"
     "#define CV3 half3\n"
@@ -3344,6 +3352,10 @@ static const char *k_fs_var =
     "#endif\n"
     "#if FIX\n"
     "  c.a = CF(u_fix);\n"
+    "#endif\n"
+    "#if MAGIC\n"   /* an energy attack in a colour of ours: as bright; what was coloured in the edge's, what was white in the heart's */
+    "  CV3 me = min(c.rgb, CV3(1.0)); CF mh = max(me.r, max(me.g, me.b)); CF ml = min(me.r, min(me.g, me.b));\n"
+    "  c.rgb = mix(CV3(u_heart), CV3(u_magic), clamp((mh - ml) / max(mh, CF(0.004)) * CF(1.35), CF(0.0), CF(1.0))) * mh;\n"
     "#endif\n"
     "#if PREMUL\n"
     "  c.rgb *= min(c.a, CF(1.0));\n"
@@ -3694,16 +3706,16 @@ static struct {
 /* the programs: the general one and the variants (made when first wanted; one that does not build is not tried
    again and the general one stands in), each with its uniforms' locations and the values last given them */
 enum { U_TEXTURED, U_TSCALE, U_TFX, U_TCC, U_ATE, U_ATST, U_AREF, U_FIX, U_FOG, U_XY, U_OFS, U_HV, U_TEX, U_CMUL, U_TSZ, U_ATV,
-       U_M0, U_M1, U_M2, U_M3, U_L0, U_NK, U_NC, U_NFOG, U_L1, U_L2, U_L3, NU };
+       U_M0, U_M1, U_M2, U_M3, U_L0, U_NK, U_NC, U_NFOG, U_L1, U_L2, U_L3, U_MAGIC, U_HEART, NU };
 static const char *const k_unames[NU] = {"u_textured", "u_tscale", "u_tfx", "u_tcc", "u_ate", "u_atst", "u_aref",
                                          "u_fix", "u_fog", "u_xy", "u_ofs", "u_hv", "u_tex", "u_cmul", "u_tsz", "u_atv",
-                                         "u_m0", "u_m1", "u_m2", "u_m3", "u_l0", "u_nk", "u_nc", "u_nfog", "u_l1", "u_l2", "u_l3"};
+                                         "u_m0", "u_m1", "u_m2", "u_m3", "u_l0", "u_nk", "u_nc", "u_nfog", "u_l1", "u_l2", "u_l3", "u_magic", "u_heart"};
 typedef struct Prog { GLuint p; int st; GLint loc[NU]; float u[NU][4]; } Prog;
 /* PV_BOX1: every vertex of the draw has its box (2D, q 1: the coordinates clamped, not divided); PV_BOX2: none has
    (divided, not clamped); neither: some have (both, as the general one) */
 /* (both bits, PV_BOX3: q 1 everywhere and no box: the coordinates as they come, a read the GPU starts itself);
    PV_FIX: the alpha a fixed value (ALPHA.C 2); PV_SHARP: a 2D draw's nearest texels read sharp (sharp_2d) */
-enum { PV_TEX = 1, PV_TFX = 2, PV_TCC = 8, PV_FOG = 16, PV_ATE = 32, PV_BOX1 = 64, PV_BOX2 = 128, PV_BOX3 = 192, PV_FIX = 256, PV_PREMUL = 512, PV_SHARP = 1024, NPV = 2048 };
+enum { PV_TEX = 1, PV_TFX = 2, PV_TCC = 8, PV_FOG = 16, PV_ATE = 32, PV_BOX1 = 64, PV_BOX2 = 128, PV_BOX3 = 192, PV_FIX = 256, PV_PREMUL = 512, PV_SHARP = 1024, PV_MAGIC = 2048, NPV = 4096 };
 static int s_fs_half = -1, s_fs_box = -1;   /* IW_FS_HALF=1: colours in half precision; IW_FS_BOX=0: no box variants */
 static Prog s_uber, s_var[NPV];
 static Prog *s_curp;
@@ -3783,12 +3795,12 @@ static Prog *prog_for_nat(int nk, int key) {
 }
 /* the fragment program's source for a variant */
 static const char *fs_src_for(int key) {
-    static char src[4096];
+    static char src[6144];
     int box = (key & PV_BOX3) == PV_BOX3 ? 3 : key & PV_BOX1 ? 1 : key & PV_BOX2 ? 2 : 0;
-    snprintf(src, sizeof src, "%s#define TEX %d\n#define TFX %d\n#define TCC %d\n#define FOG %d\n#define ATE %d\n#define BOX %d\n#define HALF %d\n#define FIX %d\n#define PREMUL %d\n#define SHARP %d\n#define MIPB %d\n#define MIPBIAS %.2f\n%s",
+    snprintf(src, sizeof src, "%s#define TEX %d\n#define TFX %d\n#define TCC %d\n#define FOG %d\n#define ATE %d\n#define BOX %d\n#define HALF %d\n#define FIX %d\n#define PREMUL %d\n#define SHARP %d\n#define MIPB %d\n#define MIPBIAS %.2f\n#define MAGIC %d\n%s",
              key & PV_SHARP ? k_deriv_ext : "",
              key & PV_TEX ? 1 : 0, (key / PV_TFX) & 3, key & PV_TCC ? 1 : 0, key & PV_FOG ? 1 : 0, key & PV_ATE ? 1 : 0, box,
-             s_fs_half > 0, key & PV_FIX ? 1 : 0, key & PV_PREMUL ? 1 : 0, key & PV_SHARP ? 1 : 0, mip_bias() != 0.0f, mip_bias(), k_fs_var);
+             s_fs_half > 0, key & PV_FIX ? 1 : 0, key & PV_PREMUL ? 1 : 0, key & PV_SHARP ? 1 : 0, mip_bias() != 0.0f, mip_bias(), key & PV_MAGIC ? 1 : 0, k_fs_var);
     return src;
 }
 /* the program for a draw state: its variant, or the general one */
@@ -4031,6 +4043,33 @@ static void gc_u4(int k, float x, float y, float z, float w) {
         P->u[k][0] = x; P->u[k][1] = y; P->u[k][2] = z; P->u[k][3] = w;
         if (P->loc[k] != -1) glUniform4f(P->loc[k], x, y, z, w);
     }
+}
+/* an energy attack's colours; the rainbow's go round, its edge a third of a turn ahead of its heart */
+static void magic_uniforms(int magic) {
+    const MagicLook *l = &k_magic[magic > MAGICS ? 0 : magic];
+    if (magic > 16) {                                /* the game's own aura on one who wears an aura of ours (skins.h) */
+        const AuraLook *a = &k_aura[magic - 16];
+        if (a->hue <= 0) {
+            gc_u3(U_MAGIC, a->c[1][0], a->c[1][1], a->c[1][2]);
+            gc_u3(U_HEART, (a->c[1][0] + a->c[2][0]) * 0.5f, (a->c[1][1] + a->c[2][1]) * 0.5f, (a->c[1][2] + a->c[2][2]) * 0.5f);
+            return;
+        }
+    } else if (magic != MAGIC_RAINBOW) {
+        gc_u3(U_MAGIC, l->edge[0], l->edge[1], l->edge[2]);
+        gc_u3(U_HEART, l->heart[0], l->heart[1], l->heart[2]);
+        return;
+    }
+    float c[2][3];
+    const float turn = (float)(rt_now_us() % 1400000ull) / 1400000.0f;
+    for (int k = 0; k < 2; k++)
+        for (int i = 0; i < 3; i++) {
+            float x = turn + (float)i / 3.0f + (k ? 0.33f : 0.0f);
+            x = fabsf((x - floorf(x)) * 6.0f - 3.0f) - 1.0f;
+            x = x < 0 ? 0 : x > 1 ? 1 : x;
+            c[k][i] = k ? 0.72f + 0.28f * x : 0.06f + 0.94f * x;
+        }
+    gc_u3(U_MAGIC, c[0][0], c[0][1], c[0][2]);
+    gc_u3(U_HEART, c[1][0], c[1][1], c[1][2]);
 }
 /* the alpha test's uniforms: ATST / AREF for the general program, the interval for the variants (k_fs_var) */
 static void gc_atest(int atst, int aref) {
@@ -5752,6 +5791,8 @@ static void draw_list(List *L) {
                     key |= PV_FIX;
                 if (date_mode(d) == 2)
                     key |= PV_PREMUL;
+                if (d->magic && (d->magic <= MAGICS || (d->magic > 16 && d->magic <= 16 + AURAS)))
+                    key |= PV_MAGIC;
                 sharp = 0;
                 if ((key & PV_BOX3) == PV_BOX1 && d->tex >= 0 && !d->linear && sharp_2d() && prog_for(key | PV_SHARP) == &s_var[key | PV_SHARP]) {
                     key |= PV_SHARP;
@@ -5765,6 +5806,7 @@ static void draw_list(List *L) {
                     nat_bad = 0;
                     use_prog(prog_for(key));
                 }
+                if (key & PV_MAGIC) magic_uniforms(d->magic);
 #ifdef IW_PC_DEBUG
                 s_draw_key = key;
 #endif

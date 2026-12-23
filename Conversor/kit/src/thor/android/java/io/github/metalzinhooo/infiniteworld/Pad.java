@@ -3,6 +3,7 @@ package io.github.metalzinhooo.infiniteworld;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
@@ -213,6 +214,21 @@ final class Pad extends View {
     private int tint(int color, float a) { return color & 0xFFFFFF | Math.round((color >>> 24) * a * alpha) << 24; }
     private void fill(int color, float a) { p.setShader(null); p.setStyle(Paint.Style.FILL); p.setColor(tint(color, a)); }
     private void line(int color, float a, float w) { p.setShader(null); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(w); p.setStrokeJoin(Paint.Join.ROUND); p.setStrokeCap(Paint.Cap.ROUND); p.setColor(tint(color, a)); }
+    /* a color on the way to another (both opaque) */
+    private static int mix(int a, int b, float t) {
+        int r = 0xFF000000;
+        for (int at = 0; at <= 16; at += 8) r |= Math.round((a >> at & 255) * (1 - t) + (b >> at & 255) * t) << at;
+        return r;
+    }
+    /* what is painted next comes from this gradient (its colors are tinted already) */
+    private void paint(Shader sh) { p.setStyle(Paint.Style.FILL); p.setColor(0xFF000000); p.setShader(sh); }
+    private void down(float top, float bottom, int c0, int c1) { paint(new LinearGradient(0, top, 0, bottom, c0, c1, Shader.TileMode.CLAMP)); }
+    /* a soft round light or shadow: full up to "from" of the radius, gone at its edge */
+    private void halo(Canvas c, float x, float y, float r, float from, int color, float a) {
+        paint(new RadialGradient(x, y, r, new int[] {tint(color, a), tint(color, a), tint(color, 0)}, new float[] {0, from, 1}, Shader.TileMode.CLAMP));
+        c.drawCircle(x, y, r, p);
+    }
+    private void pill(Canvas c, float x, float y, float w, float h) { c.drawRoundRect(x - w, y - h, x + w, y + h, h, h, p); }
 
     @Override protected void onDraw(Canvas c) {
         float was = alpha;
@@ -222,16 +238,7 @@ final class Pad extends View {
             if (k.off && edit == null) continue;
             if (k.off) alpha = .22f;
             boolean on = (held & k.bit) != 0;
-            boolean face = (k.bit & 0xf0) != 0;
-            float r = on ? k.r * 1.08f : k.r;
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(tint(0xFF000000, 1));
-            p.setShader(new RadialGradient(k.x, k.y - r * .35f, r * 1.35f, on ? tint(k.color, .95f) : tint(0xFF2B3D66, .72f), on ? tint(k.color, .45f) : tint(0xFF0A1024, .72f), Shader.TileMode.CLAMP));
-            c.drawCircle(k.x, k.y, r, p);
-            line(k.color, 1, r * .07f);
-            c.drawCircle(k.x, k.y, r * .95f, p);
-            if (face) { icon(c, k, r * .58f, on); mark(c, k, r); }
-            else text(c, k.name, k.x, k.y + r * (k.name.length() > 2 ? .13f : .25f), r * (k.name.length() > 2 ? .42f : .72f), 0xFFFFFFFF);
+            if ((k.bit & 0xf0) != 0) orb(c, k, on); else cap(c, k, on);
             alpha = edit != null ? Math.max(was, .45f) : was;
         }
         if (ball.off) alpha = .22f;
@@ -239,145 +246,182 @@ final class Pad extends View {
         alpha = was;
         if (edit != null && chosen != null) {
             line(0xFFFFFFFF, 1 / Math.max(.01f, alpha), getHeight() * .006f);
-            p.setColor(0xFFFFFFFF);
             c.drawCircle(chosen.x, chosen.y, chosen.r * 1.12f, p);
         }
+    }
+    /* one of the four of the fight: a ball of colored glass in a ring of metal */
+    private void orb(Canvas c, Key k, boolean on) {
+        float x = k.x, y = k.y, r = on ? k.r * .96f : k.r;
+        if (on) halo(c, x, y, r * 1.45f, .66f, k.color, .85f);
+        else halo(c, x, y + r * .1f, r * 1.2f, .78f, 0xFF000000, .45f);
+        down(y - r, y + r, tint(mix(k.color, 0xFFFFFFFF, .65f), 1), tint(mix(k.color, 0xFF000000, .45f), 1));
+        c.drawCircle(x, y, r, p);
+        fill(0xFF0A1024, .9f);
+        c.drawCircle(x, y, r * .87f, p);
+        int light = mix(k.color, 0xFFFFFFFF, on ? .55f : .05f), mid = mix(k.color, 0xFF0A1024, on ? 0 : .24f), deep = mix(k.color, 0xFF0A1024, on ? .35f : .62f);
+        float a = on ? 1 : .94f;
+        paint(new RadialGradient(x, y + r * .38f, r * 1.3f, new int[] {tint(light, a), tint(mid, a), tint(deep, a)}, new float[] {0, .5f, 1}, Shader.TileMode.CLAMP));
+        c.drawCircle(x, y, r * .83f, p);
+        down(y - r * .8f, y - r * .12f, tint(0xFFFFFFFF, .5f), tint(0xFFFFFFFF, .02f));      /* the shine on the glass */
+        c.drawRoundRect(x - r * .56f, y - r * .78f, x + r * .56f, y - r * .12f, r * .56f, r * .33f, p);
+        c.save();
+        c.translate(x, words ? y - r * .12f : y);
+        float s = r * (words ? .46f : .54f);
+        if (k.bit == SQUARE) fist(c, s);
+        else if (k.bit == TRIANGLE) kick(c, s);
+        else if (k.bit == CIRCLE) ki(c, s, on);
+        else dodge(c, s);
+        c.restore();
+        if (words) text(c, k.what, x, y + r * .62f, r * .23f, 0xFFFFFFFF);
+        mark(c, k, r);
+    }
+    /* the others: a flat cap, longer than it is tall */
+    private void cap(Canvas c, Key k, boolean on) {
+        float x = k.x, y = k.y, r = on ? k.r * .95f : k.r;
+        boolean small = k.name.length() > 2;
+        float w = r * (small ? 1.3f : 1.12f), h = r * (small ? .66f : .76f);
+        fill(0xFF000000, .28f);
+        pill(c, x, y + r * .14f, w, h);
+        if (on) { line(k.color, .45f, r * .22f); pill(c, x, y, w + r * .07f, h + r * .07f); p.setStyle(Paint.Style.STROKE); }
+        down(y - h, y + h, tint(mix(k.color, 0xFFFFFFFF, .6f), 1), tint(mix(k.color, 0xFF000000, .45f), 1));
+        pill(c, x, y, w, h);
+        float in = r * .1f;
+        down(y - h, y + h, tint(on ? mix(k.color, 0xFFFFFFFF, .3f) : 0xFF3A4668, .94f), tint(on ? mix(k.color, 0xFF000000, .25f) : 0xFF0C1226, .94f));
+        pill(c, x, y, w - in, h - in);
+        down(y - h + in, y, tint(0xFFFFFFFF, .3f), tint(0xFFFFFFFF, 0));
+        pill(c, x, y - h * .38f, w - in * 2.6f, h * .36f);
+        float size = r * (small ? .42f : .74f);
+        text(c, k.name, x, y + size * .35f, size, on ? 0xFFFFFFFF : mix(k.color, 0xFFFFFFFF, .7f));
     }
     private void text(Canvas c, String t, float x, float y, float size, int color) {
         p.setTextSize(size);
         p.setTextAlign(Paint.Align.CENTER);
         p.setFakeBoldText(true);
-        line(0xFF000000, .7f, size * .16f);
+        line(0xFF0A1024, .85f, size * .2f);
         c.drawText(t, x, y, p);
         fill(color, 1);
         c.drawText(t, x, y, p);
     }
-    /* the PS2's own sign and the word, small, on the button's rim */
+    /* the PS2's own sign, small, on the button's ring */
     private void mark(Canvas c, Key k, float r) {
-        float ox = k.x + (k.bit == CIRCLE ? .78f : k.bit == SQUARE ? -.78f : .62f) * r, oy = k.y - (k.bit == TRIANGLE ? .74f : k.bit == CROSS ? -.74f : .7f) * r, s = r * .155f;
+        float ox = k.x + (k.bit == SQUARE ? -.71f : .71f) * r, oy = k.y + (k.bit == CROSS ? .71f : -.71f) * r, s = r * .12f;
         fill(0xFF0A1024, 1);
-        c.drawCircle(ox, oy, r * .27f, p);
-        line(k.color, 1, r * .06f);
-        c.drawCircle(ox, oy, r * .27f, p);
+        c.drawCircle(ox, oy, r * .23f, p);
+        line(mix(k.color, 0xFFFFFFFF, .25f), 1, r * .055f);
         path.reset();
         if (k.bit == SQUARE) c.drawRect(ox - s * .85f, oy - s * .85f, ox + s * .85f, oy + s * .85f, p);
         else if (k.bit == CIRCLE) c.drawCircle(ox, oy, s, p);
         else if (k.bit == TRIANGLE) { path.moveTo(ox, oy - s * 1.1f); path.lineTo(ox + s, oy + s * .65f); path.lineTo(ox - s, oy + s * .65f); path.close(); c.drawPath(path, p); }
         else { c.drawLine(ox - s * .8f, oy - s * .8f, ox + s * .8f, oy + s * .8f, p); c.drawLine(ox + s * .8f, oy - s * .8f, ox - s * .8f, oy + s * .8f, p); }
-        if (words) text(c, k.what, k.x, k.y + r * .8f, r * .24f, 0xFFFFFFFF);
     }
-    private void icon(Canvas c, Key k, float s, boolean on) {
-        float x = k.x, y = k.y - s * .22f;
-        int ink = 0xFF141A2E, skin = on ? 0xFFFFFFFF : 0xFFFFE2BD;
+    /* The four drawings share one way: a white shape with a dark edge. The edge goes first, under all the parts. */
+    private static final int INK = 0xFF0A1024, BONE = 0xFFFFF8EC;
+    private void pass(int pass, float s) { if (pass == 0) line(INK, 1, s * .24f); else down(-s, s, tint(0xFFFFFFFF, 1), tint(0xFFFFDFAE, 1)); }
+    /* a fist coming, seen from the front */
+    private void fist(Canvas c, float s) {
+        line(0xFFFFE27A, 1, s * .11f);                             /* the air it hits */
+        for (int i = 0; i < 5; i++) {
+            double a = Math.PI * (1.18 + i * .16);
+            float x = (float) Math.cos(a), y = (float) Math.sin(a);
+            c.drawLine(x * s * 1.02f, y * s * .98f, x * s * 1.3f, y * s * 1.24f, p);
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            pass(pass, s);
+            for (int i = 0; i < 4; i++) {                          /* the fingers */
+                float x = -s * .8f + i * s * .4f, y = i == 1 || i == 2 ? -s * .66f : -s * .56f;
+                c.drawRoundRect(x, y, x + s * .4f, s * .16f, s * .19f, s * .19f, p);
+            }
+            c.drawRoundRect(-s * .78f, -s * .16f, s * .78f, s * .58f, s * .26f, s * .26f, p);      /* the hand */
+            c.drawRoundRect(-s * .46f, s * .62f, s * .5f, s * .94f, s * .1f, s * .1f, p);          /* the wrist */
+        }
+        line(INK, .8f, s * .08f);
+        for (int i = 1; i < 4; i++) c.drawLine(-s * .8f + i * s * .4f, -s * .46f, -s * .8f + i * s * .4f, -s * .04f, p);
+        c.drawRoundRect(-s * .58f, s * .08f, s * .34f, s * .38f, s * .15f, s * .15f, p);           /* the thumb */
+    }
+    /* a boot, toe first, and the air behind it */
+    private void kick(Canvas c, float s) {
+        line(0xFFFFFFFF, .9f, s * .11f);
+        c.drawLine(-s * 1.25f, -s * .2f, -s * .88f, -s * .2f, p);
+        c.drawLine(-s * 1.3f, s * .2f, -s * .8f, s * .2f, p);
+        c.drawLine(-s * 1.1f, s * .6f, -s * .78f, s * .6f, p);
         c.save();
-        c.translate(x, y);
-        if (k.bit == SQUARE) fist(c, s, skin, ink);
-        else if (k.bit == TRIANGLE) kick(c, s, skin, ink);
-        else if (k.bit == CIRCLE) ki(c, s, on);
-        else dodge(c, s, skin, ink);
+        c.rotate(-22, 0, 0);
+        for (int pass = 0; pass < 2; pass++) {
+            pass(pass, s);
+            path.reset();
+            path.moveTo(-s * .56f, -s * .86f); path.lineTo(s * .2f, -s * .86f); path.lineTo(s * .18f, -s * .16f);
+            path.quadTo(s * .3f, s * .08f, s * .7f, s * .14f); path.quadTo(s * 1.16f, s * .24f, s * 1.12f, s * .66f);
+            path.lineTo(-s * .5f, s * .66f); path.quadTo(-s * .66f, s * .62f, -s * .62f, s * .34f); path.close();
+            c.drawPath(path, p);
+        }
+        line(0xFF2F6BD8, 1, s * .17f);                              /* the boot's top and sole */
+        c.drawLine(-s * .48f, -s * .66f, s * .12f, -s * .66f, p);
+        c.drawLine(-s * .52f, s * .55f, s * 1.0f, s * .55f, p);
         c.restore();
     }
-    /* a fist coming, seen from the front */
-    private void fist(Canvas c, float s, int skin, int ink) {
-        line(0xFFFFE27A, .95f, s * .1f);                             /* the air it hits */
-        for (int i = 0; i < 7; i++) {
-            double a = Math.PI * (1.08 + i * .14);
-            float x = (float) Math.cos(a), y = (float) Math.sin(a);
-            c.drawLine(x * s * .98f, y * s * .88f, x * s * 1.2f, y * s * 1.1f, p);
-        }
-        for (int pass = 0; pass < 2; pass++) {
-            if (pass == 0) fill(0xFF2F6BD8, 1); else line(ink, 1, s * .1f);
-            c.drawRoundRect(-s * .42f, s * .4f, s * .46f, s * .84f, s * .1f, s * .1f, p);          /* the wrist band */
-        }
-        for (int pass = 0; pass < 2; pass++) {
-            if (pass == 0) fill(skin, 1); else line(ink, 1, s * .1f);
-            c.drawRoundRect(-s * .76f, -s * .2f, s * .74f, s * .56f, s * .24f, s * .24f, p);       /* the hand */
-        }
-        for (int i = 0; i < 4; i++)                                  /* the fingers */
-            for (int pass = 0; pass < 2; pass++) {
-                if (pass == 0) fill(skin, 1); else line(ink, 1, s * .1f);
-                float x = -s * .8f + i * s * .4f, y = i == 1 || i == 2 ? -s * .62f : -s * .54f;
-                c.drawRoundRect(x, y, x + s * .4f, s * .16f, s * .17f, s * .17f, p);
-            }
-        for (int pass = 0; pass < 2; pass++) {
-            if (pass == 0) fill(skin, 1); else line(ink, 1, s * .1f);
-            c.drawRoundRect(-s * .62f, s * .06f, s * .3f, s * .38f, s * .16f, s * .16f, p);        /* the thumb */
-        }
-    }
-    /* somebody kicking, the leg straight out */
-    private void kick(Canvas c, float s, int skin, int ink) {
-        line(0xFFFFFFFF, .85f, s * .09f);
-        path.reset(); path.moveTo(s * .2f, s * .92f); path.quadTo(s * .98f, s * .78f, s * 1.08f, s * .12f);
-        c.drawPath(path, p);
-        for (int pass = 0; pass < 2; pass++) {
-            float w = s * (pass == 0 ? .46f : .28f);
-            line(pass == 0 ? ink : skin, 1, w * .8f);                /* the arms */
-            path.reset(); path.moveTo(-s * .5f, -s * .2f); path.lineTo(-s * .9f, s * .1f); path.moveTo(-s * .5f, -s * .2f); path.lineTo(-s * .12f, -s * .5f);
-            c.drawPath(path, p);
-            line(pass == 0 ? ink : 0xFFF2762E, 1, w);                /* the body, the legs */
-            path.reset(); path.moveTo(-s * .48f, -s * .18f); path.lineTo(-s * .2f, s * .24f); path.lineTo(s * .52f, -s * .16f);
-            path.moveTo(-s * .2f, s * .24f); path.lineTo(-s * .34f, s * .62f);
-            c.drawPath(path, p);
-        }
-        for (int pass = 0; pass < 2; pass++) {
-            line(pass == 0 ? ink : 0xFF2F6BD8, 1, s * (pass == 0 ? .5f : .32f));     /* the boots */
-            path.reset(); path.moveTo(s * .6f, -s * .21f); path.lineTo(s * .88f, -s * .37f); path.lineTo(s * .84f, -s * .62f);
-            path.moveTo(-s * .36f, s * .74f); path.lineTo(-s * .4f, s * .9f); path.lineTo(-s * .16f, s * .92f);
-            c.drawPath(path, p);
-            fill(pass == 0 ? ink : skin, 1);
-            c.drawCircle(-s * .66f, -s * .62f, s * (pass == 0 ? .33f : .25f), p);
-        }
-    }
+    /* a ball of ki, with its flames */
     private void ki(Canvas c, float s, boolean on) {
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(tint(0xFF000000, 1));
-        p.setShader(new RadialGradient(0, 0, s * 1.15f, new int[] {tint(0xFFFFFFFF, 1), tint(0xFFBFF4FF, 1), tint(0xFF3CB4FF, .9f), tint(0xFF2468FF, 0)}, new float[] {0, .35f, .68f, 1}, Shader.TileMode.CLAMP));
-        c.drawCircle(0, 0, s * 1.15f, p);
-        line(0xFFDFF8FF, 1, s * .08f);
-        for (int i = 0; i < 8; i++) {
-            float a = (float) (i * Math.PI / 4 + (on ? .2 : 0)), q = i % 2 == 0 ? 1.14f : .98f;
-            c.drawLine((float) Math.cos(a) * s * .82f, (float) Math.sin(a) * s * .82f, (float) Math.cos(a) * s * q, (float) Math.sin(a) * s * q, p);
+        halo(c, 0, 0, s * 1.35f, .35f, 0xFF7FE4FF, .9f);
+        path.reset();
+        for (int i = 0; i < 20; i++) {
+            double a = i * Math.PI / 10 + (on ? .16 : 0);
+            float q = s * (i % 2 == 0 ? i % 4 == 0 ? 1.2f : .98f : .68f), x = (float) Math.cos(a) * q, y = (float) Math.sin(a) * q;
+            if (i == 0) path.moveTo(x, y); else path.lineTo(x, y);
         }
+        path.close();
+        line(INK, .8f, s * .2f);
+        c.drawPath(path, p);
+        paint(new RadialGradient(0, 0, s * 1.2f, new int[] {tint(0xFFFFFFFF, 1), tint(0xFFBFF4FF, 1), tint(0xFF2F8CFF, 1)}, new float[] {0, .5f, 1}, Shader.TileMode.CLAMP));
+        c.drawPath(path, p);
+        fill(0xFFFFFFFF, 1);
+        c.drawCircle(0, 0, s * .42f, p);
     }
-    /* somebody leaning out of the way, two pale images of them left behind */
-    private void dodge(Canvas c, float s, int skin, int ink) {
-        for (int i = 2; i >= 0; i--) {
-            float o = -s * .42f * i + s * .3f, a = i == 0 ? 1 : i == 1 ? .5f : .26f;
-            int col = i == 0 ? 0xFFF2762E : 0xFF9CC8FF;
-            for (int pass = i == 0 ? 0 : 1; pass < 2; pass++) {
-                line(pass == 0 ? ink : col, a, s * (pass == 0 ? .42f : .26f));
-                path.reset();
-                path.moveTo(o + s * .3f, -s * .22f); path.quadTo(o + s * .05f, s * .02f, o - s * .02f, s * .3f);      /* the body */
-                path.lineTo(o + s * .3f, s * .56f); path.lineTo(o + s * .16f, s * .9f);
-                path.moveTo(o - s * .02f, s * .3f); path.lineTo(o - s * .3f, s * .6f); path.lineTo(o - s * .56f, s * .84f);
-                path.moveTo(o + s * .26f, -s * .14f); path.lineTo(o + s * .6f, s * .06f);
+    /* gone in a step: two arrows, and the pale one left behind */
+    private void dodge(Canvas c, float s) {
+        for (int i = 0; i < 3; i++) {
+            float o = -s * .92f + i * s * .62f;
+            path.reset();
+            path.moveTo(o, -s * .72f); path.lineTo(o + s * .34f, -s * .72f); path.lineTo(o + s * 1f, 0); path.lineTo(o + s * .34f, s * .72f);
+            path.lineTo(o, s * .72f); path.lineTo(o + s * .62f, 0); path.close();
+            if (i == 0) { fill(0xFFCFE4FF, .4f); c.drawPath(path, p); continue; }
+            for (int pass = 0; pass < 2; pass++) {
+                if (i == 1 && pass == 0) line(INK, 1, s * .2f); else if (pass == 0) line(INK, 1, s * .24f); else pass(1, s);
                 c.drawPath(path, p);
-                fill(pass == 0 ? ink : i == 0 ? skin : col, a);
-                c.drawCircle(o + s * .5f, -s * .56f, s * (pass == 0 ? .31f : .23f), p);
             }
         }
     }
     private void stick(Canvas c) {
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(tint(0xFF000000, 1));
-        p.setShader(new RadialGradient(cx, cy, cr * 1.1f, tint(0xFF2B3D66, .5f), tint(0xFF0A1024, .6f), Shader.TileMode.CLAMP));
+        halo(c, cx, cy + cr * .05f, cr * 1.14f, .84f, 0xFF000000, .4f);
+        down(cy - cr, cy + cr, tint(0xFFFFE9A8, .95f), tint(0xFF9A6410, .95f));      /* the ring of gold */
         c.drawCircle(cx, cy, cr, p);
-        line(0xFFFFC43D, .9f, cr * .035f);
-        c.drawCircle(cx, cy, cr, p);
+        fill(0xFF0A1024, .75f);
+        c.drawCircle(cx, cy, cr * .93f, p);
+        paint(new RadialGradient(cx, cy, cr * .9f, new int[] {tint(0xFF3A5590, .7f), tint(0xFF1B2A52, .7f), tint(0xFF0A1024, .7f)}, new float[] {0, .6f, 1}, Shader.TileMode.CLAMP));
+        c.drawCircle(cx, cy, cr * .9f, p);
+        line(0xFFFFC43D, .3f, cr * .018f);
+        c.drawCircle(cx, cy, cr * .55f, p);
         for (int i = 0; i < 4; i++) {
-            int bit = new int[] {UP, RIGHT, DOWN, LEFT}[i];
+            boolean on = (held & new int[] {UP, RIGHT, DOWN, LEFT}[i]) != 0;
             c.save();
             c.rotate(90 * i, cx, cy);
+            if (on) halo(c, cx, cy - cr * .72f, cr * .3f, .2f, 0xFFFFC43D, .9f);
             path.reset();
-            path.moveTo(cx, cy - cr * .86f); path.lineTo(cx + cr * .15f, cy - cr * .64f); path.lineTo(cx - cr * .15f, cy - cr * .64f); path.close();
-            fill((held & bit) != 0 ? 0xFFFFFFFF : 0xFFFFC43D, (held & bit) != 0 ? 1 : .75f);
+            path.moveTo(cx - cr * .17f, cy - cr * .65f); path.lineTo(cx, cy - cr * .8f); path.lineTo(cx + cr * .17f, cy - cr * .65f);
+            line(on ? 0xFFFFFFFF : 0xFFFFD46B, on ? 1 : .9f, cr * .07f);
             c.drawPath(path, p);
             c.restore();
         }
-        ball(c, p, path, cx + dx, cy + dy, cr * .38f, alpha);
+        float x = cx + dx, y = cy + dy, k = cr * .4f;
+        halo(c, x, y + k * .18f, k * 1.3f, .7f, 0xFF000000, .55f);
+        ball(c, p, path, x, y, k, alpha);
+        down(y - k * .92f, y - k * .2f, tint(0xFFFFFFFF, .65f), tint(0xFFFFFFFF, 0));
+        c.drawRoundRect(x - k * .58f, y - k * .9f, x + k * .58f, y - k * .22f, k * .58f, k * .34f, p);
     }
     /** the four-star ball */
-    static void ball(Canvas c, Paint p, Path path, float x, float y, float k, float a) {
+    private static final float[][] STARS = {{0, 0}, {-.3f, .05f, .3f, -.05f}, {0, -.3f, -.3f, .22f, .3f, .22f}, {-.26f, -.24f, .26f, -.24f, -.26f, .28f, .26f, .28f},
+        {0, -.42f, .42f, -.08f, .26f, .4f, -.26f, .4f, -.42f, -.08f}, {-.24f, -.42f, .24f, -.42f, -.5f, .02f, .5f, .02f, -.24f, .44f, .24f, .44f}, {-.24f, -.44f, .24f, -.44f, -.5f, 0, 0, 0, .5f, 0, -.24f, .44f, .24f, .44f}};
+    static void ball(Canvas c, Paint p, Path path, float x, float y, float k, float a) { ball(c, p, path, x, y, k, a, 4); }
+    static void ball(Canvas c, Paint p, Path path, float x, float y, float k, float a, int stars) {
         int full = Math.round(255 * a) << 24;
         p.setStyle(Paint.Style.FILL);
         p.setColor(full);
@@ -390,7 +434,8 @@ final class Pad extends View {
         c.drawCircle(x, y, k * .97f, p);
         p.setStyle(Paint.Style.FILL);
         p.setColor(0xC81E1E | full);
-        for (int i = 0; i < 4; i++) star(c, p, path, x + (i % 2 == 0 ? -.26f : .26f) * k, y + (i < 2 ? -.24f : .28f) * k, k * .21f);
+        float[] at = STARS[stars - 1];
+        for (int i = 0; i < stars; i++) star(c, p, path, x + at[2 * i] * k, y + at[2 * i + 1] * k, k * (stars == 1 ? .42f : stars < 4 ? .27f : stars == 4 ? .21f : .19f));
     }
     private static void star(Canvas c, Paint p, Path path, float x, float y, float r) {
         path.reset();

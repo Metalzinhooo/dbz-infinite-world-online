@@ -164,12 +164,12 @@ static const char *span(int s) {        /* a time, short */
 enum { ROWS = 7, ONLINE_ROW = 6, OPTIONS_ROW = 4, ALL_ROWS = 110, SIDE = 12 };
 enum { PG_NONE, PG_ONLINE, PG_FIND, PG_ROOM, PG_WAIT, PG_JOIN, PG_ADDR, PG_PASS, PG_PROFILE, PG_HISTORY, PG_SEASONS, PG_FRIENDS, PG_PLAYER,
        PG_RESULT, PG_LOBBIES, PG_LMAKE, PG_LOBBY, PG_STATION, PG_PEOPLE, PG_CHALS, PG_CHAL, PG_CHAT, PG_WATCH,
-       PG_LOGIN, PG_SIGN, PG_NEWPASS, PG_REPLAYS, PG_REPLAY };
+       PG_LOGIN, PG_SIGN, PG_NEWPASS, PG_REPLAYS, PG_REPLAY, PG_REPORT };
 /* what a row does */
 enum { A_NO, A_BACK, A_PAGE, A_RANKED, A_QUICK, A_HOST, A_NET, A_LAN, A_EDIT, A_PUBLIC, A_DELAY, A_PORT, A_REGION, A_CODE, A_ADDR, A_PASS,
        A_CANCEL, A_PLAYER, A_TITLE, A_SHOP, A_CARD, A_LOBBY, A_INVITED, A_LPRIVATE, A_LSIZE, A_LMAKE, A_LLEAVE, A_STATION,
        A_MODE, A_SPRIVATE, A_WINS, A_SIT, A_STAND, A_WATCH, A_CHALLENGE, A_PRIVATE, A_PENDING, A_ACCEPT, A_REFUSE, A_WITHDRAW, A_INVITE, A_FRIEND, A_BLOCK,
-       A_SILENCE, A_KICK, A_SAY, A_SIGN, A_ENTER, A_OFFLINE, A_NEWPASS, A_LOGOUT, A_REPLAY, A_RSEE, A_RDEL };
+       A_SILENCE, A_KICK, A_SAY, A_SIGN, A_ENTER, A_OFFLINE, A_NEWPASS, A_LOGOUT, A_REPLAY, A_RSEE, A_RDEL, A_REPORT };
 /* what can be written */
 enum { E_NAME, E_ROOM, E_PASS, E_CODE, E_ADDRESS, E_LOBBY, E_CHAT, E_USER, E_PW, E_PW2, E_OLD, E_N };
 typedef struct { char text[64]; int style, dim, act, arg; const char *help; } Row;
@@ -583,6 +583,7 @@ static void player_page(void) {
         if (in_lobby() && !l && ses_int(b->head, 23)) row(OT_MENU, A_INVITE, 0, "Call them to this lobby!", "INVITE");
         row(OT_MENU, A_FRIEND, !f, f ? "Take them off\nyour friends?" : "Keep them in your friends.", f ? "UNFRIEND" : "ADD FRIEND");
         row(OT_MENU, A_BLOCK, !k, k ? "Hear from them again?" : "No chat, no challenges and\nno fights with them.", k ? "UNBLOCK" : "BLOCK");
+        row(OT_MENU, A_PAGE, PG_REPORT, "Tell the server's owner\nwhat they did.", "REPORT");
         char owner[8];
         ses_field(lobby()->head, 2, owner, sizeof owner);
         if (l && !strcmp(owner, my_id())) {
@@ -758,6 +759,16 @@ static void page_layout(void) {
         break;
     }
     case PG_PLAYER: player_page(); break;
+    case PG_REPORT: {                        /* (Servidor/avisos.py: REASONS, in this order) */
+        static const char *const k_why[] = {"CHEATING", "LEAVING FIGHTS", "INSULTS IN THE CHAT", "OFFENSIVE NAME", "SOMETHING ELSE"};
+        TITLE("REPORT");
+        for (int i = 0; i < 5; i++) row(OT_MENU, A_REPORT, i, "Your last fight with them\ngoes along.", k_why[i]);
+        BACK_ROW;
+        side(T_WHITE, NULL, "WHAT DID THEY DO?");
+        side(T_GREY, NULL, "ONLY THE SERVER'S OWNER");
+        side(T_GREY, NULL, "WILL SEE THIS.");
+        break;
+    }
     case PG_RESULT: result_page(); break;
     case PG_LOBBIES: {
         const SesBlock *p = want(SES_LOBBIES, 240, "LOBBIES");
@@ -1091,6 +1102,7 @@ static int act(const Row *r, int by) {     /* by: left -1, right 1, pressed 0; w
     case A_INVITE: ses_ask("INV %s", r->arg ? s_ids[r->arg - 1] : s_player); return SND_OK;
     case A_FRIEND: ses_ask("FRIEND %d %s", r->arg, s_player); again(SES_PROF); return SND_OK;
     case A_BLOCK: ses_ask("BLOCK %d %s", r->arg, s_player); again(SES_PROF); return SND_OK;
+    case A_REPORT: ses_ask("REPORT %d %s", r->arg, s_player); back(); return SND_OK;
     case A_SILENCE: ses_ask("SILENCE %s", s_player); return SND_OK;
     case A_KICK: ses_ask("KICK %s", s_player); back(); return SND_OK;
     case A_SAY: {                            /* (in the player's language; the chat's letters have no accents) */
@@ -1142,6 +1154,7 @@ static int hear(void) {
         {"GONE", "They are not there\nanymore."}, {"BUSY", "Somebody is busy."}, {"FULL", "There is no place left."}, {"KICKED", "You can't go in there\nanymore."},
         {"TWICE", "You already challenged them."}, {"PRIVATE", "That station is private."}, {"MANY", "Too many challenges\nwaiting for an answer."},
         {"NOSTATION", "Every station is taken."}, {"DECLINED", "They said no this time."}, {"SPAM", "Slow down a little!"}, {"SILENCED", "The lobby's owner\nmuted you."},
+        {"REPORTED", "You already reported\nthem today."}, {"REPORTS", "That's enough reports\nfor today."},
         {"NAME", "That name won't do."}, {"TAKEN", "Somebody already has\nthat name."}, {"WEAK", "That password is too easy:\n8 to 24, not your name."},
         {"WRONG", "That is not the password\nof now."}, {"DAY", "The name changes\nonly once a day."}, {"TITLE", "You don't have that title."}};
     char l[64], mid[12], token[20];
@@ -1150,6 +1163,7 @@ static int hear(void) {
         if (!strcmp(l, "LX KICKED")) { note("The owner took you out\nof the lobby."); snd = SND_NO; }
         if (!strncmp(l, "OK CHAL", 7)) note("Challenge sent!\nLet's see what they say!");
         else if (!strncmp(l, "OK INV", 6)) note("They got your invitation!");
+        else if (!strncmp(l, "OK REPORT", 9)) note("Thank you! The server's\nowner will look into it.");
         else if (!strncmp(l, "OK TITLE", 8)) note("Looking good!");
         else if (!strcmp(l, "OK PASSWD")) { note("Password changed!"); if (s_ui.page == PG_NEWPASS) back(); snd = SND_OK; }
         else if (!strcmp(l, "OK LOGOUT")) { np_forget_account(); s_gone = 1; }
@@ -1254,6 +1268,15 @@ static int pointed(int rows, int *moved, int *hit, int *where) {
 static int pages_step(CPU *restrict c, uint8_t *restrict m) {
     uint32_t press = PRESSED, rep = REPEAT;
     int snd = 0, st = np_state();
+    if (np_must_update() && !s_local && s_ui.page != PG_RESULT && st != NP_CONNECTED && st != NP_PLAYING) {      /* (a new version came out) */
+        np_cancel();
+        ses_on(0);
+        s_depth = 0;
+        show(PG_NONE, 0, 0);
+        wr(rd(CTX) + C_ROW, ONLINE_ROW);
+        ui_open(UI_UPDATE, 0, 1);
+        return 0;
+    }
     if (st == NP_FAILED || st == NP_LOST) {
         note(np_error());
         np_cancel();
@@ -1327,6 +1350,7 @@ static int pages_step(CPU *restrict c, uint8_t *restrict m) {
 #define PROGRESS 0x5c0c90u
 #define PROGRESS_LEN 0x4070u
 void ux_own_all(uint8_t *m);             /* runtime/ux.c */
+void ux_own_fighters(uint8_t *m);
 static uint8_t *s_mine;                  /* this game's progress, while a match has another in its place */
 static int match_begin(CPU *restrict c, uint8_t *restrict m) {
     /* what the two games must have alike to run alike: the progress and options (who can be chosen, and how a fight
@@ -1344,10 +1368,10 @@ static int match_begin(CPU *restrict c, uint8_t *restrict m) {
         if (f) { fwrite(mine, 1, PROGRESS_LEN, f); fwrite(m + PROGRESS, 1, PROGRESS_LEN, f); fclose(f); }
         if (all) { memcpy(m + PROGRESS, all, PROGRESS_LEN); free(all); }
     }
+    if (np_is_host() && !np_by_server()) ux_own_fighters(m);      /* (what is sent to the guest) */
     if (!np_begin(same, 4)) { memcpy(m + PROGRESS, mine, PROGRESS_LEN); free(mine); return 0; }
     if (np_by_server()) ux_own_all(m);               /* (nobody's save has a say, the host's neither) */
-    if (np_is_host() && !np_by_server()) free(mine); /* (a room of the network has this game's progress: it goes on as after any duel) */
-    else s_mine = mine;
+    s_mine = mine;                       /* (given back at the main menu: nothing of ONLINE stays in the story or in VERSUS) */
     s_after = np_replaying() ? PG_REPLAYS : np_watching() ? (in_lobby() ? PG_LOBBY : PG_WATCH) : np_is_ranked() ? PG_RESULT : in_lobby() && np_one_fight() ? PG_LOBBY : PG_ONLINE;
     wr(rd(CTX) + C_ROW, 1);              /* DRAGON DUEL, as if chosen: the game's own way there */
     wr16(0x4ad6ceu, B_OK);
@@ -1429,6 +1453,11 @@ void __wrap_F_002c58a0(CPU *restrict c, uint8_t *restrict m) {
         }
         return;
     }
+    {   /* a new version is out: said once by itself, and in the corner (ui.c) */
+        static int told;
+        np_look_latest();
+        if (!told && np_latest()[0] && !ui_up()) { told = 1; ui_open(UI_UPDATE, 0, 1); return; }
+    }
     int was = (int)rd(ctx + C_ROW);
     uint32_t press = PRESSED, rep = REPEAT;
     int moved, hit, where, on = pointed(cloud_mode() == 1 ? ROWS - 1 : ROWS, &moved, &hit, &where);
@@ -1437,6 +1466,15 @@ void __wrap_F_002c58a0(CPU *restrict c, uint8_t *restrict m) {
         was = on;
         if (hit) press |= B_OK, wr16(0x4ad6ceu, rd16(0x4ad6ceu) | B_OK);
     } else if (press & B_START) press |= B_OK, wr16(0x4ad6ceu, rd16(0x4ad6ceu) | B_OK);
+    {   /* the button in the corner: Right goes to it, Left back */
+        static int lit;
+        if (!ui_corner_on() || (on >= 0 && (moved || hit))) lit = 0;
+        ui_corner(lit);
+        if (!lit && (rep & B_RIGHT) && !(rep & (B_UP | B_DOWN)) && !(press & (B_OK | B_HELP)) && ui_corner_on()) lit = 1, og_sound(c, m, SND_MOVE);
+        else if (lit && (rep & (B_LEFT | B_UP | B_DOWN) || press & B_BACK)) { lit = 0, og_sound(c, m, SND_MOVE); return; }
+        else if (lit && press & B_OK) ui_corner_go(), og_sound(c, m, SND_OK);
+        if (lit) return;
+    }
     if (ui_wish() == UW_OPTIONS) was = OPTIONS_ROW, wr(ctx + C_ROW, OPTIONS_ROW), wr16(0x4ad6ceu, B_OK), press = 0;
     else if (was == OPTIONS_ROW && (press & B_OK) && !(rep & (B_UP | B_DOWN)) && !(press & (B_BACK | B_HELP))) {
         og_sound(c, m, SND_OK);
@@ -1449,6 +1487,7 @@ void __wrap_F_002c58a0(CPU *restrict c, uint8_t *restrict m) {
     else if ((was == 5 && (rep & B_DOWN) && !(rep & B_UP)) || (was == 0 && (rep & B_UP) && !(rep & B_DOWN))) wr(ctx + C_ROW, ONLINE_ROW);
     else if (was == ONLINE_ROW && (press & B_OK) && !(rep & (B_UP | B_DOWN)) && !(press & B_BACK)) {
         og_sound(c, m, SND_OK);
+        if (np_must_update()) { ui_open(UI_UPDATE, 0, 1); return; }
         s_depth = 0;
         s_local = 0;
         s_gone = np_has_server() && !np_has_account();
@@ -1653,8 +1692,10 @@ static void layout(uint32_t ctx) {
     wr(QUEUED, s_list_n);
 }
 
+volatile uint32_t g_menu_draws;                    /* the main menu's pictures so far (thor/app_sdl.c) */
 void __wrap_F_002c5800(CPU *restrict c, uint8_t *restrict m) {
     og_m = m;
+    g_menu_draws++;
     c->r[4].d[0] = c->r[5].d[0] = 0;
     F_001b1a00(c, m);
     uint32_t ctx = rd(CTX), list = rd(QUEUE);

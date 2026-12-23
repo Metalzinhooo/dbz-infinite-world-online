@@ -43,7 +43,8 @@ class Lobby:
     # ---- gente
     def join(self, p):
         m = self.members.get(p.pid)
-        if not m:
+        new = not m
+        if new:
             if p.pid in self.kicked:
                 return 'KICKED'
             if len(self.members) >= self.size:
@@ -55,6 +56,8 @@ class Lobby:
         for at, pid, name, text in self.chat:
             if pid not in p.blocked:
                 p.send('CH %s|%s|%s|%s\n' % (at, pid, name, text))
+        if new:
+            self.s.control.greet(p)
         return ''
 
     def leave(self, p):

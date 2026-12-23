@@ -1,6 +1,12 @@
 """Testes do servidor, com conexoes de verdade: python teste_salas.py"""
+import io
+import hashlib
+import contextlib
+import base64
+import admin
 import asyncio
 import copy
+import json
 import logging
 import struct
 import tempfile
@@ -11,11 +17,15 @@ import time
 import unittest
 
 import banco
+import comandos
+import controle
 import decisao
+import painel
 import partida
 import ranque
 import salas
-from cliente import Client
+import versao
+from cliente import Client, get
 
 logging.disable(logging.CRITICAL)
 CFG = ranque.load()
@@ -962,7 +972,7 @@ class Lobbies(Base):
         self.assertIn('SO NO DOJO', await ma.until('CH'))
         mc.say('CHAT OI')
         self.assertIn('|P2|OI', await mb.until('CH'))
-        self.assertNotIn('OI', str(ma.pushed))
+        self.assertNotIn('|OI', str(ma.pushed))
         d = await self.who('D').session()
         self.assertEqual(await d.ask('LJOIN ' + code), 'NO FULL')
         self.assertEqual(await d.ask('SIT 1 D 0 0'), 'NO BAD')    # (fora de um lobby)
@@ -1268,14 +1278,14 @@ class Economia(Base):
         self.assertNotIn('ASTRONAUT', await self.ma.block('SHOP', 'SHOP'))        # (so por codigo: nem aparece nem se compra)
         shop.adjust(a.pid, 50000, 'teste')
         self.assertEqual(await self.ma.ask('BUY ASTRONAUT|15000'), 'NO GONE')
-        self.assertEqual(await self.ma.ask('CODE ' + code.lower().replace('-', ' ')), 'OK CODE 0|Astronaut')
+        self.assertEqual(await self.ma.ask('CODE ' + code.lower().replace('-', ' ')), 'OK CODE 0|Stellar Odyssey')
         self.assertEqual(await self.ma.ask('CODE ' + code), 'NO CODEUSED')
         self.assertEqual(await self.mb.ask('CODE ' + code), 'NO CODEOVER')
-        self.assertIn('I ASTRONAUT|SKINS|15000|1|0|S2|Astronaut', await self.ma.block('SHOP', 'SHOP'))
+        self.assertIn('I ASTRONAUT|SKINS|15000|1|0|S2|Stellar Odyssey', await self.ma.block('SHOP', 'SHOP'))
         self.assertEqual(await self.ma.ask('WEAR SKINS|ASTRONAUT'), 'OK WEAR ASTRONAUT')
         again = shop.make_code('ASTRONAUT', 2, 30)
         self.assertEqual(await self.ma.ask('CODE ' + again), 'NO OWNED')
-        self.assertEqual(await self.mb.ask('CODE ' + again), 'OK CODE 0|Astronaut')
+        self.assertEqual(await self.mb.ask('CODE ' + again), 'OK CODE 0|Stellar Odyssey')
         had = shop.wallet(b.pid)['coins']
         shop.make_code('500', 9, 1, 'GOKU2026')
         self.assertEqual(await self.mb.ask('CODE GOKU2026'), 'OK CODE 500|')
@@ -1361,6 +1371,8 @@ class Economia(Base):
         self.assertEqual(x.flags >> 8, 0x82 << 8 * side)
         self.assertEqual(x.flags, y.flags)
         self.assertEqual(x.flags & 15, 12)
+        # (e os trajes que cada conta tem, para os dois jogos trocarem por eles na escolha)
+        self.assertEqual((a.skins, b.skins), ('SKINS 4 0' if side == 0 else 'SKINS 0 4',) * 2)
 
     async def test_cartao_esconde_o_saldo(self):
         a, b = await self.two()
@@ -1371,9 +1383,774 @@ class Economia(Base):
         self.assertEqual((mine[28], seen[28]), (coins, '-1'))
         self.assertNotIn(coins, seen)
         self.assertNotIn(coins, (await self.mb.block('PROF ' + a.pid, 'PROF'))[0].split('|'))
-        self.assertEqual(seen[31:], ['90', '3', '1'])
+        self.assertEqual(seen[31:], ['90', '3', '1', '-1', '0'])
         self.assertEqual(await self.mb.block('FIND AN', 'FOUND'), ['FOUND', 'R %s|ANA|1' % a.pid])
         self.assertEqual(await self.mb.block('FIND %', 'FOUND'), ['NO NAME'])
+
+    async def test_lutador_do_perfil(self):
+        """Cada um escolhe o seu; os outros veem, com o traje que a conta usa."""
+        a, b = await self.two()
+        shop = self.s.bank.shop
+        self.assertEqual(await self.ma.ask('FACE 12'), 'OK FACE')
+        self.assertEqual(await self.ma.ask('FACE 7'), 'OK FACE')
+        shop.adjust(a.pid, 50000, 'teste')
+        await self.ma.ask('BUY ASTRONAUT|15000')
+        await self.ma.ask('WEAR SKINS|ASTRONAUT')
+        for m in (self.ma, self.mb):
+            self.assertEqual((await m.block('CARD ' + a.pid, 'CARD'))[0].split('|')[34:], ['7', '2'])
+        self.assertEqual((await self.ma.block('CARD ' + b.pid, 'CARD'))[0].split('|')[34:], ['-1', '0'])
+        for x in ('42', '-1', 'x', ''):
+            self.assertRaises(ValueError, self.s.players[a.pid].session.do_face, x)
+        self.assertEqual(self.s.bank.face(a.pid), 7)
+
+    async def test_cor_das_magias_vai_para_a_luta(self):
+        a, b = await self.two()
+        shop = self.s.bank.shop
+        shop.adjust(a.pid, 50000, 'teste')
+        self.assertEqual(await self.ma.ask('WEAR MAGICS|MCRIMSON'), 'NO NOTYOURS')
+        self.assertEqual(await self.ma.ask('BUY MCRIMSON|3000'), 'OK BUY MCRIMSON')
+        self.assertEqual(await self.ma.ask('WEAR MAGICS|MCRIMSON'), 'OK WEAR MCRIMSON')
+        self.assertEqual((shop.magic(a.pid), shop.magic(b.pid), shop.look(a.pid)), (1, 0, (0, 0)))
+        x, y = await self.queue(a, b, 'C')
+        self.assertEqual((a.magics, b.magics), ('MAGIC 1 0' if x.side == 0 else 'MAGIC 0 1',) * 2)
+
+
+class Painel(Base):
+    """O app do dono do servidor (painel.py)."""
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.n = 0
+
+    async def dial(self, first):
+        r, w = await self.who('X', forwarded='9.9.9.9').dial()
+        w.write((first + '\n').encode())
+        return r, w, json.loads(await get(r))
+
+    async def pair(self, name='MOTO'):
+        r, w, got = await self.dial('ADMIN 1 PAIR %s|%s' % (painel.pair_code(self.s.bank).lower(), name))
+        self.assertEqual(got['device'], name)
+        self.key, self.io = got['key'], (r, w)
+
+    async def ask(self, q, **k):
+        r, w = self.io
+        self.n += 1
+        w.write((json.dumps({'n': self.n, 'q': q, **k}) + '\n').encode())
+        got = json.loads(await get(r))
+        self.assertEqual(got['n'], self.n)
+        return got
+
+    async def ok(self, q, **k):
+        got = await self.ask(q, **k)
+        self.assertIn('ok', got, got)
+        return got['ok']
+
+    async def test_entrada(self):
+        code = painel.pair_code(self.s.bank)
+        for bad in ('PAIR ABCDEFGH2345|X', 'PAIR |X', 'KEY ' + '0' * 64, 'KEY ', 'NADA', ''):
+            self.assertEqual((await self.dial('ADMIN 1 ' + bad))[2], {'no': 'key'}, bad)
+        self.assertEqual((await self.dial('ADMIN 2 KEY x'))[2], {'no': 'version'})
+        got = (await self.dial('ADMIN 1 PAIR %s|A' % code))[2]
+        self.assertEqual((await self.dial('ADMIN 1 KEY ' + got['key']))[2], {'ok': 1, 'device': 'A'})
+        self.assertEqual((await self.dial('ADMIN 1 PAIR %s|B' % code))[2], {'no': 'key'})       # (um uso so)
+        late = painel.pair_code(self.s.bank)
+        self.clock.t += painel.PAIR_S
+        self.assertEqual((await self.dial('ADMIN 1 PAIR %s|B' % late))[2], {'no': 'key'})
+        self.assertEqual((await self.dial('ADMIN 1 KEY ' + got['key']))[2]['no'], 'wait')        # (8 erros: espera)
+        saved = '\n'.join(self.s.bank.db.iterdump())
+        self.assertNotIn(got['key'], saved)
+        self.assertNotIn(code.replace('-', ''), saved)
+
+    async def test_aparelho_tirado_sai_na_hora(self):
+        await self.pair('UM')
+        first = self.io
+        await self.pair('DOIS')
+        ds = (await self.ok('server'))['devices']
+        self.assertEqual([d['name'] for d in ds if d['me']], ['DOIS'])
+        await self.ok('dropdevice', id=next(d['id'] for d in ds if not d['me']))
+        self.io = first
+        self.assertEqual((await self.ask('home'))['no'], 'key')
+
+    async def test_inicio_e_ao_vivo(self):
+        await self.pair()
+        a, b = self.who('ANA'), self.who('BIA')
+        x, y = await self.queue(a, b, 'C')
+        x.begin(), y.begin(), x.play(10), y.play(10)
+        await asyncio.sleep(.1)
+        h = await self.ok('home')
+        self.assertEqual((h['online'], h['fighting'], h['matches'], h['accounts'], len(h['days'])), (2, 2, 1, 2, 14))
+        self.assertEqual(h['days'][-1][1], 2)
+        self.assertEqual({p['name'] for p in h['latest']}, {'ANA', 'BIA'})
+        live = await self.ok('live')
+        self.assertEqual([p['doing'] for p in live['people']], ['fight', 'fight'])
+        await self.ok('endmatch', id=live['matches'][0]['id'])
+        await asyncio.sleep(.1)
+        self.assertEqual((await self.ok('live'))['matches'], [])
+        self.assertIsNone(self.s.bank.one('SELECT * FROM matches'))                              # (nao conta para ninguem)
+
+    async def test_fechar_sala(self):
+        await self.pair()
+        a = self.who('ANA')
+        wait = asyncio.ensure_future(a.wait('HOST 0000ABCD|1|3|SALA|'))
+        while '0000ABCD' not in self.s.rooms:
+            await asyncio.sleep(.01)
+        self.assertEqual((await self.ok('live'))['rooms'][0]['host'], 'ANA')
+        await self.ok('closeroom', id='0000ABCD')
+        self.assertEqual(self.s.rooms, {})
+        with self.assertRaises((EOFError, OSError)):
+            await wait
+        self.assertIn('no', await self.ask('closeroom', id='0000ABCD'))
+
+    async def test_contas(self):
+        await self.pair()
+        a = self.who('ANA')
+        m = await a.session()
+        for n in ('BIA', 'CAIO', 'A_B'):
+            self.s.bank.create(n, '')
+        got = await self.ok('accounts', s='an')
+        self.assertEqual([(r['id'], r['on'], got['total']) for r in got['rows']], [(a.pid, True, 1)])
+        self.assertEqual((await self.ok('accounts', s='_'))['total'], 1)                         # (o _ nao vale por qualquer letra)
+        self.assertEqual((await self.ok('accounts', s=a.pid.lower()))['total'], 1)
+        for o in painel.ORDERS:
+            self.assertEqual(len((await self.ok('accounts', o=o))['rows']), 4)
+        self.assertEqual(await self.ok('coins', id=a.pid, amount=500), {'coins': 500})
+        self.assertEqual(await self.ok('coins', id=a.pid, amount=-900), {'coins': 0})
+        await self.ok('give', id=a.pid, item='ASTRONAUT')
+        self.assertIn('no', await self.ask('give', id=a.pid, item='ASTRONAUT'))
+        self.s.bank.shop.wear(a.pid, 'SKINS', 'ASTRONAUT')
+        d = await self.ok('account', id=a.pid)
+        self.assertEqual([(i['id'], i['worn']) for i in d['items']], [('ASTRONAUT', True)])
+        text, p = json.dumps(d), self.s.bank.player(a.pid)
+        for secret in (p['pass'], a.token, banco.digest(a.token), '9.9.9.9', '127.0.0.1'):
+            self.assertNotIn(secret, text)
+        await self.ok('take', id=a.pid, item='ASTRONAUT')
+        self.assertEqual(self.s.bank.shop.worn(a.pid), {})
+        self.s.bank.lock(a.pid, 900)
+        await self.ok('unlock', id=a.pid)
+        self.assertEqual(self.s.bank.locked(a.pid), 0)
+        await self.ok('ban', id=a.pid, on=True)
+        with self.assertRaises((EOFError, OSError)):
+            await get(m.r)
+        with self.assertRaisesRegex(ValueError, 'BANNED'):
+            await a.session()
+        self.assertEqual((await self.ok('accounts', banned=True))['total'], 1)
+        await self.ok('ban', id=a.pid, on=False)
+        await a.session()
+        new = (await self.ok('password', id=a.pid))['password']
+        self.assertTrue(banco.check_pass(new, self.s.bank.player(a.pid)['pass']))
+        with self.assertRaisesRegex(ValueError, 'LOGIN'):
+            await a.session()
+        said = json.dumps((await self.ok('server'))['actions']) + json.dumps(await self.ok('log'))
+        self.assertIn('baniu ANA', said)
+        self.assertNotIn(new, said)
+
+    async def test_desconectar_em_luta(self):
+        await self.pair()
+        a, b = self.who('ANA'), self.who('BIA')
+        x, y = await self.queue(a, b)
+        x.begin(), y.begin(), x.play(50), y.play(50)
+        await asyncio.sleep(.1)
+        rp = self.rank(b)['games']
+        await self.ok('kick', id=a.pid)
+        await asyncio.sleep(.8)
+        self.assertEqual((self.s.players, self.rank(b)['games']), ({}, rp))
+        self.assertIn('no', await self.ask('kick', id=a.pid))
+
+    async def test_codigos(self):
+        await self.pair()
+        a, b = self.who('ANA'), self.who('BIA')
+        ma, mb = await a.session(), await b.session()
+        c = await self.ok('newcode', item='ASTRONAUT', uses=1, days=7)
+        self.assertEqual(await ma.ask('CODE ' + c['code']), 'OK CODE 0|Stellar Odyssey')
+        self.assertEqual(await mb.ask('CODE ' + c['code']), 'NO CODEOVER')
+        self.assertEqual([r['name'] for r in await self.ok('codeuses', id=c['id'])], ['ANA'])
+        z = await self.ok('newcode', coins=300, uses=5, days=1, text='natal-2026')
+        self.assertEqual(z['code'], 'NATAL2026')
+        self.assertIn('existe', (await self.ask('newcode', coins=300, uses=5, days=1, text='NATAL2026'))['no'])
+        self.assertEqual([(k['id'], k['used'], k['open']) for k in await self.ok('codes')], [(z['id'], 0, True), (c['id'], 1, False)])
+        await self.ok('endcode', id=z['id'])
+        self.assertEqual(await mb.ask('CODE NATAL2026'), 'NO CODE')
+        self.assertFalse((await self.ok('codes'))[0]['open'])
+        for bad in ({'item': 'NADA'}, {'coins': 0}, {'coins': -5}, {'coins': 5, 'uses': 0}, {'coins': 5, 'days': True}, {'coins': '5'}, {'coins': 5, 'text': 'AB'}):
+            self.assertIn('no', await self.ask('newcode', **{'uses': 1, 'days': 1, **bad}), bad)
+        self.assertNotIn(c['code'], json.dumps(await self.ok('server')) + json.dumps(await self.ok('log')))
+
+    async def test_recado_e_o_resto(self):
+        await self.pair()
+        self.assertIn('no', await self.ask('say', text='OI'))                                    # (ninguem para ler)
+        m = await self.who('ANA').session()
+        m.say('LJOIN Z0001')
+        await m.until('LE')
+        self.assertEqual(await self.ok('say', text='Volto em 5 minutos'), {'people': 1})
+        self.assertRegex(await m.until('CH '), r'CH \d\d:\d\d\|SERVER\|SERVIDOR\|Volto em 5 minutos')
+        for bad in ('', 'x' * 81, 'a|b', 'a\nb', 'coração'):
+            self.assertIn('no', await self.ask('say', text=bad))
+        self.assertIn('no', await self.ask('restart'))                                           # (sem quem ligue de volta)
+        for q in ('nada', '__init__', 'home__', None, 5):
+            self.assertIn('no', await self.ask(q))
+        for q in ('account', 'coins', 'ban', 'give', 'endcode'):
+            self.assertIn('no', await self.ask(q))
+            self.assertIn('no', await self.ask(q, id=['x'], amount=1, on=1, item=1))
+        await self.ok('flags'), await self.ok('items')
+
+    async def test_historico_e_numeros(self):
+        await self.pair()
+        a, b = self.who('ANA'), self.who('BIA')
+        ma = await a.session()
+        mb = await b.session()
+        self.assertTrue(ma and mb)
+        k = self.s.bank
+        for i, (kind, won) in enumerate((('Q', 0), ('Q', 1), ('C', 0), ('Q', -1))):
+            k.casual('M%d' % i, 0, kind, (a.pid, b.pid), (3, 7), won, 'luta', 60, 1000)
+        k.void('X', 0, (a.pid, b.pid), 'desync')                                                 # (nao conta: nao aparece)
+        got = await self.ok('matches')
+        self.assertEqual((got['total'], got['rows'][0]['names'], got['rows'][0]['chars']), (4, ['ANA', 'BIA'], [3, 7]))
+        self.assertEqual((await self.ok('matches', kind='C'))['total'], 1)
+        self.assertEqual((await self.ok('matches', id=a.pid))['total'], 4)
+        self.assertEqual((await self.ok('matches', id='NINGUEM'))['total'], 0)
+        self.assertEqual((await self.ok('matches', p=1))['rows'], [])
+        s = await self.ok('stats', days=7)
+        self.assertEqual((s['fights'], s['secs'], s['players'], s['chars'], s['kinds']), (4, 240, 2, [[3, 4, 2], [7, 4, 1]], [['Q', 3], ['C', 1]]))
+        k.shop.adjust(a.pid, 700, 'x')
+        self.assertEqual((await self.ok('stats', days=0))['coins'], 700)
+        self.assertEqual([(e['name'], e['amount']) for e in (await self.ok('ledger', id=a.pid))['rows']][0], ('ANA', 700))
+        self.assertGreaterEqual((await self.ok('ledger'))['total'], 1)
+        self.assertEqual((await self.ok('ranking'))['rows'], [])
+        k.run('INSERT INTO ranks(season,player,mmr,rd,vol,rp,placed,w) VALUES(?,?,1500,100,.06,900,1,5)', k.season, a.pid)
+        self.assertEqual([(r['name'], r['pos'], r['w']) for r in (await self.ok('ranking'))['rows']], [('ANA', 1, 5)])
+        for i, people in enumerate((2, 1)):
+            self.s.panel.sample()
+            if not i:
+                self.s.players.pop(b.pid)
+        h = await self.ok('home')
+        self.assertEqual((h['peak'][0], h['hours'][-1][1], len(h['hours'])), (2, 2, 24))
+        self.assertIn('no', await self.ask('backup'))                                            # (banco so na memoria)
+        for bad in ({'p': -1}, {'p': 'x'}, {'kind': 'QQ'}, {'id': ['x']}):
+            self.assertIn('no', await self.ask('matches', **bad), bad)
+
+    async def test_chat_privado_nao_aparece(self):
+        await self.pair()
+        a, b = await self.who('ANA').session(), await self.who('BIA').session()
+        a.say('LJOIN Z0001')
+        await a.until('LE')
+        a.say('CHAT OI GENTE')
+        await a.until('CH ')
+        b.say('LMAKE 1|8|SECRETO')
+        await b.until('LE')
+        b.say('CHAT SEGREDO NOSSO')
+        await b.until('CH ')
+        c = await self.ok('chat')
+        self.assertEqual(c['private'], 1)
+        self.assertIn('OI GENTE', json.dumps(c))
+        self.assertNotIn('SEGREDO', json.dumps(c))
+
+    async def test_copia(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            path = os.path.join(d, 'online.db')
+            b = salas.Bank(path, self.cfg)
+            pid = b.create('ANA', '')
+            p = painel.Panel.__new__(painel.Panel)
+            p.b, p.path, p.copied, p.who = b, path, -99, 'MOTO'
+            b.db.executescript(painel.SCHEMA)
+            self.assertGreater((await p.q_backup({}))['size'], 0)
+            self.assertEqual(len(p.copies()), 1)
+            c = sqlite3.connect(os.path.join(d, 'copia-painel.db'))
+            self.assertEqual(c.execute('SELECT name FROM players WHERE id=?', (pid,)).fetchone()[0], 'ANA')
+            c.close()
+            with self.assertRaises(painel.No):
+                await p.q_backup({})
+            b.db.close()
+
+    async def test_codigo_pelo_admin(self):
+        import contextlib, io
+        import admin
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            b = salas.Bank(os.path.join(d, 'online.db'), self.cfg)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                admin.main(['--dados', d, 'painel'])
+            self.assertRegex(out.getvalue(), r'(\w{4}-){2}\w{4}')
+            self.assertEqual(b.one('SELECT COUNT(*) FROM panel_codes')[0], 1)
+            with contextlib.redirect_stdout(out):
+                admin.main(['--dados', d, 'painel', 'sair'])
+            self.assertEqual(b.one('SELECT COUNT(*) FROM panel_codes')[0], 0)
+            b.db.close()
+
+    async def test_controle(self):
+        await self.pair()
+        c, a = self.s.control, self.who('ANA')
+        await a.session()
+        for q in ({'id': 'moedas.vitoria', 'value': -1}, {'id': 'moedas.vitoria', 'value': 1.5}, {'id': 'moedas.vitoria', 'value': True}, {'id': 'moedas.vitoria', 'value': '9'}, {'id': 'porta', 'value': 1},
+                  {'id': 'espectadores.ranqueada', 'value': 1}):
+            self.assertIn('no', await self.ask('knob', **q), q)
+        await self.ok('knob', id='moedas.vitoria', value=99)
+        await self.ok('knob', id='moedas.diarios.0.3', value=77)
+        await self.ok('knob', id='espectadores.ranqueada', value=False)
+        self.assertEqual((self.cfg['moedas']['vitoria'], self.cfg['moedas']['diarios'][0][3], self.cfg['espectadores']['ranqueada']), (99, 77, False))
+        rows = {r['id']: r for g in await self.ok('knobs') for r in g['rows']}
+        self.assertEqual((rows['moedas.vitoria']['value'], rows['moedas.vitoria']['first']), (99, CFG['moedas']['vitoria']))
+        for r in rows.values():                                   # (o que vem no config.json cabe nos limites do app)
+            self.assertIsNotNone(controle.fits(r['id'], controle.place(CFG, r['id'])[0][controle.place(CFG, r['id'])[1]]), r['id'])
+        await self.ok('factory')
+        self.assertEqual((self.cfg['moedas']['vitoria'], self.cfg['moedas']['diarios'][0][3], c.get('knobs')), (CFG['moedas']['vitoria'], CFG['moedas']['diarios'][0][3], None))
+        await self.ok('door', name='register', open=False)
+        with self.assertRaisesRegex(ValueError, 'MANY'):
+            await self.who('NOVO').session()
+        await self.ok('door', name='register', open=True)
+        await self.who('NOVO').session()
+        self.assertIn('no', await self.ask('door', name='nada', open=False))
+        for d in controle.DOORS:
+            await self.ok('door', name=d, open=False)
+        self.assertEqual((await self.ok('control'))['doors'], list(controle.DOORS))
+
+    async def test_versao_nova(self):
+        await self.pair()
+        r, now = self.s.release, versao.parts
+        self.assertTrue(now('') == now('1.6.1') < now('1.7') == now('1.7.0') < now('1.7.1') < now('1.10'))
+
+        async def first(c, text):
+            r_, w = await c.login()
+            w.write((text + '\n').encode())
+            got = await get(r_)
+            w.close()
+            return got
+
+        async def latest():
+            r_, w = await self.who('X').dial()
+            w.write(b'LATEST\n')
+            return await get(r_)
+        a, b, new, late = self.who('ANA'), self.who('BIA'), self.who('NOVA'), self.who('TARDE')
+        b.proto, new.proto = '6:1.7', '6:1.8'
+        self.assertEqual(await latest(), 'LATEST 0 0')
+        self.assertEqual(await first(a, 'SAVEGET'), 'END')            # (a 1.6.1, jogando com o save daqui)
+        await self.who('MORA').session()
+        await first(late, 'P')
+        x, y = await self.queue(a, b, 'C')
+        x.begin(), y.begin(), x.play(10), y.play(10)
+        m = await b.session()
+        menu, wm = await late.login()
+        wm.write(b'P\n')
+        self.assertEqual(await get(menu), 'P')
+        r.learn('1.6.1')                                              # (a publicada hoje: ninguem e recusado)
+        self.assertFalse(r.old(''))
+        self.assertEqual(await first(self.who('OUTRA'), 'P'), 'P')
+        r.learn('1.8')
+        self.assertEqual(await latest(), 'LATEST 1.8 1')
+        self.assertEqual(await get(menu), 'ERR VERSION 6')           # (estava nos menus: sai)
+        self.assertIn(x.mid, self.s.matches)                          # (a luta em curso segue)
+        await m.block('PROF', 'PROF')
+        for c, no in ((late, 'ERR VERSION 6$'), (self.who('CRIA'), 'ERR VERSION 6$')):
+            with self.assertRaisesRegex(ValueError, no):
+                await c.login()
+        x.fight(), y.fight(), x.result(0, 8), y.result(0, 8)
+        await self.gone(x.mid)
+        x.send(partida.BYE), y.send(partida.BYE), x.w.close(), y.w.close()
+        while x.mid in self.s.matches or self.s.players.get(b.pid):
+            await asyncio.sleep(.02)
+        for word in ('P', 'QUEUE C', 'HOST 0000ABCD|1|3|SALA|', 'JOIN 0000ABCD|', 'WATCH 123'):
+            self.assertEqual(await first(b, word), 'ERR VERSION 6 1.8', word)
+        self.assertEqual(await first(b, 'SAVEGET'), 'END')            # (o save nunca fica preso)
+        self.assertEqual(await first(a, 'SAVEGET'), 'END')
+        self.assertEqual(await first(a, 'QUEUE C'), 'ERR VERSION 6')
+        self.assertEqual(await first(new, 'P'), 'P')
+        for word, no in (('LIST 4', 'END'), ('HOST 4 0000ABCD 0 ANA', 'NO'), ('JOIN 4 0000ABCD', 'NO')):
+            r_, w = await self.who('X').dial()
+            w.write((word + '\n').encode())
+            self.assertEqual(await get(r_), no)
+        await self.ok('knob', id='versao.exigir', value=False)        # (o dono libera pelo app)
+        self.assertEqual(await latest(), 'LATEST 1.8 0')
+        self.assertEqual((await first(late, 'P'), await first(b, 'P')), ('P', 'P'))
+        self.assertIn('Versão 1.8 publicada', [e['title'] for e in self.s.alerts.since(0)['rows']])
+
+    async def test_portas_das_filas(self):
+        await self.pair()
+        a = self.who('ANA')
+        for d in ('ranked', 'casual', 'rooms'):
+            await self.ok('door', name=d, open=False)
+        for first, no in (('QUEUE R', 'NO LOCKED 600'), ('QUEUE C', 'NO FULL'), ('HOST 0000ABCD|1|3|SALA|', 'NO FULL')):
+            r, w = await a.login()
+            w.write((first + '\n').encode())
+            self.assertEqual(await get(r), no)
+            w.close()
+
+    async def test_manutencao(self):
+        await self.pair()
+        a, b, v = self.who('ANA'), self.who('BIA'), self.who('VIP')
+        x, y = await self.queue(a, b, 'C')
+        x.begin(), y.begin(), x.play(10), y.play(10)
+        (await v.session()).w.close()
+        await self.ok('vip', id=v.pid, on=True)
+        await self.ok('maint', on=True, wait=10, last=30)
+        self.assertFalse(self.s.control.closed())
+        self.clock.t += 600
+        self.assertTrue(self.s.control.closed())
+        self.assertFalse(self.s.control.refuses(a.pid))           # (quem esta lutando continua, e pode voltar se cair)
+        with self.assertRaisesRegex(ValueError, 'BUSY'):
+            await self.who('CAIO').session()
+        await v.session()
+        self.assertEqual(len((await self.ok('live'))['matches']), 1)
+        self.clock.t += 1800
+        await asyncio.sleep(1.2)
+        self.assertIsNone(self.s.control.get('maint'))
+        await self.who('CAIO').session()
+        await self.ok('maint', on=True, wait=0, last=0, out=True)
+        await asyncio.sleep(1.5)
+        self.assertEqual({p.name for p in self.s.players.values()}, {'VIP'})
+        await self.ok('maint', on=False)
+        await a.session()
+
+    async def test_evento_e_loja(self):
+        await self.pair()
+        a, b, k = self.who('ANA'), self.who('BIA'), self.s.bank
+        ma = await a.session()
+        await b.session()
+        await self.ok('setevent', times=2, hours=1)
+        self.assertEqual(k.shop.fight('M', 0, 'Q', [a.pid, b.pid], 0, 5000, -1), [270, 50])      # (60 em dobro e a primeira vitoria)
+        self.clock.t += 3600
+        self.assertEqual(k.shop.fight('N', 0, 'Q', [a.pid, b.pid], 0, 5000, -1), [60, 25])
+        self.assertIn('no', await self.ask('setevent', times=9, hours=1))
+        shop = lambda: ma.many('SHOP')
+        full = next(i['preco'] for i in CFG['loja']['itens'] if i['id'] == 'KAIOKEN')
+        await self.ok('setpromo', off=50, cat='AURAS', hours=2)
+        row = {i['id']: i for i in await self.ok('items')}
+        self.assertEqual((row['KAIOKEN']['price'], row['KAIOKEN']['full'], row['ASTRONAUT']['price']), (full // 2, full, row['ASTRONAUT']['full']))
+        k.shop.adjust(a.pid, 5000, 'x')
+        self.assertEqual(await ma.ask('BUY KAIOKEN|%d' % full), 'NO PRICE')
+        self.assertEqual(await ma.ask('BUY KAIOKEN|%d' % (full // 2)), 'OK BUY KAIOKEN')
+        self.clock.t += 7200
+        self.assertEqual({i['id']: i for i in await self.ok('items')}['KAIOKEN']['price'], full)
+        await self.ok('setitem', item='LEGENDARY', price=10)
+        await self.ok('setitem', item='SAIYAN', hide=True)
+        await self.ok('setitem', item='KAIOKEN', hide=True)
+        ids = {i['id']: i for i in k.shop.items() if not i['so_codigo']}
+        self.assertEqual((ids['LEGENDARY']['preco'], 'SAIYAN' in ids), (10, False))
+        self.assertEqual(await ma.ask('BUY SAIYAN|4000'), 'NO GONE')
+        k.shop.wear(a.pid, 'AURAS', 'KAIOKEN')                    # (escondido da loja: quem ja tem continua usando)
+        await self.ok('setitem', item='LEGENDARY', price=None)
+        await self.ok('setitem', item='SAIYAN', hide=False)
+        await self.ok('setitem', item='KAIOKEN', hide=False)
+        self.assertIsNone(self.s.control.get('items'))
+        await self.ok('door', name='shop', open=False)
+        self.assertEqual(await ma.ask('BUY LEGENDARY|2500'), 'NO GONE')
+        for bad in ({'off': 95, 'hours': 1}, {'off': 50, 'hours': 0}, {'off': 50, 'hours': 1, 'cat': 'X'}):
+            self.assertIn('no', await self.ask('setpromo', **bad))
+        self.assertIn('no', await self.ask('setitem', item='KAIOKEN', price=-1))
+
+    async def test_cuidar_da_conta(self):
+        await self.pair()
+        a, b = self.who('ANA'), self.who('BIA')
+        m = await a.session()
+        m.say('LJOIN Z0001')
+        await m.until('LE')
+        await self.ok('mute', id=a.pid, hours=2)
+        m.say('CHAT OI')
+        self.assertEqual(await m.until('NO '), 'NO SILENCED')
+        self.clock.t += 7200
+        m.say('CHAT OI')
+        self.assertIn('|ANA|OI', await m.until('CH '))
+        await b.session()
+        self.assertIn('no', await self.ask('rename', id=a.pid, name='BIA'))
+        self.assertIn('no', await self.ask('rename', id=a.pid, name='A|B'))
+        await self.ok('rename', id=a.pid, name='ana maria')
+        self.assertEqual((self.s.players[a.pid].name, self.s.bank.player(a.pid)['name']), ('ANA MARIA', 'ANA MARIA'))
+        await self.ok('remark', id=a.pid, text='amiga do João')
+        self.assertIn('no', await self.ask('setrp', id=a.pid, rp=100))
+        self.s.bank.rating(a.pid)
+        self.s.bank.run('UPDATE ranks SET placed=1')
+        await self.ok('setrp', id=a.pid, rp=2500)
+        await self.ok('ban', id=a.pid, on=True, days=1)
+        d = await self.ok('account', id=a.pid)
+        self.assertEqual((d['mark']['note'], d['rank']['rp'], d['mark']['ban'] > 0), ('amiga do João', 2500, True))
+        self.clock.t += 86400
+        self.s.control.cpu_at -= 60
+        self.s.control.beat()
+        self.assertEqual(self.s.bank.player(a.pid)['banned'], 0)
+        await a.session()
+        await self.ok('logout', id=a.pid)
+        with self.assertRaisesRegex(ValueError, 'LOGIN'):
+            await a.session()
+        await asyncio.sleep(.3)
+        for who, n in (('all', 2), ('online', 1)):
+            self.assertEqual(await self.ok('giftall', who=who, coins=50, ref='presente-' + who), {'people': n})
+            self.assertEqual(await self.ok('giftall', who=who, coins=50, ref='presente-' + who), {'people': 0})
+        self.assertEqual(self.s.bank.shop.wallet(b.pid)['coins'], 100)
+
+    async def test_correio(self):
+        await self.pair()
+        a, b = self.who('ANA'), self.who('BIA')
+        m = await a.session()
+        o = await b.session()
+        o.say('LJOIN Z0001')
+        await o.until('LE')
+        await self.ok('letter', id=a.pid, text='Seja bem-vinda ao servidor!', coins=500, ref='ref-000001')
+        self.assertEqual(await self.ok('letter', id=a.pid, text='Seja bem-vinda ao servidor!', coins=500, ref='ref-000001'), {'people': 0})
+        self.assertEqual((self.s.bank.shop.wallet(a.pid)['coins'], (await self.ok('letters', id=a.pid))['rows'][0]['read']), (500, 0))
+        m.say('LJOIN Z0001')
+        while 'CARTA' not in (l := await m.until('CH ')):
+            pass
+        self.assertIn('CARTA PARA VOCE: Seja bem-vinda ao servidor!', l)
+        self.assertIn('500 ZENI', await m.until('CH '))
+        self.assertGreater((await self.ok('letters', id=a.pid))['rows'][0]['read'], 0)
+        m.say('CHAT adm queria uma skin azul')
+        self.assertIn('CHEGOU', await m.until('CH '))
+        self.assertNotIn('skin azul', json.dumps(await self.ok('chat')))                         # (ninguem no lobby le)
+        self.assertEqual((await self.ok('home'))['state']['mail'], 1)
+        box = await self.ok('inbox')
+        self.assertEqual([(r['name'], r['text'], r['new']) for r in box['rows']], [('ANA', 'queria uma skin azul', 1)])
+        last = (await self.ok('letters', id=a.pid))['rows'][-1]['id']
+        self.assertEqual((await self.ok('inbox'))['unread'], 1)
+        await self.ok('readmail', id=a.pid, last=last)
+        self.assertEqual((await self.ok('inbox'))['unread'], 0)
+        self.assertEqual(await self.ok('letter', who='all', text='x' * 200, ref='ref-000002'), {'people': 2})
+        self.assertEqual([(r['people'], r['read']) for r in await self.ok('sentall')], [(2, 2)])
+        self.assertEqual((await self.ok('inbox'))['total'], 1)
+        for bad in ({'text': 'a|b'}, {'text': 'x' * 241}, {'text': 'coração'}, {'text': 'oi', 'ref': 'x'}, {'text': 'oi', 'coins': -5}, {'text': 'oi', 'item': 'NADA'}):
+            self.assertIn('no', await self.ask('letter', **{'id': a.pid, 'ref': 'ref-000003', **bad}), bad)
+        for i in range(12):
+            self.s.mail.receive(self.s.players[a.pid], 'oi')
+        self.assertEqual((await self.ok('inbox'))['unread'], 9)
+        await self.ok('mailopen', on=False)
+        m.say('CHAT ADM oi')
+        while 'ANA|ADM oi' not in await m.until('CH '):
+            pass
+        await self.ok('dropmail', id=a.pid)
+        self.assertEqual((await self.ok('inbox'))['total'], 0)
+
+    async def test_lobbies_temporada_e_recados(self):
+        await self.pair()
+        m = await self.who('ANA').session()
+        await self.ok('welcome', text='Bem-vindos ao Torneio')
+        await self.ok('addlobby', name='torneio do sul')
+        self.assertIn('no', await self.ask('addlobby', name='TORNEIO DO SUL'))
+        code = next(l['code'] for l in (await self.ok('control'))['lobbies'] if l['name'] == 'TORNEIO DO SUL')
+        m.say('LJOIN ' + code)
+        self.assertIn('Bem-vindos ao Torneio', await m.until('CH '))
+        await self.ok('notices', texts=['Entre no nosso grupo'], every=5)
+        self.s.control.noticed -= 300
+        while 'grupo' not in await m.until('CH '):
+            pass
+        await self.ok('clearchat', code=code)
+        await self.ok('droplobby', code=code)
+        self.assertEqual(await m.until('LX'), 'LX KICKED')
+        await asyncio.sleep(.6)
+        self.assertNotIn(code, self.s.lobbies)
+        n = self.s.bank.season
+        await self.ok('season', days=10)
+        self.assertEqual((await self.ok('home'))['season'], [n, 864000])
+        await self.ok('season', days=0)
+        await asyncio.sleep(1.5)
+        self.assertEqual(self.s.bank.season, n + 1)
+
+    async def test_ajustes_voltam_ao_ligar(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            path = os.path.join(d, 'online.db')
+            s = salas.Server(copy.deepcopy(CFG), path)
+            s.control.turn('moedas.vitoria', 123)
+            s.control.put('welcome', 'OI')
+            s.control.put('fixed', ['UM', 'DOIS', 'TRES'])
+            s.bank.run("INSERT OR REPLACE INTO panel_set VALUES('estragado','{')")
+            s.bank.db.close()
+            s = salas.Server(copy.deepcopy(CFG), path)
+            self.assertEqual((s.cfg['moedas']['vitoria'], s.control.get('welcome'), [l.name for l in s.lobbies.values()]), (123, 'OI', ['UM', 'DOIS', 'TRES']))
+            self.assertEqual(s.control.turn('moedas.vitoria', None), CFG['moedas']['vitoria'])
+            s.bank.db.close()
+
+    async def fighting(self, kind='C'):
+        a, b = self.who('ANA'), self.who('BIA')
+        x, y = await self.queue(a, b, kind)
+        for s in (x, y):
+            s.begin(), s.play(10), s.fight()
+        await asyncio.sleep(.1)
+        return a, b, x, y
+
+    @staticmethod
+    def press(s, *buttons, hold=2, rest=9):
+        for b in buttons:
+            for n, v in ((hold, b), (rest, 0)):
+                for _ in range(n):
+                    s.w.write(partida.frame(partida.PAD, struct.pack('<II4B', s.step, v, 128, 128, 128, 128)))
+                    s.step += 1
+
+    async def test_comandos_lidos(self):
+        await self.pair()
+        a, b, x, y = await self.fighting()
+        self.press(x, 1, 0x10, 1, 0x80, 1)
+        y.play(200)
+        await asyncio.sleep(.2)
+        x.result(0, 40, step=x.step - 1), y.result(0, 40, step=x.step - 1)
+        await self.gone(x.mid)
+        await asyncio.sleep(.1)
+        got = await self.ok('inputs', match=x.mid, fight=0)
+        one = {r['name']: r for r in got['rows']}[a.name if x.side == 0 else a.name]
+        self.assertEqual((one['counts'][0], one['counts'][4], one['counts'][7], one['bad']), (3, 1, 1, {'botao': 3}))
+        self.assertEqual([r['name'] for r in (await self.ok('commands'))['rows']], [one['name']])
+        await asyncio.sleep(1.2)
+        self.assertEqual(self.s.bank.player(a.pid)['banned'], 0)                                 # (a primeira vez e um aviso)
+        self.assertIn('BANIDA POR UM TEMPO', (await self.ok('letters', id=a.pid))['rows'][-1]['text'])
+        for i, days in ((1, 1), (2, 2), (3, 4)):
+            self.s.bank.run('INSERT INTO inputs SELECT ?,0,player,other,at,steps,presses,counts,bad FROM inputs WHERE player=? AND match=?', 'X%d' % i, a.pid, x.mid)
+            self.s.watch.punish(a.pid, 'botao')
+            self.assertEqual((self.s.bank.player(a.pid)['banned'], self.s.control.mark(a.pid)['ban_until'] - self.clock.t), (1, days * 86400))
+            self.s.bank.run('UPDATE players SET banned=0')
+        self.assertEqual((await self.ok('account', id=a.pid))['mark']['strikes'], 4)
+        await self.ok('ban', id=a.pid, on=False)
+        self.assertEqual((await self.ok('account', id=a.pid))['mark']['strikes'], 0)
+        self.assertEqual((await self.ok('account', id=b.pid))['mark']['strikes'], 0)
+
+    async def test_botao_proibido_acaba_com_a_luta(self):
+        await self.pair()
+        rule = {'banned': ['L2'], 'times': 2, 'punish': False, 'warnings': 1, 'days': 1}
+        for bad in ({'banned': ['SELECT']}, {'banned': 'L2'}, {'action': 'x'}, {'times': 0}, {'days': 99}):
+            self.assertIn('no', await self.ask('setcommands', **{**rule, 'action': 'perde', **bad}), bad)
+        await self.ok('setcommands', action='perde', **rule)
+        a, b, x, y = await self.fighting('R')
+        self.press(x, 1, 1)
+        y.play(40)
+        self.assertIn('comando', await y.until('END'))
+        m = self.s.bank.one('SELECT * FROM matches')
+        self.assertEqual((m['winner'], m['reason'], self.rank(a)['l'], self.rank(b)['w']), (1 - x.side, 'comando', 1, 1))
+        self.assertEqual(self.s.bank.locked(a.pid), 0)
+        self.assertEqual(self.s.bank.one('SELECT COUNT(*) FROM matches')[0], 1)
+        await asyncio.sleep(.8)
+        await self.ok('setcommands', action='anula', **rule)
+        x, y = await self.queue(a, b, 'Q'[:0] + 'C')
+        for s in (x, y):
+            s.begin(), s.play(10), s.fight()
+        await asyncio.sleep(.1)
+        self.press(y, 1, 1)
+        x.play(40)
+        self.assertIn('comando', await x.until('END'))
+        self.assertEqual(self.s.bank.one('SELECT COUNT(*) FROM matches')[0], 1)
+        self.assertEqual((await self.ok('commands'))['total'], 2)
+
+    async def test_jogo_alterado(self):
+        await self.pair()
+        a, b, x, y = await self.fighting('R')
+        self.press(x, 1)
+        y.play(11)
+        await asyncio.sleep(.1)
+        x.hash(1), y.hash(2)
+        await self.gone(x.mid)
+        await asyncio.sleep(.1)
+        self.assertEqual([(r['name'], r['bad']) for r in (await self.ok('commands'))['rows']], [('ANA', {'suspeito': 1})])
+
+    def test_leitura(self):
+        def read(steps):
+            r, at = comandos.Reader(), 0
+            for b, gap in steps:
+                r.pad(at, struct.pack('<I4B', b, 128, 128, 128, 128), 1), r.pad(at + 1, partida.NONE_PAD, 1)
+                at += gap
+            return r.bad(1, 3)
+        import random
+        g = random.Random(5)
+        self.assertEqual(read([(0x80, 3)] * 60), {'turbo': 1})
+        self.assertEqual(read([(0x80, 5)] * 900), {})                                            # (12 vezes por segundo, a mao)
+        self.assertEqual(read([(0x80, 2)] * 25 + [(0x10, 9)] + [(0x80, 2)] * 25), {})
+        combo = [(0x80, 7), (0x10, 12), (0x40, 5), (0x20, 9), (0x80, 31), (0x10, 8), (0x80, 6), (0x1000, 4), (0x40, 11), (0x10, 7), (0x20, 13), (0x80, 22)]
+        self.assertIn('macro', read(combo * 12))
+        hand = [(b, max(2, t + g.randint(-2, 2))) for b, t in combo * 60]
+        self.assertEqual(read(hand), {})
+        for _ in range(30):
+            self.assertEqual(read([(1 << g.choice((4, 5, 6, 7, 12, 13, 14, 15)), g.randint(3, 20)) for _ in range(3000)]), {})
+        self.assertEqual(read([(0x100, 9)]), {'alterado': 1})
+        self.assertEqual(read([(1, 9)] * 3 + [(0x10000, 9)]), {'botao': 3, 'alterado': 1})
+
+    async def test_denuncias(self):
+        await self.pair()
+        a, b = self.who('ANA'), self.who('BIA')
+        x, y = await self.queue(a, b, 'C')
+        for s in (x, y):
+            s.begin(), s.play(10), s.fight()
+        x.result(0, 9, step=9), y.result(0, 9, step=9)
+        await self.gone(x.mid)
+        m, o = await a.session(), await b.session()
+        for s in (m, o):
+            s.say('LJOIN Z0001')
+            await s.until('LE')
+        o.say('CHAT SEU RUIM')
+        while 'SEU RUIM' not in await m.until('CH '):
+            pass
+        for bad in ('9 ' + b.pid, '-1 ' + b.pid, '0 ' + a.pid, '0 NADA', 'x', ''):
+            m.say('REPORT ' + bad)
+            self.assertEqual((await m.until('NO')).strip(), 'NO BAD', bad)
+        m.say('REPORT 2 ' + b.pid)
+        await m.until('OK REPORT')
+        m.say('REPORT 0 ' + b.pid)
+        self.assertEqual((await m.until('NO')).strip(), 'NO REPORTED')
+        o.say('CHAT DENUNCIAR ANA FICA FUGINDO')
+        while 'DENUNCIA CHEGOU' not in await o.until('CH '):
+            pass
+        self.assertNotIn('FUGINDO', str(self.s.lobbies['Z0001'].chat))
+        got = await self.ok('reports')
+        self.assertEqual((got['waiting'], [(r['name'], r['against'], r['reason'], r['text'], r['match'], [c[1] for c in r['chat']]) for r in got['rows']]),
+                         (2, [('BIA', 'ANA', 'Outro motivo', 'FICA FUGINDO', x.mid, []), ('ANA', 'BIA', 'Ofensas no chat', '', x.mid, ['SEU RUIM'])]))
+        self.assertEqual((await self.ok('home'))['state']['reports'], 2)
+        await self.ok('closereport', id=got['rows'][1]['id'], thank=True)
+        while 'OBRIGADO PELA DENUNCIA' not in await m.until('CH '):
+            pass
+        self.assertIn('no', await self.ask('closereport', id=got['rows'][1]['id']))
+        self.assertEqual((await self.ok('account', id=b.pid))['mark']['reports'], 1)
+        for i in range(6):
+            pid = self.s.bank.create('Z%d' % i, '')
+            self.assertEqual(self.s.reports.make(self.s.players[a.pid], pid, 0), 'REPORTS' if i > 3 else '')
+
+    async def test_avisos(self):
+        await self.pair()
+        start = (await self.ok('events', since=-1))
+        self.assertEqual(start['rows'], [])
+        a = self.who('ANA')
+        m = await a.session()
+        m.say('LJOIN Z0001')
+        await m.until('LE')
+        m.say('CHAT ADM TUDO BEM?')
+        while 'CHEGOU' not in await m.until('CH '):
+            pass
+        got = await self.ok('events', since=start['last'])
+        self.assertEqual([(e['kind'], e['title'], e['go']) for e in got['rows']], [('account', 'Conta nova', 'account/' + a.pid), ('mail', 'Mensagem de ANA', 'letters/' + a.pid)])
+        self.assertEqual((await self.ok('events', since=got['last']))['rows'], [])
+        self.assertEqual((await self.ok('events', since=got['last'] + 50)), {'last': got['last'], 'rows': []})
+        al = self.s.alerts
+        for v, n in ((50, 0), (19, 1), (10, 1), (25, 1), (31, 1), (12, 2)):
+            al.health({'battery': v, 'temp': 30, 'disk': [0, 9999]})
+            self.assertEqual(len(al.since(got['last'])['rows']), n, v)
+
+    async def test_copia_para_o_app(self):
+        await self.pair()
+        self.assertIn('no', await self.ask('pack'))                                              # (um banco so na memoria)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'online.db')
+            c = sqlite3.connect(path)
+            self.s.bank.create('ANA', ''), self.s.bank.create('BIA', '')
+            self.s.bank.db.backup(c), c.close()
+            self.s.panel.path = path
+            got = await self.ok('pack')
+            data = b''
+            while len(data) < got['size']:
+                data += base64.b64decode(await self.ok('packpart', sha=got['sha'], at=len(data)))
+            self.assertEqual((hashlib.sha256(data).hexdigest(), got['people']), (got['sha'], 2))
+            self.assertIn('no', await self.ask('packpart', sha='x', at=0))
+            self.assertIn('no', await self.ask('packpart', sha=got['sha'], at=-1))
+            self.assertEqual((await self.ok('pack'))['sha'], got['sha'])
+            save, new = os.path.join(d, 'levada.db.gz'), os.path.join(d, 'outro', 'online.db')
+            with open(save, 'wb') as f:
+                f.write(data)
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                admin.restore(save, new, 1), admin.restore(save, new, 1)
+            self.assertIn('2 contas', said.getvalue())
+            c = sqlite3.connect(new)
+            self.assertEqual([r[0] for r in c.execute('SELECT name FROM players ORDER BY name')], ['ANA', 'BIA'])
+            c.close()
+            self.assertEqual(sum(f.startswith('antes-de-restaurar') for f in os.listdir(os.path.dirname(new))), 1)
+            with open(save, 'wb') as f:
+                f.write(data[:len(data) // 2])
+            with self.assertRaises(SystemExit):
+                admin.restore(save, new, 1)
+            with self.assertRaises(SystemExit):
+                admin.restore(os.path.join(d, 'nada.gz'), new, 1)
+            c = sqlite3.connect(new)
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM players').fetchone()[0], 2)
+            c.close()
+            self.s.panel.path = ':memory:'
+
 
 if __name__ == '__main__':
     unittest.main()

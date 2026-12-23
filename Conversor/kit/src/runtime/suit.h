@@ -7,9 +7,13 @@
 #define PER (2 * (SEG + 1))
 #define PI 3.14159265f
 typedef struct { V3 p[PER], n[PER]; float uv[PER][2]; int nv, color, bone, glass, wave; } Strip;   /* glass: how much of it shows, of 128; 0 solid. wave: it streams (uv's v: how far along), each with its own number */
-enum { SUIT_SPACE, SUIT_STATION, SUIT_TITAN, SUIT_SUN, SUIT_BEAST, SUITS };
-static Strip s_strip[2100];
-static struct { int first, n; } s_suit[SUITS];
+enum { SUIT_SPACE, SUIT_STATION, SUIT_TITAN, SUIT_SUN, SUIT_BEAST, SUIT_DRIVER, SUIT_POSTBOY, SUIT_RANGER, SUIT_MONK, SUIT_NOMAD, SUIT_COAT_GOKU, SUIT_COAT_VEGETA, SUIT_RANGER_SUPER, SUIT_NONE, SUIT_DEMONS, SUITS = SUIT_DEMONS + 6 * DEMONS * PACKS };
+/* (a strip sewn: its places are those of his rest, and it goes with several joints: garment.h) */
+enum { SEWN = 1000, MAX_SEWN = 2600 };
+enum { STRIPS = 4200, PACK_STRIPS = 3000 };             /* (a fighter's of a pack are made when first worn, in a place of their own) */
+static Strip s_own[STRIPS], *s_strip = s_own, *s_packed[PACKS][DEMONS];
+static int s_most = STRIPS;
+static struct { const Strip *at; int n; } s_suit[SUITS];
 static int s_nstrip, s_bone, s_glass, s_wave, s_seg = SEG, s_shell = SK_MAIN;      /* (the helmet's colour) */
 static struct { float x, y, pow; } s_shape = {1, 1, 1};   /* a band's section: its half sizes, 1 an ellipse, under 1 nearer a box */
 static float spow(float v, float e) { return v < 0 ? -powf(-v, e) : powf(v, e); }
@@ -26,7 +30,7 @@ static void wind(Strip *s) {
 }
 static Strip *strip_new(int color, int nv) {
     static Strip none;
-    Strip *s = s_nstrip < (int)(sizeof s_strip / sizeof *s_strip) ? &s_strip[s_nstrip++] : &none;
+    Strip *s = s_nstrip < s_most ? &s_strip[s_nstrip++] : &none;
     s->color = color;
     s->bone = s_bone;
     s->glass = s_glass;
@@ -639,13 +643,48 @@ static void suit_titan(void) {                   /* the fourth Super Saiyan's */
         ring((V3){0, 3.9f, 0}, UP, 0, .4f, 1.36f, .34f, SK_DARK);
     }
 }
+#include "casual.h"
+#include "wild.h"
+#include "fox.h"
+#include "robes.h"
+#include "demons.h"
+#include "packs.h"
+#include "space.h"
+#include "desert.h"
+#include "cyber.h"
+#include "druid.h"
+#include "basalt.h"
+#include "fiends.h"
 static void suits(void) {
     if (s_nstrip) return;
-    static void (*const make[SUITS])(void) = {suit_closed, suit_station, suit_titan, suit_sun, suit_beast};
-    for (int i = 0; i < SUITS; i++) {
-        s_suit[i].first = s_nstrip;
+    static void (*const make[SUIT_DEMONS])(void) = {suit_closed, suit_station, suit_titan, suit_sun, suit_beast, suit_driver, suit_postboy, suit_ranger, suit_monk, suit_nomad, suit_coat_goku, suit_coat_vegeta, suit_ranger_super, suit_none};
+    for (int i = 0; i < SUIT_DEMONS; i++) {
+        const int first = s_nstrip;
         make[i]();
-        s_suit[i].n = s_nstrip - s_suit[i].first;
+        s_suit[i].at = &s_own[first], s_suit[i].n = s_nstrip - first;
     }
-    rt_log("skins: the suits' strips: %d, %d, %d, %d, %d", s_suit[0].n, s_suit[1].n, s_suit[2].n, s_suit[3].n, s_suit[4].n);
+    rt_log("skins: %d strips, %d sewn", s_nstrip, s_nsewn);
+}
+static void pack_suits(int pack, int who) {
+    static uint8_t tried[PACKS][DEMONS];
+    if (tried[pack][who]) return;
+    tried[pack][who] = 1;
+    Strip *to = calloc(PACK_STRIPS, sizeof *to);
+    if (!to || !k_make[pack][who]) { free(to); return; }
+    const int was = s_nstrip, most = s_most, n = pack_forms(who, pack), i = SUIT_DEMONS + 6 * (DEMONS * pack + who);
+    int first[7];
+    s_strip = to, s_nstrip = 0, s_most = PACK_STRIPS, s_wave = s_glass = 0;
+    for (int k = 0; k < n; k++) {
+        first[k] = s_nstrip;
+        s_knee = k_fit[k_fit_of[who][k]].knee;
+        k_make[pack][who](k);
+        s_wave = s_glass = 0;
+    }
+    first[n] = s_nstrip, s_knee = .72f;
+    if (s_nstrip >= PACK_STRIPS) rt_log("skins: pack %d, fighter %d: too many strips", pack, who);
+    Strip *const fit = realloc(to, (size_t)(s_nstrip + 1) * sizeof *to);
+    if (fit) to = fit;
+    for (int k = 0; k < n; k++) s_suit[i + k].at = &to[first[k]], s_suit[i + k].n = first[k + 1] - first[k];
+    s_packed[pack][who] = to;
+    s_strip = s_own, s_nstrip = was, s_most = most;
 }

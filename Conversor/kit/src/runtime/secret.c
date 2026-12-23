@@ -164,6 +164,7 @@ FN(__real_F_001b8210);
 int who_queue(CPU *restrict c, uint8_t *restrict m);
 void who_shown(void);
 void who_draw(CPU *restrict c, uint8_t *restrict m);
+void sv_draw(CPU *restrict c, uint8_t *restrict m);
 /* the sprite queue drawn: who.c leaves out the rows of the New Game / Load Game menu while who plays is chosen */
 void __wrap_F_001b8210(CPU *restrict c, uint8_t *restrict m) {
     og_m = m;
@@ -215,6 +216,7 @@ void __wrap_F_002c3fa0(CPU *restrict c, uint8_t *restrict m) {
         }
     }
     if (!netplay_active()) __real_F_002c3fa0(c, m);          /* ("SELECT Guide": there is none in a match, netplay.c) */
+    sv_draw(c, m);                                           /* (stagevote.c: the vote for the stage) */
     who_draw(c, m);                                          /* (who.c: who plays, at Roshi's menu) */
 }
 #endif

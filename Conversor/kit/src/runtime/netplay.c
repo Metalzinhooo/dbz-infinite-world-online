@@ -46,7 +46,9 @@
 #include <string.h>
 #include "rt.h"
 #include "netplay.h"
+#include "skins.h"
 #include "replay.h"
+#include "stagevote.h"
 
 #ifndef _WIN32
 #include <arpa/inet.h>
@@ -280,6 +282,17 @@ static int send_msg(uint8_t type, const void *p, uint32_t n) {
 #define CAN_FULL 1
 #define FULL_MARK 0x4c4c5546u
 static int s_peer_can, s_full;
+/* skins are changed as costumes are, while fighters are chosen, and a costume is part of what both games must agree on.
+   So each knows what both accounts have (the server says it: SKINS), and works out both sides' choices from the pads.
+   Only when both games can: the guest says so in its hello (over the delay, that nobody reads of it: SKINS_BIT and how many
+   skins it knows), the host in the first region's last word, that who watches and the replays have as well */
+#define SKINS_BIT 0x80000000u
+static int s_skins_on, s_peer_skins, s_srv_skins, s_wears[2], s_srv_magic, s_magics[2];
+static uint32_t s_has[2], s_srv_has[2];     /* bit n: skin n */
+static int s_peer_sv, s_sv_on;              /* the vote for the stage (stagevote.c): the guest knows it; this match has it */
+static uint32_t start_mark(void) {
+    return s_skins_on ? SKINS_BIT | (uint32_t)s_full << 30 | (s_has[0] >> 1 & 0x7FFF) << 15 | (s_has[1] >> 1 & 0x7FFF) : s_full ? FULL_MARK : 0;
+}
 int np_full(void) { return s_active && s_full; }
 
 static uint32_t my_delay(void) { return s_by_server ? (uint32_t)s_srv_delay : s_my_delay; }
@@ -287,6 +300,8 @@ static void say_hello(void) {
     Hello h = {MAGIC, NP_VERSION, my_delay(), ""};
     memcpy(h.name, s_name, NP_NAME);
     h.name[NP_NAME - 1] = CAN_FULL;
+    if (!s_hosting && s_by_server) h.delay |= SKINS_BIT | (uint32_t)SKINS << 8;
+    if (!s_hosting) h.delay |= SV_CAN;
     send_msg(M_HELLO, &h, sizeof h);
     if (s_by_server && (s_flags & 32)) send_msg(M_PADS, (const uint8_t[5]){0}, 5);     /* (none: the server knows we can read them) */
     s_heard = now_ms();
@@ -327,6 +342,7 @@ static void server_says(const char *t) {
         const char *w = t + 4;
         fail(NP_LOST, !strcmp(w, "divergiu") ? "The two games went apart.\nThis fight does not count."
                       : !strcmp(w, "servidor") ? "The server is restarting.\nThis fight does not count."
+                      : !strcmp(w, "comando") ? "A forbidden button was used.\nThe server ended this fight."
                       : !strcmp(w, "queda") ? "The connection was lost.\nThis fight does not count." : "%s left.", s_names[1]);
     }
 }
@@ -561,6 +577,8 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         memcpy(s_peer, h.name, NP_NAME);
         s_peer[NP_NAME - 1] = 0;
         s_peer_can = h.name[NP_NAME - 1] == CAN_FULL;
+        s_peer_skins = s_hosting && h.delay >> 8 == (SKINS_BIT >> 8 | (uint32_t)SKINS);
+        s_peer_sv = s_hosting && (h.delay & SV_CAN);
         s_delay = s_hosting ? my_delay() : h.delay;
         if (s_delay < 1 || s_delay > 15) s_delay = 3;
         s_hello_in = 1;
@@ -583,21 +601,29 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         memcpy(&at, p, 4);
         n -= 4;
         if (s_hosting || s_go) break;
+        if (at == SV_MARK) { s_sv_on = n == 4; break; }      /* (games of before it pass it by) */
         for (int i = 0; i < s_want_n; i++)          /* (only what this game asked for: the other may be anybody) */
             if (s_want[i].addr == at && s_want[i].len == n) {
                 memcpy(g_ram + at, p + 4, n);
                 if (!i) {
                     uint32_t last;
                     memcpy(&last, p + n, 4);            /* (the data's last word: it begins at p + 4) */
-                    s_full = last == FULL_MARK;
-                    if (s_full) memset(g_ram + at + n - 4, 0, 4);
+                    s_full = last == FULL_MARK, s_skins_on = 0;
+                    if (last & SKINS_BIT) {
+                        const uint32_t a = (last >> 15 & 0x7FFF) << 1, b = (last & 0x7FFF) << 1;
+                        if (s_watch || (s_srv_skins && a == s_srv_has[0] && b == s_srv_has[1])) s_skins_on = 1, s_has[0] = a, s_has[1] = b, s_full = last >> 30 & 1;
+                    }
+                    if (s_full || s_skins_on) memset(g_ram + at + n - 4, 0, 4);
                 }
                 s_regions_in++;
                 break;
             }
         break;
     }
-    case M_GO: s_go = 1; break;
+    case M_GO:
+        if (s_rp.on && n == 3) s_flags = (s_flags & 255) | p[0] << 8 | p[1] << 16, s_srv_magic = p[2];      /* (a replay's: what they wore) */
+        s_go = 1;
+        break;
     case M_PAD: {
         PadMsg q;
         if (n != sizeof q) break;
@@ -1195,6 +1221,58 @@ void np_forget_account(void) {
     id_write(server, "", NULL);
     pthread_mutex_unlock(&s_login_mx);
 }
+/* the newest version there is: the server tells who asks (LATEST), and who it turns away (ERR VERSION 6 1.8) */
+static volatile int s_must;
+static char s_latest[2][16];
+static volatile int s_latest_now;
+static int version_number(const char *v) {
+    int a = 0, b = 0, c = 0;
+    return sscanf(v, "%d.%d.%d", &a, &b, &c) >= 1 ? a * 1000000 + b * 1000 + c : 0;
+}
+static void latest_is(const char *v, int must) {
+    const int newer = version_number(v) > version_number(GAME_VERSION);
+    LOCK;
+    if (strcmp(s_latest[s_latest_now], newer ? v : "")) {
+        const int to = !s_latest_now;
+        snprintf(s_latest[to], sizeof s_latest[to], "%s", newer ? v : "");
+        s_latest_now = to;
+        if (newer) rt_log("online: version %s is out, this is %s%s", v, GAME_VERSION, must ? ": online only with that one" : "");
+    }
+    s_must = newer && must;
+    UNLOCK;
+}
+const char *np_latest(void) { return s_latest[s_latest_now]; }
+int np_must_update(void) { return s_must; }
+int np_turned_away(const char *l) {
+    char v[16];
+    if (strncmp(l, "ERR VERSION", 11)) return 0;
+    if (sscanf(l, "ERR VERSION %*d %15[0-9.]", v) == 1) latest_is(v, 1);
+    return 1;
+}
+static void *latest_thread(void *arg) {
+    (void)arg;
+#ifdef _WIN32
+    WSADATA w;
+    if (WSAStartup(MAKEWORD(2, 2), &w)) return NULL;
+#endif
+    for (;;) {
+        char l[64], v[16];
+        int must, ok = 0;
+        SOCKET s = s_server[0] ? server_dial() : INVALID_SOCKET;
+        if (s != INVALID_SOCKET) {
+            if (server_say(s, "LATEST\n") && server_line(s, l, sizeof l, SERVER_MS) > 0 && sscanf(l, "LATEST %15[0-9.] %d", v, &must) == 2) latest_is(v, must), ok = 1;
+            closesocket(s);
+        }
+        plat_sleep_us((ok ? 600u : 120u) * 1000000u);
+    }
+    return NULL;
+}
+void np_look_latest(void) {
+    static int on;
+    pthread_t t;
+    if (!on && !pthread_create(&t, NULL, latest_thread, NULL)) pthread_detach(t);
+    on = 1;
+}
 static const char *login_no(const char *l) {
     static const struct { const char *word, *say; } k[] = {
         {"VERSION", "Your game is out of date.\nUpdate it in the launcher."}, {"BANNED", "This account is banned."}, {"MANY", "Too many new accounts.\nTry again in an hour."},
@@ -1209,21 +1287,48 @@ static const char *login_no(const char *l) {
     return "The server said no.";
 }
 /* what the fighters wear (skins.h: a skin, and an aura 4 bits on), only for the eyes: this account's own, by what the server
-   says it has; in a match of the server's, each side's by what it says of both. Nobody's in a replay */
-static volatile int s_own_look;
-void np_own_look(int look) { s_own_look = look & 255; }
+   says it has; in a match of the server's, each side's by what it says of both, and what they chose since (np_skin_pick). What was chosen away from the server is held until it knows */
+static volatile int s_own_look, s_own_held;
+static volatile uint32_t s_own_has;
+void np_own_look(int look) { s_own_look = s_own_held ? (look & 0xF0) | (s_own_look & 15) : look & 255; }
+void np_own_skin(int skin, int held) { s_own_look = (s_own_look & 0xF0) | (skin & 15), s_own_held = held; }
+void np_own_has(uint32_t skins) { s_own_has = skins; }
+int np_own_look_now(void) { return s_own_look; }
+/* the same of the colour of their magic (skins.h): the server says it in WELCOME, and of both sides in MAGIC before START */
+static volatile int s_own_magic;
+void np_own_magic(int magic) { s_own_magic = magic & 15; }
+int np_magic(int side) {
+    if (s_active && (s_by_server || s_rp.on)) return s_magics[side & 1];
+    return !s_rp.on && side == (s_active && !s_hosting) ? s_own_magic : 0;
+}
+/* the skins this side may be given in its choice of fighter, and the one it has: 0, none may (its costumes are the game's) */
+int np_skins(int side, uint32_t *has, int *skin) {
+    if (s_active ? !s_skins_on : side) return 0;
+    *has = s_active ? s_has[side & 1] : s_own_has, *skin = (s_active ? s_wears[side & 1] : s_own_look) & 15;
+    return 1;
+}
+/* 1: it is this account's own choice */
+int np_skin_pick(int side, int skin) {
+    if (s_active) s_wears[side & 1] = (s_wears[side & 1] & 0xF0) | (skin & 15);
+    return !s_active || (!s_watch && !s_rp.on && side == !s_hosting);
+}
 int np_look(int side) {
+    if (s_active && (s_by_server || s_rp.on)) return s_wears[side & 1];
     if (s_rp.on) return 0;
-    if (s_active && s_by_server) return s_flags >> (side ? 16 : 8) & 255;
     return side == (s_active && !s_hosting) ? s_own_look : 0;
 }
 /* (s_login_mx held) dials and says who it is: a connection this player is known in, or INVALID_SOCKET and err */
 static SOCKET enter(const char *server, const char *hello, char name[NP_NAME], char *err, size_t n, int *refused) {
     char id[8], key[40], l[256];
     snprintf(err, n, "The server could not\nbe reached.");
+    char said[160];
+    const char *after = strchr(strchr(hello, ' ') + 1, ' ');      /* (WORD protocol:version ...) */
+    snprintf(said, sizeof said, "%.*s:%s%s", (int)(after - hello), hello, GAME_VERSION, after);
+    int plain = 0;
+again:;
     SOCKET s = server_dial();
     if (s == INVALID_SOCKET) { s_server_ok = -1; return s; }
-    int on = 1, ok = server_say(s, hello), k = 0;
+    int on = 1, ok = server_say(s, plain ? hello : said), k = 0;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);
     while (ok && (k = server_line(s, l, sizeof l, SERVER_MS)) > 0) {
         if (sscanf(l, "ID %7s %39s", id, key) == 2) id_write(server, id, key);
@@ -1231,13 +1336,16 @@ static SOCKET enter(const char *server, const char *hello, char name[NP_NAME], c
             snprintf(name, NP_NAME, "%.*s", (int)strcspn(l + 8, "|") < NP_NAME ? (int)strcspn(l + 8, "|") : NP_NAME - 1, l + 8);
             const char *p = l + 8;                                      /* (name, rank, level, season, what the account wears) */
             for (int i = 0; p && i < 4; i++) p = strchr(p, '|'), p = p ? p + 1 : p;
-            int skin = 0, aura = 0;
-            if (p && sscanf(p, "%d|%d", &skin, &aura) == 2) np_own_look((skin & 15) | (aura & 15) << 4);
+            int skin = 0, aura = 0, magic = 0;
+            if (p && sscanf(p, "%d|%d|%d", &skin, &aura, &magic) >= 2) np_own_look((skin & 15) | (aura & 15) << 4), np_own_magic(magic);
+            memset(said, 0, sizeof said);
             s_server_ok = 2;
             return s;
         } else break;
     }
     closesocket(s);
+    if (ok && k > 0 && !plain && sscanf(l, "ERR VERSION %d", &on) == 1 && on == (int)NP_VERSION) { plain = 1; goto again; }      /* (a server of before 1.7: it takes the protocol alone) */
+    memset(said, 0, sizeof said);
     if (ok && k > 0) { snprintf(err, n, "%s", login_no(l)); *refused = !strncmp(l, "ERR LOGIN", 9); }
     s_server_ok = -1;
     return INVALID_SOCKET;
@@ -1284,6 +1392,7 @@ static const char *why_not(const char *w, int arg) {
         snprintf(t, sizeof t, "You left ranked fights.\nWait %d min %02d s.", arg / 60, arg % 60);
         return t;
     }
+    if (!strcmp(w, "VERSION")) return "Your game is out of date.\nUpdate it in the launcher.";
     return !strcmp(w, "FULL") ? "The room is full." : !strcmp(w, "PASS") ? "Wrong password." : !strcmp(w, "SELF") ? "That room is yours."
            : !strcmp(w, "BUSY") ? "You are already in a\nroom, station or fight." : "The room is not there\nanymore.";
 }
@@ -1383,21 +1492,31 @@ static void *server_thread(void *arg) {
                 strcpy(s_mid, mid), strcpy(s_token, token);
                 memcpy(s_names, names, sizeof names);
                 s_srv_delay = delay, s_flags = flags;
+                if (kind != J_RESUME) s_srv_skins = s_srv_magic = 0;
                 if (s_listen != INVALID_SOCKET) { closesocket(s_listen); s_listen = INVALID_SOCKET; }
                 if (s_sock != INVALID_SOCKET) { closesocket(s_sock); s_sock = INVALID_SOCKET; s_connecting = 0; }
             }
             UNLOCK;
             if (!ready) { closesocket(c); c = INVALID_SOCKET; }
+        } else if (ready && sscanf(l, "SKINS %d %d", &a, &b) == 2) {
+            LOCK;
+            if (n == s_job_n && kind != J_RESUME) s_srv_skins = 1, s_srv_has[0] = (uint32_t)a & 0xFFFE, s_srv_has[1] = (uint32_t)b & 0xFFFE;
+            UNLOCK;
+        } else if (ready && sscanf(l, "MAGIC %d %d", &a, &b) == 2) {
+            LOCK;
+            if (n == s_job_n && kind != J_RESUME) s_srv_magic = (a & 15) | (b & 15) << 4;
+            UNLOCK;
         } else if (!strcmp(l, "START") && ready) {
             LOCK;
             if (n == s_job_n) { take_sock(c, side); c = INVALID_SOCKET; mine = s_job_n; ready = 0; }
             UNLOCK;
         } else if ((a = 0, sscanf(l, "NO %15s %d", word, &a)) >= 1 || sscanf(l, "ERR %15s", word) == 1) {
+            np_turned_away(l);
             closesocket(c);
             c = INVALID_SOCKET;
             int was = ready;
             ready = 0;
-            if (kind == J_HOST && strcmp(word, "BUSY")) {
+            if (kind == J_HOST && strcmp(word, "BUSY") && strcmp(word, "VERSION")) {
                 LOCK;                        /* (who was coming did not: the room opens again) */
                 if (was && n == s_job_n) { int vis = s_visible; open_room(s_quick_port, vis && !*s_pass); s_visible = vis; host_job(); }
                 UNLOCK;
@@ -1476,7 +1595,8 @@ int np_replay(const char *file) {
     LOCK;
     fresh();
     s_rp.b = b, s_rp.n = n, s_rp.at = 0, s_rp.on = s_watch = s_peer_ready = 1, s_rp.fast = s_hosting = 0;
-    s_by_server = h.by_server != 0, s_flags = (h.flags & 3) | (h.votes ? 4 : 0), s_delay = h.delay;
+    s_by_server = h.by_server != 0, s_flags = (h.flags & 3) | (h.votes ? 4 : 0) | (h.skins & 15) << 8 | (h.skins >> 4) << 16, s_delay = h.delay;
+    s_srv_magic = 0;
     memcpy(s_names, h.names, sizeof s_names);
     watch_fresh();
     s_state = NP_CONNECTED;
@@ -1626,11 +1746,15 @@ static void tune_delay(void) {
 int np_begin(const NpRegion *r, int n) {
     LOCK;
     uint64_t t0 = now_ms();
-    s_want = r, s_want_n = n, s_full = 0;
+    s_want = r, s_want_n = n, s_full = s_skins_on = s_sv_on = 0;
+    sv_reset();
     if (s_hosting && !s_rp.on) {
         uint32_t last;
         memcpy(&last, g_ram + r[0].addr + r[0].len - 4, 4);
         s_full = s_peer_can && !last;
+        s_skins_on = s_by_server && s_srv_skins && s_peer_skins && !last;
+        for (int i = 0; i < 2; i++) s_has[i] = s_srv_has[i];
+        s_sv_on = s_peer_sv;
     }
     if (s_state == NP_CONNECTED) send_msg(M_READY, NULL, 0);
     while (s_state == NP_CONNECTED && !s_peer_ready && now_ms() - t0 < 2 * LOST_MS) wait_some();
@@ -1643,9 +1767,10 @@ int np_begin(const NpRegion *r, int n) {
         for (int i = 0; b && i < n; i++) {
             memcpy(b, &r[i].addr, 4);
             memcpy(b + 4, g_ram + r[i].addr, r[i].len);
-            if (!i && s_full) memcpy(b + r[i].len, &(uint32_t){FULL_MARK}, 4);
+            if (!i && start_mark()) memcpy(b + r[i].len, &(uint32_t){start_mark()}, 4);
             if (!send_msg(M_REGION, b, r[i].len + 4u)) break;
         }
+        if (s_sv_on) send_msg(M_REGION, (const uint32_t[2]){SV_MARK, 1}, 8);
         if (!b || !send_msg(M_GO, NULL, 0)) fail(NP_LOST, "The connection was lost.");
         else s_go = 1;
         free(b);
@@ -1667,21 +1792,26 @@ int np_begin(const NpRegion *r, int n) {
         vote_clear();
         s_votes = s_by_server || s_rp.on ? s_flags >> 2 & 1 : 1;
         s_pause = s_left = s_results = s_fight_on = s_start_held = 0, s_leave_from = s_leave_at = 0;
+        for (int i = 0; i < 2; i++) {
+            s_wears[i] = s_by_server || s_rp.on ? s_flags >> (i ? 16 : 8) & 255 : 0;
+            s_magics[i] = s_by_server || s_rp.on ? s_srv_magic >> (4 * i) & 15 : 0;
+        }
         s_state = NP_PLAYING;
         s_active = 1;
         if (!s_rp.on) {
-            RpHead h = {.version = NP_VERSION, .flags = (uint8_t)(s_flags & 3), .delay = (uint8_t)s_delay, .votes = (uint8_t)s_votes, .by_server = (uint8_t)s_by_server, .chars = {-1, -1}};
+            RpHead h = {.version = NP_VERSION, .flags = (uint8_t)(s_flags & 3), .delay = (uint8_t)s_delay, .votes = (uint8_t)s_votes, .by_server = (uint8_t)s_by_server, .skins = (uint8_t)((s_wears[0] & 15) | (s_wears[1] & 15) << 4), .chars = {-1, -1}};
             for (int i = 0; i < 2; i++) snprintf(h.names[i], sizeof h.names[i], "%s", np_side_name(i));
             rp_begin(&h);
             for (int i = 0; i < n; i++) {
                 uint8_t *b = malloc(r[i].len + 4u);
                 if (!b) break;
                 memcpy(b, &r[i].addr, 4), memcpy(b + 4, g_ram + r[i].addr, r[i].len);
-                if (!i && s_full) memcpy(b + r[i].len, &(uint32_t){FULL_MARK}, 4);
+                if (!i && start_mark()) memcpy(b + r[i].len, &(uint32_t){start_mark()}, 4);
                 rp_put(M_REGION, b, r[i].len + 4u);
                 free(b);
             }
-            rp_put(M_GO, NULL, 0);
+            if (s_sv_on) rp_put(M_REGION, (const uint32_t[2]){SV_MARK, 1}, 8);
+            rp_put(M_GO, (const uint8_t[3]){(uint8_t)s_wears[0], (uint8_t)s_wears[1], (uint8_t)(s_magics[0] | s_magics[1] << 4)}, 3);
         }
         rt_log("online: the match begins (%d regions %s%s)", s_hosting ? n : (int)s_regions_in, s_hosting ? "sent" : "received", s_full ? ", every skill" : "");
     }
@@ -1693,6 +1823,10 @@ int netplay_active(void) { return s_active; }
 
 static const Pad k_none = {0, {0x80, 0x80, 0x80, 0x80}};
 
+/* (s_mx held) on the stages' screen what the pads do is the vote's to say */
+static void stage_vote(void) {
+    if (s_active && s_sv_on) sv_step(&s_now[0].buttons, s_now[0].sticks, &s_now[1].buttons, s_now[1].sticks, s_watch ? -1 : !s_hosting, s_step);
+}
 /* (s_mx held) a watcher's step: both pads from what came, as fast as it takes to be level with the players */
 static void no_pause(void);
 static void watch_step(uint32_t raw) {
@@ -1704,6 +1838,7 @@ static void watch_step(uint32_t raw) {
     if (!s_active) return;
     if (need && need <= s_spec_n) { memcpy(s_now, s_spec[need - 1], sizeof s_now); if (!s_rp.on) rp_pads(s_now); }
     no_pause();
+    stage_vote();
     uint32_t behind = s_spec_n > need ? s_spec_n - need : 0;
     g_start_fast = behind > 400 ? 2 : behind > SPEC_CUSHION + 40 ? 1 : behind > SPEC_CUSHION + 8 && g_start_fast ? 1 : 0;
     if (s_rp.on) {                           /* (R1 held: fast, one picture in so many steps) */
@@ -1745,8 +1880,9 @@ void netplay_step(void) {
     const uint32_t raw = q.pad.buttons;
     LOCK;
     /* What would stop the other player's game too never leaves this one: SELECT, the guide to a screen's buttons, and
-       START in a fight, the pause. (as the pad is sent, not as it is used: games of before 1.4 stay level with this one) */
-    if (!s_watch) q.pad.buttons &= ~(s_fight_on == 1 ? 0x0900u : 0x0100u);
+       in a fight START, the pause, and L2, the Aura Burst that no longer exists (balance.c): the server takes one for a
+       changed game's (Servidor/comandos.py). (as the pad is sent, not as it is used: games of before 1.4 stay level with this one) */
+    if (!s_watch) q.pad.buttons &= ~(s_fight_on == 1 ? 0x0901u : 0x0100u);
     if (s_active && s_watch) watch_step(raw);
     else if (s_active) {
         uint32_t n = s_step++;
@@ -1786,6 +1922,7 @@ void netplay_step(void) {
         s_now[1] = s_hosting ? them : me;
         if (s_active && n >= s_delay) rp_pads(s_now);
         no_pause();
+        stage_vote();
         /* (there is no pause: START held for three seconds gives the fight up) */
         s_start_held = s_fight_on == 1 && (raw & 0x0800u) ? s_start_held + 1 : 0;
         if (s_active && s_hosting && !s_by_server) judge_look();

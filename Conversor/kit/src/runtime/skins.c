@@ -5,6 +5,7 @@
    kept: each texel's new colour is as much darker than its cloth's new one as it was than the old one.
    Who wears what is set from outside (skin_wear): the account's own things, and those the server says the rival has.
    IW_SKIN=n, IW_AURA=n (or n,m for both sides): for trying them. To find a costume's pictures: IW_TEX_DUMP, IW_PC_DEBUG. */
+#include <pthread.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -35,7 +36,7 @@ static const Cloth k_goku[] = {                                                 
 /* a suit in one form: the cloth's colours (0: as the game has it), and those of the pieces (skins3d.c) */
 typedef struct { uint32_t cloth[PARTS], c[SK_SOLIDS]; } Look;
 typedef struct { const char *name; Look look[6]; } Skin;
-static const Skin k_skins[SKINS] = {
+static const Skin k_skins[SKIN_DEMON] = {
     {"GOKU BLACK GOLD", {
         {{0x35354a, 0x35354a, 0xe0a828, 0xe0a828}, {0}}, {{0x6a3038, 0x6a3038, 0xffc860, 0xffc860}, {0}},
         {{0x35354a, 0x35354a, 0xffd040, 0xffd040}, {0}}, {{0x2a2a52, 0x2a2a52, 0xffe070, 0xffe070}, {0}},
@@ -59,7 +60,9 @@ static const Skin k_skins[SKINS] = {
         {{0x2c2434, 0x2c2434, 0xd8c8a0, 0x3a2e3c, 0xb81c30}, {0x302434, 0xe8dcb8, 0x100a12, 0x8c7c60, 0xff2038, 0xffb040, 0xb0182c, 0xd4c49c, 0xff4050, 0xffd090}},
     }},
 };
-static int s_worn[2], s_aura[2], s_env = -1;
+/* (the driving lesson's, but for the fourth's: painted, casual_paint.h) */
+static const Look k_fourth = {{0, 0x4e7cac, 0x6e4826, 0xf0e8c0, 0}, {0}};
+static int s_worn[2], s_aura[2], s_magic[2], s_env = -1;
 static void both(const char *name, int *a, int max) {
     const char *e = getenv(name);
     if (!e) return;
@@ -71,24 +74,56 @@ static void both(const char *name, int *a, int max) {
 }
 static void from_env(void) {
     if (s_env >= 0) return;
-    s_env = getenv("IW_SKIN") || getenv("IW_AURA");
+    s_env = getenv("IW_SKIN") || getenv("IW_AURA") || getenv("IW_MAGIC");
     both("IW_SKIN", s_worn, SKINS);
     both("IW_AURA", s_aura, AURAS);
+    both("IW_MAGIC", s_magic, MAGICS);
 }
+static void *warm(void *arg);
 void skin_wear(int side, int skin, int aura) {
     from_env();
     if (s_env || side < 0 || side > 1) return;
+    const int was = s_worn[side];
     s_worn[side] = skin > 0 && skin <= SKINS ? skin : 0;
+    if (s_worn[side] != was && s_worn[side] >= SKIN_DRIVER && pack_of(s_worn[side]) < 0) {
+        pthread_t t;
+        if (!pthread_create(&t, NULL, warm, (void *)(intptr_t)s_worn[side])) pthread_detach(t);
+    }
     s_aura[side] = aura > 0 && aura <= AURAS ? aura : 0;
 }
 int skin_worn(int side) { from_env(); return s_worn[side & 1]; }
 int aura_worn(int side) { from_env(); return s_aura[side & 1]; }
+void magic_wear(int side, int magic) {
+    from_env();
+    if (!s_env && side >= 0 && side <= 1) s_magic[side] = magic > 0 && magic <= MAGICS ? magic : 0;
+}
+int magic_worn(int side) { from_env(); return s_magic[side & 1]; }
 
+static uint32_t mix(uint32_t a, uint32_t b, float t);
+static float ab(float v);
+static float fr(float v);
+#include "casual_paint.h"
+#include "wild_paint.h"
+#include "fox_paint.h"
+#include "robes_paint.h"
+static uint32_t drawn(const uint32_t *c, int which, float x, float y);
+static void recolour(uint32_t *px, uint32_t n, uint32_t from, uint32_t to, int num, int den);
+#include "demons_paint.h"
+#include "packs_paint.h"
+uint32_t skin_side_look[2];
 /* what a picture is for a skin: v as it is, or 0 when it is not one of its */
 uint32_t skin_variant(uint64_t hash, uint32_t v) {
+    if (v & SK_GUESS) {
+        const uint32_t his = v & 0x1FFF, other = skin_side_look[v & SK_GUESS_1 ? 1 : 0], w = his ? skin_variant(hash, his) : 0;
+        return w ? w : other ? skin_variant(hash, other) : 0;
+    }
     if (v & SK_PALETTE) return v;
+    if ((v >> 4 & 255) >= SK_DEMONS) return hash && demon_cloth(pack_look((int)(v >> 4 & 255)) % DEMONS, hash) ? v : 0;
+    if ((v >> 4 & 255) >= SKIN_RANGER && skin_chr((int)(v >> 4 & 255)) != CHR_GOKU) return hash && wild_cloth((int)(v >> 4 & 255), hash) ? v : 0;
     for (const Cloth *c = k_goku; hash && c->hash; c++)
         if (c->hash == hash) return v;
+    if (hash && (v >> 4 & 255) == SKIN_POSTBOY)
+        for (int i = 0; k_piccolo[i].hash; i++) if (k_piccolo[i].hash == hash) return v;
     return 0;
 }
 static int lum(int r, int g, int b) { return 2 * r + 5 * g + b; }
@@ -108,12 +143,20 @@ static void recolour(uint32_t *px, uint32_t n, uint32_t from, uint32_t to, int n
     }
 }
 /* (the GPU back end) a texture just decoded, RGBA, from the upload of this hash, for the look v */
-static void palette(const Look *l, uint32_t *px, uint32_t w, uint32_t h);
+static void palette(int skin, int form, const Look *l, uint32_t *px, uint32_t w, uint32_t h);
+static void solids(const uint32_t *c, uint32_t *px, uint32_t w, uint32_t h);
 void skin_texture(uint64_t hash, uint32_t v, uint32_t *px, uint32_t w, uint32_t h) {
-    const uint32_t s = v >> 4 & 63, form = (v & 15) < 6 ? v & 15 : 0, n = w * h;
+    const uint32_t s = v >> 4 & 255, form = (v & 15) < 6 ? v & 15 : 0, n = w * h;
+    if (s >= SK_DEMONS && s < SK_DEMONS + DEMONS * PACKS) {
+        if (v & SK_PALETTE) demon_palette(pack_look((int)s), (int)form, px, w, h);
+        else demon_texture(pack_look((int)s), (int)form, hash, px, w, h);
+        return;
+    }
     if (!s || s > SKINS) return;
-    const Look *l = &k_skins[s - 1].look[form];
-    if (v & SK_PALETTE) { palette(l, px, w, h); return; }
+    if (s >= SKIN_RANGER && skin_chr((int)s) != CHR_GOKU && !(v & SK_PALETTE)) { wild_texture((int)s, hash, px, w, h); return; }
+    if ((s == SKIN_DRIVER || s == SKIN_POSTBOY) && !(v & SK_PALETTE) && form != 5) { casual_texture((int)s, (int)form, hash, px, w, h); return; }
+    const Look *l = s == SKIN_NOMAD || s == SKIN_COAT_GOKU ? &k_robe_look[s == SKIN_COAT_GOKU][form == 1] : s >= SKIN_DRIVER ? &k_fourth : &k_skins[s - 1].look[form];
+    if (v & SK_PALETTE) { palette((int)s, (int)form, l, px, w, h); return; }
     for (const Cloth *c = k_goku; c->hash; c++) {
         if (c->hash != hash || !l->cloth[c->part]) continue;
         uint8_t *a = malloc(n);
@@ -121,9 +164,52 @@ void skin_texture(uint64_t hash, uint32_t v, uint32_t *px, uint32_t w, uint32_t 
         for (uint32_t i = 0; i < n; i++) { a[i] = (uint8_t)(px[i] >> 24); px[i] &= 0xFFFFFF; }
         recolour(px, n, c->from, l->cloth[c->part], 1, 1);
         if (c->shade) recolour(px, n, c->shade, l->cloth[c->part], 7, 10);
+        for (uint32_t i = 0; c->part == BOOTS && s >= SKIN_NOMAD && i < n; i++) {      /* (the red cords of his boots: leather, darker) */
+            uint8_t *p = (uint8_t *)&px[i];
+            const uint32_t to = l->cloth[BOOTS];
+            if (p[3] == 1 || p[0] < 60 || p[0] < 2 * p[1] || p[0] < 2 * p[2]) continue;
+            for (int j = 0; j < 3; j++) p[j] = (uint8_t)((to >> (16 - 8 * j) & 255) * p[0] * 6 / 2550);
+        }
         for (uint32_t i = 0; i < n; i++) px[i] = (px[i] & 0xFFFFFF) | (uint32_t)a[i] << 24;
         free(a);
     }
+}
+
+/* whole clothes are drawn finer than the picture they stand in for. That takes a while: once for each skin and each light
+   (light_of), by a thread of its own as soon as it is worn, so that no fight waits for it */
+enum { FINE = 1024 };
+static uint32_t *s_fine[SKINS + 1][3];
+static pthread_mutex_t s_fine_mx = PTHREAD_MUTEX_INITIALIZER;
+static const uint32_t *fine(int skin, int light) {
+    pthread_mutex_lock(&s_fine_mx);
+    uint32_t *p = s_fine[skin][light];
+    if (!p && (p = malloc((size_t)FINE * FINE * 4)) != NULL) {
+        palette(skin, light, &k_fourth, p, FINE, FINE);      /* (a form with that light has its number) */
+        for (int i = 0; i < FINE * FINE; i++) p[i] |= 0xFF000000u;
+        s_fine[skin][light] = p;
+    }
+    pthread_mutex_unlock(&s_fine_mx);
+    return p;
+}
+static void *warm(void *arg) {
+    const int skin = (int)(intptr_t)arg;
+    fine(skin, 0);
+    for (int light = 1; light < 3; light++)
+        for (int form = 0; form < 6; form++) if (light_of(skin, form) == light) { fine(skin, light); break; }
+    return NULL;
+}
+/* *px, w by h, in its place: 1 when it is */
+int skin_large(uint32_t v, uint32_t **px, uint32_t *w, uint32_t *h) {
+    const uint32_t s = v >> 4 & 255, form = (v & 15) < 6 ? v & 15 : 0;
+    if (!(v & SK_PALETTE) || s < SKIN_DRIVER || s > SKINS || pack_of((int)s) >= 0) return 0;
+    const uint32_t *from = fine((int)s, light_of((int)s, (int)form));
+    uint32_t *q = from ? malloc((size_t)FINE * FINE * 4) : NULL;
+    if (!q) return 0;
+    memcpy(q, from, (size_t)FINE * FINE * 4);
+    solids(s >= SKIN_RANGER ? robe_colours((int)s, light_of((int)s, (int)form)) : piece_colours((int)s == SKIN_POSTBOY, (int)form), q, FINE, FINE);
+    free(*px);
+    *px = q, *w = *h = FINE;
+    return 1;
 }
 
 /* ---- the pieces' picture: the plain colours in the first quarter, then twelve squares drawn here (skins.h) */
@@ -184,15 +270,27 @@ static uint32_t drawn(const uint32_t *c, int which, float x, float y) {
     }
     return c[SK_MAIN];
 }
-static void palette(const Look *l, uint32_t *px, uint32_t w, uint32_t h) {
+/* the plain colours, in the picture's first quarter */
+static void solids(const uint32_t *c, uint32_t *px, uint32_t w, uint32_t h) {
+    for (uint32_t y = 0; y < h / 4; y++)
+        for (uint32_t x = 0; x < w; x++) {
+            const uint32_t k = x * 8 / w + 8 * (y * 8 / h), o = c[k < SK_SOLIDS ? k : 0];
+            px[y * w + x] = (o >> 16 & 255) | (o & 0xFF00) | (o & 255) << 16 | 0xFF000000u;
+        }
+}
+static void palette(int skin, int form, const Look *l, uint32_t *px, uint32_t w, uint32_t h) {
+    const int casual = skin >= SKIN_DRIVER;
+    const uint32_t *k10 = skin >= SKIN_RANGER ? robe_colours(skin, light_of(skin, form)) : casual ? piece_colours(skin == SKIN_POSTBOY, form) : l->c;
     for (uint32_t y = 0; y < h; y++)
         for (uint32_t x = 0; x < w; x++) {
             const float u = ((float)x + .5f) / (float)w, v = ((float)y + .5f) / (float)h;
             uint32_t c;
             if (v < .25f) {
                 const uint32_t k = (uint32_t)(u * 8) + 8 * (uint32_t)(v * 8);
-                c = l->c[k < SK_SOLIDS ? k : 0];
-            } else
+                c = k10[k < SK_SOLIDS ? k : 0];
+            } else if (casual)
+                c = skin == SKIN_RANGER ? fox_drawn(k10, u, v) : skin > SKIN_RANGER ? robes_drawn(skin - SKIN_MONK, k10, u, v) : casual_drawn(k10, skin == SKIN_POSTBOY, u, v);
+            else
                 c = drawn(l->c, P_FIRST + (int)(u * 4) + 4 * (int)((v - .25f) * 4), fr(u * 4), fr((v - .25f) * 4));
             px[y * w + x] = (c >> 16 & 255) | (c & 0xFF00) | (c & 255) << 16;
         }

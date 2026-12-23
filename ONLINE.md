@@ -6,6 +6,7 @@ Tudo é código nativo compilado no executável. Não há overlay nem janela aux
 
 | Arquivo (`Conversor/kit/src`) | Papel |
 |---|---|
+| `runtime/discord.h` | o convite do Discord e o símbolo, no canto do menu principal (desenhado por `ui.c`; sem endereço, some) |
 | `runtime/online_menu.c` | 7ª linha do menu principal, painel expandido, todas as páginas do ONLINE, início e fim da partida |
 | `runtime/online_gfx.[ch]`, `runtime/online_text.c` | as imagens próprias (palavras, emblemas, setas, capa), numa textura no formato do jogo, desenhadas pelos sprites dele |
 | `runtime/emblems.h`, `runtime/cover.h` | os 13 emblemas e a arte que esconde o oponente; gerados por `tools/emblemas.py` e `tools/capa.py` |
@@ -39,7 +40,7 @@ As funções originais continuam rodando; o código novo só as envolve (`__wrap
    (`0x5c0c90`, 0x4070 bytes), os dois geradores aleatórios e o estado dos controles. O convidado só aceita essas
    regiões, nesses tamanhos. Em partida do servidor o progresso enviado nem é usado: os dois jogos (e quem assiste)
    põem no lugar um progresso padrão idêntico (`ux_own_all`, em `ux.c`), com todos os lutadores. Cada um recebe o
-   próprio progresso de volta ao voltar ao menu principal. Na sala da rede local vale o de quem criou.
+   próprio progresso de volta ao voltar ao menu principal. Na sala da rede local valem as opções de quem criou, também com todos os lutadores e mapas, só durante a partida.
 3. Os dois abrem a tela 6 (DRAGON DUEL) com argumento 1: seleção de personagens, 1P VS 2P, sem escolher modo.
 4. A cada passo (60 por segundo) cada jogo envia seus botões e espera os do outro. O que se aperta vale `delay`
    passos depois (3 por padrão, 50 ms; quem cria a sala decide, de 1 a 8).
@@ -94,9 +95,15 @@ Cada jogo desenha a tela inteira, mas cobre o lado do oponente com uma arte pró
 toca os sons dele, até os dois confirmarem. É só imagem e som: a simulação continua igual nos dois. Quem assiste vê os
 dois lados. 
 
+## Votação do mapa
+
+Na tela dos mapas, cada jogador vota no seu (`runtime/stagevote.c`). Votos iguais: vai esse. Diferentes: um dos dois é sorteado, igual nos
+dois jogos. Nada novo passa pela rede: os dois já têm os controles dos dois a cada passo e chegam ao mesmo resultado. Só vale quando os dois
+jogos conhecem a votação; quem assiste e os replays veem a mesma.
+
 ## Regras da luta
 
-- **L2 (Aura Burst) não existe**, em nenhum modo, nem para a CPU. No jogo ele é um passo da árvore de golpes do lutador
+- **L2 (Aura Burst) não existe**, em nenhum modo, nem para a CPU, e o botão nem sai do jogo durante uma luta online. No jogo ele é um passo da árvore de golpes do lutador
   (marca `0x4000`); a pergunta "este passo pode?" (`0x200e40`) responde sempre não para ele.
 - **Toda partida online tem 5 barras de vida** para os dois. A linha Health Bars some da seleção de personagens e as
   cápsulas verdes de vida (108 a 112, de +500 a +4000) são retiradas ao preparar a luta.
@@ -179,8 +186,13 @@ resumo comparado; em ranqueada, com 30 s de atraso. Lobby vazio some; quem cai d
 | `banco.py`, `ranque.py` | SQLite em `dados/online.db`; rating, RP e patentes |
 | `rede.py`, `legado.py` | WebSocket e leitura; a versão 1.0 do jogo continua jogando |
 | `loja.py` | Zeni, presente diário, objetivos, loja (a conta de cada moeda fica em `ledger`) |
+| `comandos.py` | os botões que cada lado apertou em cada luta, e o castigo de quem trapaceia |
+| `controle.py`, `correio.py` | o que o dono muda com o servidor ligado; as cartas entre o dono e os jogadores |
+| `painel.py` | os pedidos do app do dono |
+| `avisos.py` | as denúncias e os avisos que o app busca com ele fechado |
+| `versao.py` | a versão publicada, lida do GitHub a cada 10 minutos, e quem ainda pode jogar online |
 | `config.json` | todos os limites e regras; `moedas` e `loja` (itens: `id`, `cat`, `nome`, `preco`, e `de`/`ate` opcionais) |
-| `admin.py` | ver conta, avisos, banir, liberar, senha nova, encerrar temporada |
+| `admin.py` | ver conta, avisos, banir, liberar, senha nova, encerrar temporada, restaurar uma cópia |
 | `teste_salas.py`, `carga.py`, `cliente.py` | testes, carga e o cliente simulado deles |
 
 - O endereço fica em `server=` no `online.txt` da pasta do jogo (o launcher edita): `host:porta`, ou `wss://host`.
@@ -218,9 +230,15 @@ Antes do menu principal o jogo pede LOG IN, CREATE ACCOUNT ou PLAY OFFLINE. Depo
 | Travar na seleção de personagens | 180 s em ranqueada |
 | Perder de propósito para um amigo | mesmo par vale inteiro em 3 lutas por dia, metade até a 5ª, depois nada; mesmo endereço não se enfrenta |
 | Adivinhar senha, usar conta alheia | limite de erros; chaves por aparelho |
+| Botão proibido (L2), controle turbo, macro ou jogo alterado | lido dos controles, em toda luta online: um aviso, depois 1 dia banido, o dobro a cada vez (até 30) |
+
+A leitura (`comandos.py`) conta uma luta como trapaça quando há 3 usos de um botão proibido; o mesmo botão 40 vezes
+seguidas a mais de 20 por segundo; a mesma sequência de 12 toques, no quadro exato, 5 vezes; SELECT, que o jogo certo
+nunca envia; ou os dois jogos divergindo logo depois de só um lado usar um botão proibido. O dono escolhe os botões, se
+a luta continua, é anulada ou dá derrota, e os dias. O que cada um apertou fica guardado por 30 dias.
 
 Não dá para impedir: alguém que altere o executável para ver a escolha do oponente na própria memória (os dois jogos
-precisam saber as duas escolhas), botões automáticos (turbo, robô) e dois jogadores combinados acima do limite. O save
+precisam saber as duas escolhas), robôs que imitam o ritmo de uma pessoa e dois jogadores combinados acima do limite. O save
 offline fica no PC de cada um e pode ser mexido; só muda o jogo offline dele.
 
 ### Hospedar num VPS (Linux)
@@ -232,6 +250,10 @@ offline fica no PC de cada um e pode ser mexido; só muda o jogo offline dele.
 4. Para cifrar, ponha um proxy HTTPS na frente (Caddy: `seu.dominio { reverse_proxy localhost:7780 }`) e use
    `wss://seu.dominio` no launcher.
 5. Cópia de segurança: `sqlite3 dados/online.db ".backup copia.db"`.
+   O app do dono leva uma cópia por dia para o celular dele. Para usar uma, com o servidor desligado: `python admin.py restaurar ARQUIVO.db.gz`.
+
+**Denúncias.** `REPORT n ID` (n: 0 trapaça, 1 foge das lutas, 2 ofensas, 3 nome, 4 outro) → `OK REPORT`, `NO REPORTED` (a mesma pessoa, no mesmo dia) ou `NO REPORTS` (5 por dia).
+Vão junto a última luta dos dois em 24 horas e o que a pessoa acabou de escrever no lobby. No chat vale `DENUNCIAR NOME MOTIVO`.
 
 No celular Android (Termux): `Servidor/LEIA-ME.txt`.
 
@@ -267,8 +289,15 @@ acrescenta peças 3D (`runtime/suit.h`): no caminho das palavras VIF, esconde as
 do capacete e do traje depois das da camisa, nos ossos daquele quadro. Os programas do próprio jogo desenham tudo, com
 sombreado, contorno e sombra. É só desenho; a luta e a sincronia não mudam.
 
-- Skins (`runtime/skins.h`): 1 preto e dourado, 2 astronauta (um traje diferente em cada transformação: base, Kaioken,
-  SSJ, SSJ2, SSJ3 com juba de plasma, SSJ4 com braços de aço), 3 "Goku Demônio" (visual antigo guardado, fora da loja).
+- Skins (`runtime/skins.h`), só na primeira roupa: 1 preto e dourado, 4 Goku e 5 Piccolo na autoescola (`casual.h`), 6 Trunks
+  raposa do deserto (`fox.h`), 7 Kuririn monge, 8 Goku nômade, 9 Goku jaqueta do sol, 10 Vegeta casaco real (`robes.h`).
+- Pacotes, para os 42 lutadores e com um visual em cada forma: 2 astronauta, 3 demônio, 11 deserto, 12 cyberpunk, 13 druida. As cores de
+  cada um estão em `packs_paint.h` (uma linha por lutador e forma; a que falta herda a anterior, mais forte), as peças em
+  `demons.h` e `packs.h` (as comuns), `space.h`, `desert.h`, `cyber.h`, `druid.h` e `fiends.h` (uma função por lutador). As peças são
+  escritas nas medidas do Goku e ajustadas ao corpo de cada um por `demon_size()`. `roster.h` e `roster_cloth.h` (medidas dos
+  corpos, o que é pele, camisa, calça em cada textura) são gerados dos modelos do disco.
+- O número da skin tem 4 bits no protocolo: até 15.
+- Loja: a aba Skins tem uma sub-aba por lutador (`k_whose` em `ui.c`), dez por página, e a prévia mostra as formas dele.
 - Auras (`runtime/gpu/aura.h`, tabela `k_aura`): uma chama de ki só, com cores, relâmpagos, segunda chama e faíscas por item;
   desenhada por um shader, com borda suave. `thor/ui_items.h` desenha a mesma chama em CPU para a loja.
 - Cada conta tem o que comprou e o que veste no servidor (`owned`, `worn`); a partida leva as duas escolhas nas marcas
@@ -277,10 +306,19 @@ sombreado, contorno e sombra. É só desenho; a luta e a sincronia não mudam.
 
 ## Versão e atualização
 
-O jogo e o servidor falam o mesmo protocolo (`NP_VERSION` em `runtime/netplay.c`, `PROTO` em `Servidor/salas.py`, `PROTO` em
-`launcher.py`). Quando uma versão muda a luta ou a conversa com o servidor, os três sobem juntos: quem ficou para trás recebe
-`ERR VERSION` e o jogo mostra "Seu jogo está desatualizado. Atualize no launcher." sem entrar no online. O launcher procura sozinho,
-ao abrir, a release mais nova do GitHub e pergunta uma vez se abre a página (depois só lembra na barra do título).
+Há dois números. O do protocolo (`NP_VERSION` em `runtime/netplay.c`, `PROTO` em `Servidor/salas.py` e em `launcher.py`) só muda quando os
+dois lados deixam de se entender. O da versão (`VERSION` em `launcher.py`, `GAME_VERSION` em `thor/netplay.h`, sempre iguais) muda a cada
+lançamento.
+
+- O servidor vê a versão publicada no GitHub (`versao.py`) e guarda a última que soube. Sem internet ele não bloqueia ninguém a mais.
+- O jogo diz a sua ao entrar: `HELLO 6:1.7 ID CHAVE`. Quem não diz é de até a 1.6.1.
+- `LATEST`, sem conta, responde `LATEST 1.8 1` (1: só essa joga online).
+- Com uma versão mais nova publicada, a antiga ouve `ERR VERSION`: não entra em fila, sala, lobby nem plateia. Quem está numa luta termina,
+  e o save da conta continua sendo lido e gravado.
+- No jogo, a tela "Nova versão disponível" abre no menu principal uma vez e sempre que se escolhe ONLINE. O launcher mostra uma faixa, e o do
+  Android, um botão.
+- O dono pode desligar a exigência no app: Ajustes do jogo, "Só a versão mais nova joga online" (`versao.exigir` no `config.json`).
+- Contra um servidor de antes da 1.7, o jogo repete a entrada só com o número do protocolo.
 
 ## Quem joga: conta ou offline
 
@@ -293,7 +331,7 @@ Na tela do Mestre Kame (antes de New Game / Load Game) o próprio menu do jogo m
   entrar, o jogo lê e grava nele ali (`runtime/mc.c` com `runtime/cloud.c`), e ele volta ao servidor pouco depois de cada
   gravação e quando o jogo fecha. Na primeira vez, uma conta sem save recebe uma cópia do deste computador.
   Jogar com conta precisa de internet; se o jogo for fechado à força, o último segundo antes do envio pode se perder.
-  Depois de entrar, o jogo carrega esse save sozinho e vai direto ao menu principal, com todos os lutadores e mapas liberados.
+  Depois de entrar, o jogo carrega esse save sozinho e vai direto ao menu principal. Tudo liberado é só no ONLINE: História e Versus seguem o progresso de cada um.
 - O que o jogo manda nunca muda conta, moedas, ranque ou itens: só o cartão da própria conta.
 
 ## Códigos de presente

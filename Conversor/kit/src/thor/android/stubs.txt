@@ -22,6 +22,7 @@ android.graphics | public class Canvas { public void drawCircle(float x, float y
 android.graphics | public class Paint { public static final int ANTI_ALIAS_FLAG = 1; public enum Style { FILL, STROKE, FILL_AND_STROKE } public enum Join { MITER, ROUND, BEVEL } public enum Cap { BUTT, ROUND, SQUARE } public enum Align { LEFT, CENTER, RIGHT } public Paint(int f) {} public void setStyle(Style s) {} public void setColor(int c) {} public Shader setShader(Shader s) { return s; } public void setStrokeWidth(float w) {} public void setStrokeJoin(Join j) {} public void setStrokeCap(Cap c) {} public void setTextSize(float s) {} public void setTextAlign(Align a) {} public void setFakeBoldText(boolean b) {} }
 android.graphics | public class Path { public void reset() {} public void moveTo(float x, float y) {} public void lineTo(float x, float y) {} public void quadTo(float a, float b, float x, float y) {} public void close() {} }
 android.graphics | public class Shader { public enum TileMode { CLAMP, REPEAT, MIRROR } }
+android.graphics | public class LinearGradient extends Shader { public LinearGradient(float x, float y, float a, float b, int c, int d, Shader.TileMode t) {} }
 android.graphics | public class RadialGradient extends Shader { public RadialGradient(float x, float y, float r, int a, int b, Shader.TileMode t) {} public RadialGradient(float x, float y, float r, int[] c, float[] s, Shader.TileMode t) {} }
 android.view | public class ContextThemeWrapper extends android.content.ContextWrapper { }
 android.view | public class Surface { }
@@ -52,6 +53,7 @@ android.content.pm | public class PackageInfo { public String versionName; }
 android.content.res | public class ColorStateList { public static ColorStateList valueOf(int c) { return null; } }
 android.graphics | public class Typeface { public static final int NORMAL = 0; public static Typeface create(String f, int s) { return null; } }
 android.graphics.drawable | public abstract class Drawable { }
-android.graphics.drawable | public class GradientDrawable extends Drawable { public void setColor(int c) {} public void setCornerRadius(float r) {} public void setStroke(int w, int c) {} }
+android.graphics.drawable | public class GradientDrawable extends Drawable { public enum Orientation { TOP_BOTTOM } public GradientDrawable() {} public GradientDrawable(Orientation o, int[] c) {} public void setColor(int c) {} public void setCornerRadius(float r) {} public void setStroke(int w, int c) {} }
 android.graphics.drawable | public class RippleDrawable extends Drawable { public RippleDrawable(android.content.res.ColorStateList c, Drawable d, Drawable m) {} }
 android.widget | public class ScrollView extends FrameLayout { public ScrollView(android.content.Context c) { super(c); } }
+android.widget | public class Toast { public static final int LENGTH_LONG = 1; public static Toast makeText(android.content.Context c, CharSequence t, int d) { return null; } public void show() {} }

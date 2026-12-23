@@ -144,6 +144,10 @@ site 00132ab8 hle_mpk_lookup2
 002c7550 hle_cursor_step asguest
 # (the pointer in the game's menus, runtime/pointer.c)
 002c7430 hle_cursor_side asguest
+# (the online version) left and right on the fighters' wheel: the skins too (runtime/ux.c)
+002ba7b0 hle_costume_next asguest
+002be530 hle_wheel_draw asguest
+002be940 hle_wheel_wait asguest
 002b1230 hle_card_yesno asguest
 001b87e0 hle_tex_render asguest
 00262970 hle_skel_chain asguest

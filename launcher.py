@@ -4,7 +4,7 @@
 Roda com o Python do conversor (Conversor\\DBZ Converter.exe --run launcher.py [jogo.iso]), que só tem parte da
 biblioteca padrão: nada de PIL, tkinter.font ou ctypes.wintypes aqui. O build em si fica em builder.py.
 
-Desenho: um Canvas de 1080 x 720 unidades; self.k converte unidades em pixels (a escala do Windows). Toda posição e
+Desenho: um Canvas de 1100 x 758 unidades (as páginas usam até H; embaixo fica a barra de dicas); self.k converte unidades em pixels (a escala do Windows). Toda posição e
 todo tamanho de letra passam por ela, e todo texto que pode crescer é medido antes (fit, para), para nada se sobrepor.
 """
 import argparse
@@ -12,6 +12,7 @@ import base64
 import ctypes
 import json
 import math
+import operator
 import os
 import queue
 import re
@@ -46,30 +47,41 @@ CONFIG = os.path.join(LAUNCH, 'config.json')
 LOGS = os.path.join(LAUNCH, 'logs')
 BACKUPS = os.path.join(LAUNCH, 'backups')
 SAVES = os.path.join(JOGO, 'mc0')                    # (o cartão de memória: runtime/mc.c)
+MENU_PIC = os.path.join(JOGO, 'menu.bmp')             # (a foto do menu principal, que o jogo guarda: thor/app_sdl.c)
+FONT_BIN = os.path.join(LAUNCH, 'Conversor', 'kit', 'src', 'thor', 'font.bin')
 SETTINGS = os.path.join(JOGO, 'settings.txt')        # (runtime/ux.c: o jogo lê ao abrir e grava no menu HACKS)
 GAME_CONFIG = os.path.join(JOGO, 'config.txt')            # (runtime/config.c: a tela de configurações do próprio jogo)
 ONLINE = os.path.join(JOGO, 'online.txt')            # (runtime/online_menu.c: idem, no menu ONLINE)
 KEEP_LOGS = 5
 
-W, H, SB, BAR = 1080, 720, 84, 40
-X0, X1 = SB + 28, W - 28         # a coluna do conteúdo
+W, H, BAR = 1100, 726, 46
+FOOT = 32                        # a barra de dicas, embaixo de tudo
+FULL = H + FOOT
+X0, X1 = 30, W - 30              # a coluna do conteúdo
 CW = X1 - X0
-BG, SIDE, TITLE = '#0B1026', '#070B1B', '#060914'
-CARD, CARD2, INNER = '#131A3A', '#1B2552', '#0A1028'
-EDGE, EDGE2 = '#232D5C', '#3A4788'
-TEXT, SOFT, DIM = '#FFFFFF', '#C6CFF2', '#95A1D0'
-MUTED = '#7482B8'
-ORANGE, HOT, INK = '#F39A1D', '#FFB347', '#1A1200'
-GREEN, RED, CYAN = '#3DDC97', '#FF8A80', '#43D7FF'
-SANS, SEMI = 'Segoe UI', 'Segoe UI Semibold'
-FONTS = {'h1': (SEMI, 30), 'b': (SANS, 14), 'bb': (SEMI, 14), 's': (SANS, 13), 'sb': (SEMI, 13), 'tag': (SEMI, 12),
-         'go': (SEMI, 17), 'mono': ('Consolas', 12)}
+TOP = BAR + 72                   # onde as páginas começam, embaixo das abas
+# as cores da tela de opções do próprio jogo (thor/ui_draw.h)
+BG, SIDE, TITLE = '#1E2C3E', '#111A26', '#EC5C14'
+CARD, CARDLOW, CARD2, INNER = '#24354C', '#172231', '#2D3E58', '#0D141E'
+CELL = '#111A26'
+EDGE, EDGE2 = '#2D3E58', '#4A5C7A'
+TEXT, SOFT, DIM = '#FFFFFF', '#CFDAEC', '#A3B4CE'
+MUTED = '#7E92B2'
+ORANGE, HOT, INK = '#FF9A3C', '#FFCE3C', '#2A1400'
+GREEN, RED, CYAN = '#6BE57A', '#FF8478', '#FFCE3C'
+LINE = '#0D141E'                 # o contorno das letras grandes
+FRAME = ('#FF8430', '#EC5C14', '#962C04')
+BLUE = ('#1A76EC', '#084AB0', '#40A0FF')
+GOLD = ('#FFE07A', '#F2900A', '#FFF0B0')
+# IW: as letras do próprio jogo (class Letters); o tamanho é a altura da linha sem as folgas
+FONTS = {'h1': ('IW', 31), 'h2': ('IW', 24), 'b': ('IW', 16), 'bb': ('IW', 17), 's': ('IW', 15), 'sb': ('IW', 16), 'tag': ('IW', 17),
+         'go': ('IW', 23), 'bar': ('IW', 20), 'mono': ('Consolas', 12), 'entry': ('Segoe UI Semibold', 15)}
 # botões: por situação (normal, sob o mouse, apertado, desligado), as duas cores do fundo, a borda e a letra
-KINDS = {'pri': (('#FFAF38', '#F08C14', '#FFC265', INK), ('#FFC561', '#F9A032', '#FFDA98', INK),
-                 ('#E08A16', '#CF7409', '#E08A16', INK), (CARD2, CARD2, EDGE, MUTED)),
-         'sec': ((CARD2, CARD2, EDGE2, TEXT), ('#263270', '#263270', '#5464B4', TEXT),
-                 ('#121A3E', '#121A3E', EDGE2, SOFT), (CARD, CARD, EDGE, '#56629A'))}
-UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36'
+KINDS = {'pri': ((GOLD[0], GOLD[1], GOLD[2], INK), ('#FFF0B4', '#FFAA28', '#FFFFFF', INK),
+                 ('#E08408', '#C06402', '#FFE28A', INK), ('#2B394E', '#202B3C', EDGE, MUTED)),
+         'sec': (('#3A4A64', '#28364C', '#4A5C7A', TEXT), (BLUE[0], BLUE[1], '#FFCE3C', TEXT),
+                 ('#0C54B8', '#063A8C', BLUE[2], TEXT), ('#222E40', '#1A2433', EDGE, '#61738F')),
+         'on': ((BLUE[0], BLUE[1], BLUE[2], TEXT),) * 4}
 
 # as opções do jogo, também mudadas na tela de configurações dele: o arquivo onde cada uma fica, a chave e os valores.
 # O primeiro valor é o padrão do jogo.
@@ -88,8 +100,9 @@ OPTIONS = (
      (('edges', 'Nas bordas'), ('middle', 'No centro'), ('stretched', 'Esticadas'))),
     (GAME_CONFIG, 'colours', 'Cores', 'Realçadas: mais contraste e saturação que no PS2.',
      (('1', 'Realçadas'), ('0', 'Originais'))),
-    (GAME_CONFIG, 'skin', 'Skin de teste', 'A primeira roupa do Goku. Só você vê.',
-     (('0', 'Nenhuma'), ('1', 'Preto e dourado'), ('2', 'Astronauta'))),
+    (GAME_CONFIG, 'skin', 'Skin de teste', 'Só você vê.',
+     (('0', 'Nenhuma'), ('1', 'Eclipse Dourado'), ('2', 'Odisseia Estelar (todos)'), ('3', 'Legião Infernal (todos)'), ('11', 'Dinastia das Areias (todos)'), ('12', 'Protocolo Neon (todos)'), ('13', 'Bosque Ancestral (todos)'), ('14', 'Coração do Vulcão (Super Boo)'), ('4', 'Saiyajin ao Volante (Goku)'), ('5', 'Namekiano ao Volante (Piccolo)'),
+      ('6', 'Raposa das Dunas (Trunks)'), ('7', 'Mestre das Marés (Kuririn)'), ('8', 'Andarilho do Cosmos (Goku)'), ('9', 'Sol de Inverno (Goku)'), ('10', 'Príncipe do Inverno (Vegeta)'))),
 )
 
 
@@ -229,9 +242,6 @@ def box_png(w, h, r, top, low=None, line=None, lw=1):
 
 # ícones numa grade de 24: 'l' linha, 'o' anel, 'd' disco, 'e' elipse (o meridiano do globo), 'p' polígono cheio
 ICONS = {'play': (('p', (7, 4.5, 19.5, 12, 7, 19.5)),),
-         'mods': tuple(('l', x, y, x + dx, y + dy, 2) for x, y, dx, dy in (
-             (4, 4, 6, 0), (4, 10, 6, 0), (4, 4, 0, 6), (10, 4, 0, 6), (14, 4, 6, 0), (14, 10, 6, 0), (14, 4, 0, 6), (20, 4, 0, 6),
-             (4, 14, 6, 0), (4, 20, 6, 0), (4, 14, 0, 6), (10, 14, 0, 6), (14, 17, 6, 0), (17, 14, 0, 6))),
          'online': (('o', 12, 12, 9, 2), ('l', 3, 12, 21, 12, 1.8), ('e', 12, 12, 4.2, 9, 1.8)),
          'config': (('l', 3, 6, 21, 6, 2), ('l', 3, 12, 21, 12, 2), ('l', 3, 18, 21, 18, 2), ('d', 15, 6, 3), ('d', 8, 12, 3), ('d', 16, 18, 3)),
          'min': (('l', 7, 13, 17, 13, 1.6),), 'x': (('l', 7.5, 7.5, 16.5, 16.5, 1.7), ('l', 16.5, 7.5, 7.5, 16.5, 1.7)),
@@ -278,34 +288,299 @@ def icon_png(name, size, color):
     return png(size, size, rows)
 
 
-def ball_png(size):
-    """O emblema do launcher: uma esfera laranja com quatro estrelas, calculada (nenhuma arte do jogo)"""
-    light, mid, dark, red = rgb('#FFE0A0'), rgb('#F7A128'), rgb('#A84A08'), rgb('#C3261C')
-    stars = []
-    for sx, sy in ((-.21, -.23), (.23, -.17), (-.17, .23), (.26, .24)):
-        pts = []
-        for k in range(10):
-            a, r = math.radians(-90 + 36 * k), .07 if k % 2 else .165
-            pts += [sx + r * math.cos(a), sy + r * math.sin(a)]
-        stars.append((sx, sy, pts))
-    one, rows = 2 / size, []
+def ball_png(size, stars=1, lit=True):
+    """A esfera da tela de opções do jogo (ball, em thor/ui_draw.h), de uma a sete estrelas; apagada: ainda não alcançada"""
+    top, low, edge, red, shine = ((255, 196, 70), (236, 112, 14), (120, 50, 0), (206, 24, 20), (255, 246, 214)) if lit else \
+        ((74, 90, 116), (44, 57, 79), (24, 34, 50), (32, 43, 61), (104, 122, 150))
+    at, r = {1: ((0, .03),), 2: ((-.27, .03), (.27, .03)), 3: ((0, -.26), (-.29, .24), (.29, .24)), 4: ((-.25, -.23), (.25, -.23), (-.25, .27), (.25, .27)),
+             5: ((0, -.40), (-.40, -.07), (.40, -.07), (-.25, .38), (.25, .38)), 6: ((0, -.44), (-.38, -.20), (.38, -.20), (-.38, .25), (.38, .25), (0, .46)),
+             7: ((0, 0), (0, -.48), (-.42, -.24), (.42, -.24), (-.42, .25), (.42, .25), (0, .49))}[stars], {1: .52, 2: .30, 3: .29, 4: .27}.get(stars, .22)
+    shapes = [[v for i in range(10) for v in (x + r * (.42 if i % 2 else 1) * math.cos(math.radians(36 * i - 90)),
+                                             y + r * (.42 if i % 2 else 1) * math.sin(math.radians(36 * i - 90)))] for x, y in at]
+    one, line, rows = 2 / size, max(1.2, size * .035), []
     for j in range(size):
         row, y = bytearray(), (j + .5) * one - 1
         for i in range(size):
             x = (i + .5) * one - 1
-            a = unit((1 - math.hypot(x, y)) / one + .5)
-            if not a:
+            d = (math.hypot(x, y) - 1) / one
+            if d > .5:
                 row += b'\0\0\0\0'
                 continue
-            t = math.hypot(x + .36, y + .42) / 1.5
-            c = mix(light, mid, t / .42) if t < .42 else mix(mid, dark, unit((t - .42) / .6))
-            for sx, sy, pts in stars:
-                if abs(x - sx) < .2 and abs(y - sy) < .2:
-                    c = mix(c, red, unit(.5 - poly_dist(x, y, pts) / one) * .95)
-            c = mix(c, (255, 255, 255), unit(1 - math.hypot((x + .42) / .34, (y + .56) / .2)) * .75)
-            row += bytes((int(c[0]), int(c[1]), int(c[2]), int(255 * a)))
+            c = mix(mix(top, low, (y + 1) / 2), edge, unit(d + line + .5))
+            for (sx, sy), p in zip(at, shapes):
+                if abs(x - sx) <= r + one and abs(y - sy) <= r + one:
+                    c = mix(c, red, unit(.5 - poly_dist(x, y, p) / one))
+            c = mix(c, shine, unit(.5 - (math.hypot(x + .38, y + .46) - .17) / one) * (1 if stars == 1 else .8))
+            row += bytes((int(c[0]), int(c[1]), int(c[2]), int(255 * unit(.5 - d))))
         rows.append(bytes(row))
     return png(size, size, rows)
+
+
+class Letters:
+    """As letras dos menus do jogo, do mesmo arquivo que ele usa (font.bin, feito por thor/make_font.py): 95 quadros de 48 x 60,
+    4 bits da letra e 4 dela com o contorno. O texto vira uma imagem de 256 cores, os dois valores juntos: mudar a cor é só mudar a paleta."""
+    FW, FH, EM, BASE = 48, 60, 42, 46
+    KEY = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo-ouuuuypy", "`'^~:o ,`'^:`'^: ~`'^~: /`'^:'  `'^~:o ,`'^:`'^: ~`'^~: /`'^:' :"
+    SAME = {'…': '...', '—': '-', '–': '-', '“': '"', '”': '"', '’': "'", '‘': "'", 'ª': 'a', '\xa0': ' '}
+
+    def __init__(self, path):
+        with open(path, 'rb') as f:
+            self.data = f.read()
+        if len(self.data) < 95 + 95 * self.FW * self.FH:
+            raise OSError('font.bin')
+        self.cells, self.glyphs, self.made = {}, {}, {}
+
+    def clean(self, t):
+        t = ''.join(self.SAME.get(c, c) for c in t)
+        return ''.join(c if ' ' <= c < '\x7f' or c >= 'À' and c <= 'ÿ' or c in '·º°¡¿\n' else '_' for c in t)
+
+    def cell(self, ch):
+        """as duas camadas de uma letra (0 a 1), e quanto ela anda"""
+        if ch in self.cells:
+            return self.cells[ch]
+        FW, FH, code, mark, flip, up = self.FW, self.FH, ord(ch), '', False, 0
+        if code >= 0xc0:
+            ch, mark = self.KEY[0][code - 0xc0], self.KEY[1][code - 0xc0].strip()
+        elif ch in '¡¿':
+            ch, flip = '!?'[ch == '¿'], True
+        elif ch in 'º°':
+            ch, mark = ' ', 'o'
+        elif ch == '·':
+            ch, up = '.', 11
+        at = 95 + (ord(ch) - 32) * FW * FH
+        adv, g = self.data[ord(ch) - 32] + (4 if ch == ' ' and mark else 0), self.data[at:at + FW * FH]
+        if flip:
+            g = bytes(g[(68 - y) * FW + adv + 9 - x] if 0 <= 68 - y < FH and 0 <= adv + 9 - x < FW else 0 for y in range(FH) for x in range(FW))
+        if up:
+            g = g[up * FW:] + bytes(up * FW)
+        if ch == 'i' and mark:
+            g = bytes(23 * FW) + g[23 * FW:]
+        a, b = [(v >> 4) / 15 for v in g], [(v & 15) / 15 for v in g]
+        if mark and mark != '/':
+            xs = [i % FW for i, v in enumerate(g) if v >> 4 > 7]
+            c, base = (min(xs) + max(xs) + 1) / 2 if xs else 13, 20 if 'a' <= ch <= 'z' else 12
+            t = base - 8
+
+            def line(x0, y0, x1, y1):
+                for y in range(max(0, int(min(y0, y1)) - 7), min(FH, int(max(y0, y1)) + 8)):
+                    for x in range(max(0, int(min(x0, x1)) - 7), min(FW, int(max(x0, x1)) + 8)):
+                        e, i = seg_dist(x + .5, y + .5, x0, y0, x1, y1), y * FW + x
+                        a[i], b[i] = max(a[i], unit(2.6 - e)), max(b[i], unit(6.2 - e))
+            if mark == 'o':
+                y = 22 if ch == ' ' else base - 4
+                ring = [(c + 3.6 * math.cos(i * math.pi / 4), y + 3.6 * math.sin(i * math.pi / 4)) for i in range(9)]
+                for p, q in zip(ring, ring[1:]):
+                    line(*p, *q)
+            for q in {"'": ((-2, 0, 4, -8),), '`': ((2, 0, -4, -8),), '^': ((-6, 0, 0, -7), (0, -7, 6, 0)), ':': ((-5.5, -2, -5.5, -2), (5.5, -2, 5.5, -2)),
+                      '~': ((-8, -1, -4, -5), (-4, -5, 3, -2), (3, -2, 8, -6))}.get(mark, ()):
+                line(c + q[0], base + q[1], c + q[2], base + q[3])
+            if mark == ',':
+                for q in ((1, 45, -.5, 50), (-.5, 50, 3, 53), (3, 53, -3, 56)):
+                    line(c + q[0], q[1], c + q[2], q[3])
+        self.cells[ch if not (mark or flip or up) else chr(code)] = r = a, b, adv
+        return r
+
+    def glyph(self, ch, px):
+        """a letra no tamanho pedido, por médias: as linhas de letra * 16 + contorno"""
+        if (ch, px) not in self.glyphs:
+            FW, FH, k = self.FW, self.FH, px / self.EM
+            a, b, adv = self.cell(ch)
+
+            def parts(n):
+                out = []
+                for i in range(math.ceil(n * k)):
+                    p, q = i / k, min(n, (i + 1) / k)
+                    out.append([(j, (min(q, j + 1) - max(p, j)) * k) for j in range(int(p), min(n, math.ceil(q)))])
+                return out
+            cols, rows, layers = parts(FW), parts(FH), []
+            for o in (a, b):
+                full = [o[y * FW:(y + 1) * FW] for y in range(FH)]
+                lay = []
+                for ys in rows:
+                    line = [sum(v) for v in zip(*([x * w for x in full[y]] if any(full[y]) else [0] * FW for y, w in ys))]
+                    lay.append([sum(line[x] * w for x, w in xs) for xs in cols] if any(line) else None)
+                layers.append(lay)
+            self.glyphs[ch, px] = [bytes(int(unit(f) * 15 + .5) << 4 | int(unit(o) * 15 + .5) for f, o in zip(p or [0] * len(q), q)) if q else b''
+                                   for p, q in zip(*layers)]
+        return self.glyphs[ch, px]
+
+    def measure(self, t, px):
+        return sum(self.cell(c)[2] for c in self.clean(t)) * px / self.EM
+
+    def lines(self, t, px, wide):
+        out = []
+        for part in t.split('\n'):
+            line = ''
+            for word in part.split(' '):
+                more = line + ' ' + word if line else word
+                if wide and line and self.measure(more, px) > wide:
+                    out.append(line)
+                    more = word
+                line = more
+            out.append(line)
+        return out
+
+    def draw(self, t, px, wide=0, justify='left'):
+        """(largura, altura, folga em volta, as linhas de pontos)"""
+        key = t, px, wide, justify
+        if key not in self.made:
+            if len(self.made) > 500:
+                self.made.clear()
+            k, high, pad = px / self.EM, round(px * 1.3), math.ceil(px * .15) + 1
+            lines = self.lines(self.clean(t), px, wide)
+            ws = [self.measure(l, px) for l in lines]
+            w, h = math.ceil(max(ws + [1])), high * len(lines)
+            full, rows = w + 2 * pad, [bytearray(w + 2 * pad) for _ in range(h + 2 * pad)]
+            for n, line in enumerate(lines):
+                x = pad - 5 * k + (0 if justify == 'left' else (w - ws[n]) / 2)
+                top = pad + round(n * high + px * 1.047 - self.BASE * k)
+                for ch in line:
+                    if ch != ' ':
+                        at = max(0, round(x))
+                        for j, r in enumerate(self.glyph(ch, px)):
+                            if r and 0 <= top + j < len(rows):
+                                row = rows[top + j]
+                                old = row[at:at + len(r)]
+                                if any(old):
+                                    r = bytes(max(p >> 4, q >> 4) << 4 | max(p & 15, q & 15) for p, q in zip(old, r))
+                                row[at:at + len(old)] = r[:len(old)]
+                    x += self.cell(ch)[2] * k
+            self.made[key] = w, h, pad, png_table(full, len(rows), rows)
+        return self.made[key]
+
+
+def png_table(w, h, rows):
+    """O PNG sem a paleta: o que vem antes e o que vem depois dela"""
+    def chunk(t, d):
+        return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 3, 0, 0, 0)),
+            chunk(b'IDAT', zlib.compress(b''.join(b'\0' + bytes(r) for r in rows), 1)) + chunk(b'IEND', b''), chunk)
+
+
+TABLES = {}
+
+
+def color_table(color, chunk):
+    """letra * 16 + contorno, na cor pedida: contorno escuro nas letras claras, nenhum nas escuras"""
+    if color not in TABLES:
+        c, line = rgb(color), rgb(LINE)
+        edge, cols, clear = .9 if sum(c) > 300 else 0, bytearray(), bytearray()
+        for i in range(256):
+            f, o = (i >> 4) / 15, (i & 15) / 15
+            u = (1 - f) * o * edge
+            a = f + u
+            cols += bytes(int(v + .5) for v in (mix(c, line, u / a) if a else c))
+            clear.append(int(255 * a + .5))
+        TABLES[color] = chunk(b'PLTE', bytes(cols)) + chunk(b'tRNS', bytes(clear))
+    return TABLES[color]
+
+
+class Board(tk.Canvas):
+    """O Canvas, com os textos nas letras do jogo: create_text, itemconfig, itemcget e bbox valem para eles como para os outros"""
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.words = {}
+        try:
+            self.letters = Letters(FONT_BIN)
+        except OSError:
+            self.letters = None          # (sem o arquivo: as letras do Windows)
+
+    def native(self, font):
+        return ('Segoe UI Black' if font[1] < -18 else 'Segoe UI Semibold', int(font[1] * .92)) if font[0] == 'IW' else font
+
+    def measure(self, t, font):
+        if font[0] == 'IW' and self.letters:
+            return self.letters.measure(t, -font[1])
+        return int(self.tk.call('font', 'measure', self.native(font), t))
+
+    def create_text(self, x, y, **kw):
+        if kw['font'][0] != 'IW' or not self.letters:
+            return super().create_text(x, y, **dict(kw, font=self.native(kw['font'])))
+        i = self.create_image(x, y, anchor='nw', tags=kw.pop('tags', ()))
+        self.words[i] = dict({'text': '', 'fill': TEXT, 'anchor': 'nw', 'width': 0, 'justify': 'left'}, x=x, y=y, **{k: str(v) if k == 'text' else v for k, v in kw.items()})
+        self.write(i)
+        return i
+
+    def write(self, i):
+        d = self.words[i]
+        w, h, pad, (head, tail, chunk) = self.letters.draw(d['text'], -d['font'][1], d['width'], d['justify'])
+        a = d['anchor']
+        x = d['x'] - (w if 'e' in a and a != 'center' else 0 if 'w' in a else w / 2)
+        y = d['y'] - (h if 's' in a else 0 if 'n' in a and a != 'center' else h / 2)
+        d['pic'], d['box'] = tk.PhotoImage(master=self, data=head + color_table(d['fill'], chunk) + tail, format='png'), (int(x), int(y), int(x) + w, int(y) + h)
+        super().itemconfig(i, image=d['pic'])
+        self.coords(i, int(x) - pad, int(y) - pad)
+
+    def itemconfig(self, i, **kw):
+        d = self.words.get(i)
+        if d:
+            new = {k: str(kw.pop(k)) if k == 'text' else kw.pop(k) for k in ('text', 'fill', 'font') if k in kw}
+            if any(d[k] != v for k, v in new.items()):
+                d.update(new)
+                self.write(i)
+        elif 'font' in kw:
+            kw['font'] = self.native(kw['font'])
+        if kw:
+            super().itemconfig(i, **kw)
+
+    def itemcget(self, i, k):
+        return self.words[i][k] if i in self.words and k in ('text', 'fill') else super().itemcget(i, k)
+
+    def bbox(self, *a):
+        return self.words[a[0]]['box'] if len(a) == 1 and a[0] in self.words else super().bbox(*a)
+
+    def delete(self, *a):
+        super().delete(*a)
+        if len(self.words) > 60:
+            there = set(self.find_all())
+            self.words = {i: d for i, d in self.words.items() if i in there}
+
+
+def menu_photo(w, h):
+    """Os lutadores do menu principal, da foto que o jogo guardou neste computador; w x h pontos RGB por linha, ou None"""
+    try:
+        with open(MENU_PIC, 'rb') as f:
+            b = f.read()
+        at, bw, bh, bits = struct.unpack_from('<I', b, 10)[0], *struct.unpack_from('<ii', b, 18), struct.unpack_from('<H', b, 28)[0]
+        n, size = bits // 8, abs(bh)
+        line = (bw * n + 3) // 4 * 4
+        if b[:2] != b'BM' or n not in (3, 4) or bw < 640 or len(b) < at + line * size:
+            return None
+    except (OSError, struct.error):
+        return None
+    cw = .492 * bw                       # (a parte da direita, sem a lista nem o balão)
+    ch = cw * h / w
+    x0, y0 = .508 * bw, .143 * size
+    pick = [operator.itemgetter(*(min(bw - 1, int(x0 + (i + d) * cw / w)) for i in range(w))) for d in (.25, .75)]
+    out = []
+    for j in range(h):
+        rs = []
+        for d in (.25, .75):
+            y = min(size - 1, int(y0 + (j + d) * ch / h))
+            q = at + line * (size - 1 - y if bh > 0 else y)
+            rs.append(b[q:q + line])
+        out.append([[(p + q + r + t) >> 2 for p, q, r, t in zip(*(g(rr[c::n]) for rr in rs for g in pick))] for c in (2, 1, 0)])
+    return out
+
+
+def hero_png(w, h, r, pw):
+    """O quadro da página Jogo: a foto à direita, sumindo no azul do painel"""
+    a, b, photo, rows = rgb('#2C4364'), rgb('#141F2F'), menu_photo(pw, h), []
+    veil = [(lambda q: q * q * (3 - 2 * q))(unit(i / (pw * .34))) for i in range(pw)]
+    for y in range(h):
+        c = [int(v + .5) for v in mix(a, b, y / (h - 1))]
+        row = bytearray(bytes(c + [255]) * w)
+        if photo:
+            for ch in range(3):
+                k = c[ch]
+                row[4 * (w - pw) + ch::4] = bytes(int(k + (v - k) * t) for v, t in zip(photo[y][ch], veil))
+        e = min(y, h - 1 - y)
+        if e <= r:
+            for i in range(int(r) + 1):
+                al = unit(.5 - (math.hypot(max(0, r - i - .5), max(0, r - e - .5)) - r))
+                row[4 * i + 3] = row[4 * (w - 1 - i) + 3] = int(255 * al)
+        rows.append(bytes(row))
+    return png(w, h, rows), bool(photo)
 
 
 def game_ready():
@@ -401,7 +676,7 @@ PROTO = 6                    # NP_VERSION em runtime/netplay.c: o jogo e o servi
 KIT = os.path.join(LAUNCH, 'Conversor', 'kit')     # o pacote do PC vem sem kit/android; o do Android, sem kit/win
 FAZ_APK = os.path.isfile(os.path.join(KIT, 'android', 'infinite-world.apk'))
 SO_APK = FAZ_APK and not os.path.isdir(os.path.join(KIT, 'win'))
-VERSION = '1.6.1'            # a desta cópia; as publicadas são as tags do GitHub
+VERSION = '1.7'            # a desta cópia (GAME_VERSION em thor/netplay.h é a mesma); as publicadas são as tags do GitHub
 REPO = 'Metalzinhooo/dbz-infinite-world-online'
 REGIONS = (('', '—'), ('SA', 'SA'), ('NA', 'NA'), ('EU', 'EU'), ('AF', 'AF'), ('AS', 'AS'), ('OC', 'OC'))
 
@@ -503,8 +778,8 @@ class App:
         self.root.title('DBZ: Infinite World - Launcher')
         # a escala do Windows, sem passar do tamanho da tela (48: a barra de tarefas)
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-        self.k = max(.6, min(float(root.tk.call('tk', 'scaling')) * .75, sw / W, (sh - 48) / H))
-        w, h = self.px(W), self.px(H)
+        self.k = max(.6, min(float(root.tk.call('tk', 'scaling')) * .75, sw / W, (sh - 48) / FULL))
+        w, h = self.px(W), self.px(FULL)
         self.root.geometry(f'{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - 48 - h) // 2)}')
         self.root.configure(bg=BG)
         self.root.resizable(False, False)
@@ -521,9 +796,6 @@ class App:
         self.anim_phase = 0.0
         self.cancelling = False
         self.iso_arg = iso_arg
-        self.feed_items = []
-        self.feed_status = ''
-        self.feed_busy = False
         self._drag = None
         self._last_iso_seen = None
         self.pics, self.sizes = {}, {}
@@ -531,10 +803,13 @@ class App:
         self.entries, self.focus, self.default = [], None, None
         self.uid, self.tab = 0, 'jogo'
         self.proc, self.played, self.came_back = None, 0, True
-        self.toast_job = None
+        self.toast_job, self.toast_pic = None, None
+        self.new = None                  # a versão mais nova que esta, quando há
 
-        self.canvas = tk.Canvas(root, width=w, height=h, bg=BG, highlightthickness=0, bd=0)
+        self.canvas = Board(root, width=w, height=h, bg=BG, highlightthickness=0, bd=0)
         self.canvas.pack(fill='both', expand=True)
+        self.put(0, 0, self.box_pic(W, FULL, 0, *FRAME, 2), tag='back')
+        self.put(8, BAR, self.box_pic(W - 16, FULL - BAR - 8, 13, '#1E2C3E', '#141E2C', '#60220A', 2), tag='back')
         for key, fn in (('<Tab>', lambda e: self.move_focus(1)), ('<Shift-Tab>', lambda e: self.move_focus(-1)), ('<Return>', self.key_enter),
                         ('<space>', self.key_space), ('<Escape>', self.key_esc), ('<Left>', lambda e: self.key_side('left')),
                         ('<Right>', lambda e: self.key_side('right'))):
@@ -547,7 +822,7 @@ class App:
         self.root.after(10, self.to_taskbar)
         self.listen()
         self.watch()
-        self.root.after(1500, lambda: self.work(newer_release, self.found_update, lambda e: None))   # (sem internet: fica quieto)
+        self.root.after(1500, self.look_update)
 
     # ---- medidas e desenho
     def px(self, v):
@@ -561,7 +836,7 @@ class App:
         if key not in self.sizes:
             if len(self.sizes) > 4000:
                 self.sizes.clear()
-            self.sizes[key] = int(self.root.tk.call('font', 'measure', self.font(style), t)) / self.k
+            self.sizes[key] = self.canvas.measure(t, self.font(style)) / self.k
         return self.sizes[key]
 
     def fit(self, t, style, w, mid=False):
@@ -614,16 +889,16 @@ class App:
         a = (name, self.px(size), color)
         return self.pic(a, lambda: icon_png(*a))
 
-    def ball(self, size):
-        n = self.px(size)
-        return self.pic(('ball', n), lambda: ball_png(n))
+    def ball(self, size, stars=1, lit=True):
+        a = self.px(size), stars, lit
+        return self.pic(('ball',) + a, lambda: ball_png(*a))
 
     def put(self, x, y, pic, anchor='nw', tag='page'):
         return self.canvas.create_image(self.px(x), self.px(y), image=pic, anchor=anchor, tags=tag)
 
-    def card(self, x, y, w, h, fill=CARD, low=None, line=EDGE, r=16, under=None):
+    def card(self, x, y, w, h, fill=CARD, low=CARDLOW, line=EDGE2, r=14, under=None):
         """under: um item já desenhado: o cartão vai para trás dele (quando a altura só se sabe depois do conteúdo)"""
-        i = self.put(x, y, self.box_pic(w, h, r, fill, low, line))
+        i = self.put(x, y, self.box_pic(w, h, r, fill, low, line, 2))
         if under:
             self.canvas.tag_lower(i, under)
 
@@ -632,8 +907,13 @@ class App:
 
     def head(self, title, sub, color=TEXT):
         """O título da página; devolve onde começa o conteúdo"""
-        self.txt(X0, BAR + 18, title, 'h1', color, w=CW)
-        return self.low(self.txt(X0, BAR + 60, sub, 'b', DIM, w=CW)) + 18
+        self.ribbon()
+        self.txt(X0 + 22, TOP + 7, title, 'h2', HOT if color == TEXT else color, w=CW - 44)
+        self.txt(X0 + 22, TOP + 36, sub, 's', SOFT, w=CW - 44)
+        return TOP + 74
+
+    def ribbon(self):
+        self.card(X0, TOP, CW, 64, '#2F4666', '#1B2A3F', EDGE2)
 
     # ---- controles
     def spot(self, group, *a, **kw):
@@ -681,16 +961,16 @@ class App:
         x, y = xr - full, cy - h / 2
         xs = [x + 3 + sum(ws[:i]) for i in range(len(ws))]
         st = {'at': next((i for i, o in enumerate(opts) if o[0] == cur), 0)}
-        self.put(x, y, self.box_pic(full, h, 9, INNER, None, EDGE), tag=('page', tag))
+        self.put(x, y, self.box_pic(full, h, 9, INNER, None, EDGE2), tag=('page', tag))
         pill = c.create_image(0, 0, anchor='nw', tags=('page', tag))
         ids = [self.txt(xs[i] + ws[i] / 2, cy, t, 'sb', DIM, 'center', tag=('page', tag)) for i, (_, t) in enumerate(opts)]
 
         def paint(_=0, over=-1):
             at = st['at']
             c.coords(pill, self.px(xs[at]), self.px(y + 3))
-            c.itemconfig(pill, image=self.box_pic(ws[at], h - 6, 7, '#FFAF38', '#F08C14'))
+            c.itemconfig(pill, image=self.box_pic(ws[at], h - 6, 7, *BLUE))
             for j, t in enumerate(ids):
-                c.itemconfig(t, fill=INK if j == at else TEXT if j == over else DIM)
+                c.itemconfig(t, fill=TEXT if j in (at, over) else DIM)
 
         def pick(i):
             if 0 <= i < len(opts) and i != st['at'] and cmd(opts[i][0]) is not False and c.find_withtag(pill):
@@ -711,9 +991,9 @@ class App:
         knob = c.create_image(0, 0, tags=('page', tag))
 
         def paint(s=0):
-            a, b, line = ('#FFAF38', '#F08C14', None) if st['on'] else (INNER, None, '#5464B4' if s == 1 else EDGE2)
+            a, b, line = BLUE if st['on'] else (INNER, None, GOLD[0] if s == 1 else EDGE2)
             c.itemconfig(bg, image=self.box_pic(46, 26, 13, a, b, line))
-            c.itemconfig(knob, image=self.icon('dot', 18, INK if st['on'] else TEXT if s == 1 else DIM))
+            c.itemconfig(knob, image=self.icon('dot', 18, TEXT if st['on'] else TEXT if s == 1 else DIM))
             c.coords(knob, self.px(x + (33 if st['on'] else 13)), self.px(cy))
 
         def flip():
@@ -729,7 +1009,7 @@ class App:
         off, on = self.box_pic(w, h, 9, INNER, None, EDGE2), self.box_pic(w, h, 9, INNER, None, ORANGE)
         bg = self.put(x, cy - h / 2, off, tag=('page', tag))
         e = tk.Entry(self.canvas, textvariable=var, bg=INNER, fg=TEXT, insertbackground=ORANGE, selectbackground=EDGE2, selectforeground=TEXT,
-                     relief='flat', bd=0, highlightthickness=0, font=self.font('b'))
+                     relief='flat', bd=0, highlightthickness=0, font=self.font('entry'))
         self.canvas.create_window(self.px(x + 12), self.px(cy), window=e, anchor='w', width=self.px(w - 24), tags='page')
 
         def tidy(*_):
@@ -750,9 +1030,11 @@ class App:
 
     def row(self, x, y, w, title, desc, control, h, mid=False):
         """Uma opção: o controle à direita, e o texto no que sobrar. control(xr, cy) devolve onde o controle começa"""
-        room = control(x + w, y + h / 2) - x - 20
-        self.txt(x, y + h / 2 - 1, title, 'bb', TEXT, 'sw', w=room)
-        return self.txt(x, y + h / 2 + 1, desc, 's', DIM, w=room, mid=mid)
+        self.put(x - 12, y + 3, self.box_pic(w + 24, h - 6, 6, CELL))
+        self.put(x + 10, y + h / 2, self.ball(22), 'center')
+        room, x = control(x + w, y + h / 2) - x - 52, x + 32
+        self.txt(x, y + h / 2 + 1, title, 'bb', TEXT, 'sw', w=room)
+        return self.txt(x, y + h / 2, desc, 's', DIM, w=room, mid=mid)
 
     # ---- teclado
     def ring(self):
@@ -760,7 +1042,7 @@ class App:
         s = self.focus
         if s and not s.entry:
             x, y, w, h = s.box
-            self.put(x - 4, y - 4, self.box_pic(w + 8, h + 8, 13, None, None, CYAN, 2), tag='ring')
+            self.put(x - 4, y - 4, self.box_pic(w + 8, h + 8, 13, None, None, '#FFE98A', 2), tag='ring')
             self.canvas.tag_lower('ring', s.tag)
 
     def move_focus(self, d):
@@ -801,27 +1083,40 @@ class App:
     # ---- a moldura da janela
     def draw_titlebar(self):
         c = self.canvas
-        c.create_rectangle(0, 0, self.px(W), self.px(BAR), fill=TITLE, outline='', tags='grip')
-        self.title_end = c.bbox(self.txt(18, BAR / 2, 'DBZ: INFINITE WORLD', 'tag', SOFT, 'w', tag='grip'))[2] / self.k
-        for j, (name, cmd, hot, down) in enumerate((('min', self.minimize, CARD2, EDGE), ('x', self.close, '#C2323F', '#962431'))):
-            x, tag = W - 92 + j * 46, self.new_tag()
-            r = c.create_rectangle(self.px(x), 0, self.px(x + 46), self.px(BAR), fill=TITLE, outline='', tags=tag)
-            g = c.create_image(self.px(x + 23), self.px(BAR / 2), tags=tag)
+        self.put(0, 0, self.box_pic(W, BAR - 6, 0, '#FF9A48', '#F0681C'), tag='grip')
+        self.put(0, 0, self.box_pic(W, 2, 0, '#FFC890'), tag='grip')
+        for i in range(8):                # (as faixas inclinadas, cada vez mais finas)
+            x, t = 330 + 42 * i, 26 - 3.1 * i
+            c.create_polygon([self.px(v) for v in (x + 16, 2, x + 16 + t, 2, x + t, BAR - 7, x, BAR - 7)], fill='#FB8636' if i % 2 else '#FF944A', outline='', tags='grip')
+        self.put(28, BAR / 2 - 2, self.ball(28, 4), 'center', 'grip')
+        a = self.txt(50, BAR / 2 - 2, 'INFINITE WORLD', 'bar', TEXT, 'w', tag='grip')
+        a = self.txt(c.bbox(a)[2] / self.k + 7, BAR / 2 - 2, 'ONLINE', 'bar', '#FFE45C', 'w', tag='grip')
+        self.title_end = c.bbox(a)[2] / self.k
+        for j, (name, cmd, kind) in enumerate((('min', self.minimize, 'sec'), ('x', self.close, 'x'))):
+            x, tag = W - 92 + j * 42, self.new_tag()
+            r = c.create_image(self.px(x), self.px(7), anchor='nw', tags=tag)
+            g = c.create_image(self.px(x + 18), self.px(BAR / 2 - 1), tags=tag)
 
-            def paint(st, r=r, g=g, name=name, hot=hot, down=down):
-                c.itemconfig(r, fill=(TITLE, hot, down, TITLE)[st])
-                c.itemconfig(g, image=self.icon(name, 24, TEXT if st in (1, 2) else SOFT))
-            self.spot('bar', (x, 0, 46, BAR), cmd, paint, tag, busy_ok=True)
+            def paint(st, r=r, g=g, name=name, kind=kind):
+                k = (('#33435C', '#1E2B3E', '#0D141E'), KINDS['sec'][1], KINDS['sec'][2], ('#33435C', '#1E2B3E', '#0D141E'))[st] if kind == 'sec' else (('#D8323A', '#9A1420', '#4A0A08'), ('#FF857C', '#D22F3A', GOLD[0]), ('#A81C28', '#8A121E', '#4A0A08'), ('#D8323A', '#9A1420', '#4A0A08'))[st]
+                c.itemconfig(r, image=self.box_pic(36, 29, 8, k[0], k[1], k[2]))
+                c.itemconfig(g, image=self.icon(name, 22, TEXT))
+            self.spot('bar', (x, 7, 36, 29), cmd, paint, tag, busy_ok=True)
+        self.put(28, H - 12, self.box_pic(W - 56, 1, 0, EDGE2), tag='foot')
+        self.txt(W - 30, H + 7, 'Versão %s' % VERSION, 's', DIM, 'e', tag='foot')
         c.tag_bind('grip', '<ButtonPress-1>', self._start_drag)
         c.tag_bind('grip', '<B1-Motion>', self._do_drag)
         c.tag_bind('grip', '<ButtonRelease-1>', self._end_drag)
-        c.create_rectangle(0, 0, self.px(W) - 1, self.px(H) - 1, outline=EDGE, tags='frame')
+        c.create_rectangle(0, 0, self.px(W) - 1, self.px(FULL) - 1, outline='#4A1602', tags='frame')
 
     def toast(self, text, color=GREEN):
         """Um aviso curto na barra do título, onde não cobre nada"""
         self.canvas.delete('toast')
         x = W - 108
-        self.txt(x, BAR / 2, text, 'sb', color, 'e', w=x - self.title_end - 30, tag=('toast', 'grip'))
+        i = self.txt(x - 14, BAR / 2 - 1, text, 'sb', color, 'e', w=x - self.title_end - 50, tag=('toast', 'grip'))
+        left = self.canvas.bbox(i)[0] / self.k - 14
+        self.toast_pic = self.box_pic(x - left, 28, 14, '#1B2738', '#0D141E', '#0D141E', keep=False)
+        self.canvas.tag_lower(self.put(left, BAR / 2 - 15, self.toast_pic, tag=('toast', 'grip')), i)
         if self.toast_job:
             self.root.after_cancel(self.toast_job)
         self.toast_job = self.root.after(6000, lambda: self.canvas.delete('toast'))
@@ -871,20 +1166,24 @@ class App:
         c = self.canvas
         c.delete('sidebar')
         self.spots['side'] = []
-        c.create_rectangle(0, self.px(BAR), self.px(SB), self.px(H), fill=SIDE, outline='', tags='sidebar')
-        self.put(SB / 2, 82, self.ball(44), 'center', 'sidebar')
-        for i, (key, label, icon) in enumerate((('jogo', 'Jogo', 'play'), ('mods', 'Mods', 'mods'), ('online', 'Online', 'online'), ('config', 'Config', 'config'))[:1 if SO_APK else None]):
-            y, tag, here = 126 + i * 78, 'nav_' + key, self.page_name == key
-            bg = c.create_image(self.px(8), self.px(y), anchor='nw', tags=('sidebar', tag))
-            ic = c.create_image(self.px(SB / 2), self.px(y + 26), tags=('sidebar', tag))
-            tx = self.txt(SB / 2, y + 53, label, 'tag', DIM, 'center', tag=('sidebar', tag))
+        tabs = (('jogo', 'Jogo', 'play'), ('online', 'Online', 'online'), ('config', 'Configurações', 'config'))[:1 if SO_APK else None]
+        w, h, y = 200, 42, BAR + 16
+        self.put(X0, y - 6, self.box_pic(len(tabs) * (w + 6) + 6, h + 12, 9, CELL), tag='sidebar')
+        for i, (key, label, icon) in enumerate(tabs):
+            x, tag, here = X0 + 6 + i * (w + 6), 'nav_' + key, self.page_name == key
+            tx = x + (w - self.width(label, 'bb') - 28) / 2
+            bg = c.create_image(self.px(x), self.px(y), anchor='nw', tags=('sidebar', tag))
+            ic = c.create_image(self.px(tx + 10), self.px(y + h / 2), tags=('sidebar', tag))
+            ti = self.txt(tx + 28, y + h / 2, label, 'bb', TEXT, 'w', tag=('sidebar', tag))
 
-            def paint(st, bg=bg, ic=ic, tx=tx, icon=icon, here=here):
-                over, off = st in (1, 2), st == 3
-                c.itemconfig(bg, image=self.box_pic(SB - 16, 70, 12, CARD2 if here else '#10173A' if over else SIDE, None, EDGE2 if here else None))
-                c.itemconfig(ic, image=self.icon(icon, 24, ORANGE if here else '#3F4A7C' if off else TEXT if over else DIM))
-                c.itemconfig(tx, fill=TEXT if here or over else '#4A568C' if off else DIM)
-            self.spot('side', (8, y, SB - 16, 70), lambda k=key: self.show(k), paint, tag)
+            def paint(st, bg=bg, ic=ic, ti=ti, icon=icon, here=here):
+                a, b, line, fg = KINDS['on' if here else 'sec'][st]
+                c.itemconfig(bg, image=self.box_pic(w, h, 8, a, b, '#FFCE3C' if here else line, 2 if here else 1))
+                c.itemconfig(ic, image=self.icon(icon, 20, fg))
+                c.itemconfig(ti, fill=fg)
+            self.spot('side', (x, y, w, h), lambda k=key: self.show(k), paint, tag)
+        for i in range(7):                # (as sete, na outra ponta)
+            self.put(X1 - 14 - (6 - i) * 34, y + h / 2, self.ball(28, i + 1), 'center', 'sidebar')
 
     def clear_page(self):
         self.canvas.config(cursor='')
@@ -900,9 +1199,36 @@ class App:
         self.clear_page()
         self.canvas.focus_set()
         self.sidebar()
-        {'jogo': self.draw_jogo, 'mods': self.draw_mods, 'online': self.draw_online, 'config': self.draw_config, 'build': self.draw_build,
+        {'jogo': self.draw_jogo, 'online': self.draw_online, 'config': self.draw_config, 'build': self.draw_build,
          'done': self.draw_done, 'failed': self.draw_failed}[name]()
+        self.hints()
         self.canvas.tag_raise('frame')
+
+    def hints(self):
+        """O que as teclas fazem, na barra de baixo"""
+        self.canvas.delete('hint')
+        keys = [('Tab', 'próximo'), ('Enter', 'confirmar')]
+        if self.page_name not in ('jogo', 'build'):
+            keys.append(('Esc', 'voltar'))
+        if self.page_name in ('config', 'online'):
+            keys.append(('Setas', 'mudar opção'))
+        at = X0
+        for key, what in keys:
+            at = self.canvas.bbox(self.txt(at, H + 7, '%s: %s' % (key, what), 's', DIM, 'w', tag='hint'))[2] / self.k + 26
+
+    def hero(self, y, h):
+        """O quadro grande da página Jogo; devolve a largura livre para o texto"""
+        a = self.px(CW), self.px(h), self.px(16), self.px(h * 1.86)
+        key = ('hero', os.path.getmtime(MENU_PIC) if os.path.isfile(MENU_PIC) else 0) + a
+        if key not in self.pics:
+            data, self.photo = hero_png(*a)
+            self.pic(key, lambda: data)
+        self.put(X0, y, self.pics[key])
+        if not self.photo:               # (o jogo ainda não guardou a foto: as sete esferas)
+            for i, (dx, dy) in enumerate(((0, 0), (0, -1), (-.87, -.5), (.87, -.5), (-.87, .5), (.87, .5), (0, 1))):
+                self.put(X1 - 190 + 86 * dx, y + h / 2 + 82 * dy, self.ball(74, (7, 1, 2, 3, 4, 5, 6)[i]), 'center')
+        self.put(X0, y, self.box_pic(CW, h, 16, None, None, FRAME[0], 3))
+        return CW - h * 1.86 * .86 - 34
 
     # ---- página Jogo
     def isos(self):
@@ -914,12 +1240,14 @@ class App:
         if SO_APK:
             self.draw_so_apk(iso)
             return
-        ok = game_ready()
-        y, h, ball = BAR + 24, 264, 190
-        self.card(X0, y, CW, h, '#1F2A68', '#10173A', EDGE2, 20)
-        self.put(X1 - 38, y + h / 2, self.ball(ball), 'e')
-        x, room = X0 + 34, CW - 34 - ball - 38 - 30
-        if ok:
+        ok, y, h = game_ready(), TOP, 274
+        old = ok and self.state.get('built') and self.state.get('version', '1.6.1') != VERSION
+        if self.new:
+            y, h = self.update_strip(y) + 10, 262
+        x, room = X0 + 34, self.hero(y, h)
+        if old:
+            tag, color, sub = 'COMPILE DE NOVO', HOT, 'O jogo que está aqui é de outra versão. Compile para ter a %s e jogar online.' % VERSION
+        elif ok:
             tag, color = 'PRONTO PARA JOGAR', GREEN
             sub = 'Versão ONLINE compilada em ' + fmt_date(self.state['built']) + '.' if self.state.get('built') else 'Versão ONLINE instalada.'
         elif iso:
@@ -927,19 +1255,21 @@ class App:
         else:
             tag, color, sub = 'FALTA O .ISO', HOT, 'Coloque sua cópia do jogo (USA, SLUS-21842) na pasta ISO ou escolha o arquivo.'
         self.txt(x, y + 32, tag, 'tag', color)
-        self.txt(x, y + 52, 'Dragon Ball Z: Infinite World', 'h1', TEXT, w=room)
-        self.para(x, y + 100, sub, room, 'b', SOFT, maxh=44)
+        self.txt(x, y + 54, 'Dragon Ball Z', 'h1', TEXT, w=room)
+        self.txt(x, y + 91, 'Infinite World Online', 'h2', HOT, w=room)
+        self.para(x, y + 131, sub, room, 'b', SOFT, maxh=44)
         by = y + h - 84
         if ok:
-            self.default = self.play
-            b = self.button(x, by, 'Iniciar jogo', self.play, 'pri', h=50, style='go', icon='play').box
+            again = old and iso
+            self.default = (lambda: self.start_build(iso)) if again else self.play
+            b = self.button(x, by, 'Compilar a ' + VERSION if again else 'Iniciar jogo', self.default, 'pri', h=50, style='go', icon=None if again else 'play').box
             if iso:
-                self.button(b[0] + b[2] + 12, by, 'Compilar de novo', lambda: self.start_build(iso), h=50)
+                self.button(b[0] + b[2] + 12, by, 'Iniciar assim' if again else 'Compilar de novo', self.play if again else lambda: self.start_build(iso), h=50)
         else:
             self.default = (lambda: self.start_build(iso)) if iso else self.pick
             self.button(x, by, 'Compilar versão ONLINE' if iso else 'Escolher .iso', self.default, 'pri', h=50, style='go')
 
-        y += h + 16
+        y += h + 12
         self.card(X0, y, CW, 96)
         items = ((('Escolher .iso', self.pick),) if iso or ok else ()) + (('Abrir pasta ISO', self.open_iso_dir),)
         x, room = X0 + 24, self.buttons(X1 - 24, y + 29, items, right=True) - X0 - 24 - 24
@@ -950,53 +1280,64 @@ class App:
                 tag += '  ·  ' + fmt_size(os.path.getsize(iso))
             except OSError:
                 pass
-        self.txt(x, y + 14, tag, 'tag', MUTED, w=room)
-        self.txt(x, y + 34, name, 'bb', TEXT, w=room, mid=True)
-        self.txt(x, y + 57, where, 's', DIM, w=room, mid=True)
+        self.txt(x, y + 12, tag, 'tag', CYAN, w=room)
+        self.txt(x, y + 36, name, 'bb', TEXT, w=room, mid=True)
+        self.txt(x, y + 60, where, 's', DIM, w=room, mid=True)
 
-        y += 112
+        y += 108
         h = H - 24 - y
         self.card(X0, y, CW, h)
-        self.txt(x, y + 16, 'CONTROLES DO TECLADO', 'tag', MUTED)
-        self.txt(X1 - 24, y + 15, 'Teclas e controles (Xbox, PlayStation e outros): configurações do jogo, aba Controles.', 's', DIM, 'ne')
-        keys = (('Setas', 'Direcional'), ('W A S D', 'Analógico esquerdo'), ('F11', 'Tela cheia'),
+        self.txt(x, y + 16, 'CONTROLES DO TECLADO', 'tag', CYAN)
+        self.txt(X1 - 24, y + 15, 'Para mudar: F1 no jogo, aba Controles.', 's', DIM, 'ne')
+        keys = (('Setas', 'Direcional'), ('W A S D', 'Analógico'), ('F11', 'Tela cheia'),
                 ('J', 'Quadrado'), ('K', 'X'), ('I', 'Triângulo'), ('L', 'Círculo'), ('Q  E', 'L1, R1'), ('U  O', 'L2, R2'),
                 ('Enter', 'START'), ('Backspace', 'SELECT'), ('F1', 'Configurações'))
         cols = 4
         cw, rh = (CW - 48) / cols, (h - 54) / 3
         for i, (key, what) in enumerate(keys):
             kx, cy, kw = x + i // 3 * cw, y + 44 + (i % 3 + .5) * rh, self.width(key, 'sb') + 20
-            self.put(kx, cy - 13, self.box_pic(kw, 26, 7, CARD2, None, EDGE2))
+            self.put(kx, cy - 13, self.box_pic(kw, 26, 7, *KINDS['sec'][0][:3]))
             self.txt(kx + kw / 2, cy, key, 'sb', TEXT, 'center')
             self.txt(kx + kw + 10, cy, what, 's', SOFT, 'w', w=cw - kw - 22)
+
+    def update_strip(self, y):
+        """Há uma versão nova: a faixa fica até a pessoa trocar. Devolve onde acaba"""
+        self.put(X0, y, self.box_pic(CW, 46, 10, '#FF8A34', '#D8480C', '#FFD27A', 2))
+        self.txt(X0 + 20, y + 23, 'Saiu a versão %s. Atualize para jogar online.' % self.new, 'bb', '#FFFFFF', 'w', w=CW - 260)
+        self.button(X1 - 176, y + 6, 'Baixar a ' + self.new, self.open_releases, w=168, h=34)
+        return y + 46
+
+    def open_releases(self):
+        os.startfile('https://github.com/%s/releases/latest' % REPO)
 
     def draw_so_apk(self, iso):
         """O pacote do Android: daqui so sai o .apk"""
         apk = os.path.join(JOGO, builder.APK_NAME) if builder else ''
         ok = os.path.isfile(apk)
-        y, h, ball = BAR + 24, 264, 190
-        self.card(X0, y, CW, h, '#1F2A68', '#10173A', EDGE2, 20)
-        self.put(X1 - 38, y + h / 2, self.ball(ball), 'e')
-        x, room = X0 + 34, CW - 34 - ball - 38 - 30
+        y, h = TOP, 274
+        if self.new:
+            y, h = self.update_strip(y) + 10, 262
+        x, room = X0 + 34, self.hero(y, h)
         self.txt(x, y + 32, 'VERSÃO PARA CELULAR' if iso else 'FALTA O .ISO', 'tag', GREEN if ok else HOT)
-        self.txt(x, y + 52, 'Infinite World Online', 'h1', TEXT, w=room)
-        self.para(x, y + 100, 'O .apk está pronto. Gere de novo se trocar de versão.' if ok else 'O .apk é gerado aqui, a partir do seu .iso. Leva uns 10 minutos na primeira vez.' if iso
+        self.txt(x, y + 54, 'Dragon Ball Z', 'h1', TEXT, w=room)
+        self.txt(x, y + 91, 'Infinite World Online', 'h2', HOT, w=room)
+        self.para(x, y + 131, 'O .apk está pronto. Gere de novo se trocar de versão.' if ok else 'O .apk é gerado aqui, a partir do seu .iso. Leva uns 10 minutos na primeira vez.' if iso
                   else 'Coloque sua cópia do jogo (USA, SLUS-21842) na pasta ISO ou escolha o arquivo.', room, 'b', SOFT, maxh=44)
         make = (lambda: self.start_build(iso, True)) if iso else self.pick
         self.default = (lambda: self.open_path(JOGO)) if ok else make
         b = self.button(x, y + h - 84, 'Abrir pasta do .apk' if ok else 'Gerar .apk' if iso else 'Escolher .iso', self.default, 'pri', h=50, style='go').box
         if ok and iso:
             self.button(b[0] + b[2] + 12, y + h - 84, 'Gerar de novo', make, h=50)
-        y += h + 16
+        y += h + 12
         self.card(X0, y, CW, 96)
         right = self.buttons(X1 - 24, y + 29, ((('Escolher .iso', self.pick),) if iso else ()) + (('Abrir pasta ISO', self.open_iso_dir),), right=True)
         room = right - X0 - 24 - 24
-        self.txt(X0 + 24, y + 14, 'SUA CÓPIA DO JOGO', 'tag', MUTED, w=room)
+        self.txt(X0 + 24, y + 14, 'SUA CÓPIA DO JOGO', 'tag', CYAN, w=room)
         self.txt(X0 + 24, y + 34, os.path.basename(iso) if iso else 'Nenhum .iso encontrado', 'bb', TEXT, w=room, mid=True)
         self.txt(X0 + 24, y + 57, os.path.dirname(iso) if iso else 'Procuro em ' + (self.cfg.get('iso_dir') or ISO_DIR), 's', DIM, w=room, mid=True)
-        y += 112
+        y += 108
         self.card(X0, y, CW, H - 24 - y)
-        self.txt(X0 + 24, y + 16, 'DEPOIS, NO CELULAR (ANDROID 9 OU MAIS NOVO, 64 BITS)', 'tag', MUTED)
+        self.txt(X0 + 24, y + 16, 'DEPOIS, NO CELULAR (ANDROID 9 OU MAIS NOVO, 64 BITS)', 'tag', CYAN)
         self.para(X0 + 24, y + 44, '1. Copie para ele o .apk e o seu .iso, na pasta Downloads.\n2. Abra o .apk, aceite instalar e escolha o .iso. É só na primeira vez.\n'
                   '3. O .apk leva o código do jogo: é só seu, não publique nem mande para ninguém.', CW - 48, 'b', SOFT, maxh=100)
 
@@ -1030,7 +1371,7 @@ class App:
             return
         self.played = time.time()
         try:
-            self.proc = subprocess.Popen([EXE], cwd=JOGO, env=dict(os.environ))
+            self.proc = subprocess.Popen([EXE], cwd=JOGO, env=dict(os.environ, **({} if os.path.isfile(MENU_PIC) else {'IW_MENU_PHOTO': MENU_PIC})))
         except Exception as e:
             messagebox.showerror('Jogo', f'Não consegui abrir o jogo: {e}')
             return
@@ -1071,6 +1412,8 @@ class App:
             return
         self.came_back = True
         self.restore()
+        if self.page_name == 'jogo' and os.path.isfile(MENU_PIC):
+            self.show('jogo')
         if self.proc.returncode:
             self.toast('O jogo fechou com erro (código %d). Veja log.txt na pasta do jogo.' % self.proc.returncode, RED)
 
@@ -1111,7 +1454,7 @@ class App:
             self.apk = res
             self.show('done')
             return
-        self.state = {'mode': 'online', 'exe': os.path.relpath(res['exe'], LAUNCH), 'iso': self.job.iso, 'seconds': res['seconds'],
+        self.state = {'mode': 'online', 'version': VERSION, 'exe': os.path.relpath(res['exe'], LAUNCH), 'iso': self.job.iso, 'seconds': res['seconds'],
                       'compiled': res.get('compiled', 0), 'log': os.path.relpath(res['log'], LAUNCH), 'built': time.strftime('%Y-%m-%d %H:%M')}
         save_json(STATE, self.state)
         self.show('done')
@@ -1130,15 +1473,16 @@ class App:
     def draw_build(self):
         """Desenha a página uma vez; _anim_build só troca o que muda"""
         self.clear_page()
-        self.txt(X0, BAR + 18, 'Compilando', 'h1', TEXT)
-        self.build_sub = self.txt(X0, BAR + 60, '', 'b', DIM)
-        y = 140
+        self.ribbon()
+        self.txt(X0 + 22, TOP + 7, 'Compilando', 'h2', HOT)
+        self.build_sub = self.txt(X0 + 22, TOP + 36, '', 's', SOFT)
+        y = TOP + 74
         self.card(X0, y, CW, 278)
         self.draw_stages(X0 + 24, y + 13, CW - 48)
         y, by = y + 294, H - 24 - 38
         h = by - 16 - y
-        self.card(X0, y, CW, h, INNER)
-        i = self.txt(X0 + 18, y + 12, 'X\nX', 'mono', '#B9C6EE')
+        self.card(X0, y, CW, h, INNER, None)
+        i = self.txt(X0 + 18, y + 12, 'X\nX', 'mono', '#CFE1FF')
         two = self.canvas.bbox(i)
         self.log_id, self.log_fit = i, (int((CW - 36) / self.width('0', 'mono')), int((h - 24) * self.k / ((two[3] - two[1]) / 2)))
         b = self.button(X0, by, 'Cancelando…' if self.cancelling else 'Cancelar', self.cancel_build, busy_ok=True, enabled=not self.cancelling).box
@@ -1152,7 +1496,7 @@ class App:
         at = next((i for i, s in enumerate(self.stages) if s['state'] == 'run'), sum(s['state'] == 'done' for s in self.stages))
         s = int(time.time() - self.build_t0)
         self.set_text(self.build_sub, self.fit('Etapa %d de %d  ·  %d:%02d  ·  %s' % (min(at + 1, total), total, s // 60, s % 60, os.path.basename(self.job.iso)),
-                                               'b', CW, True))
+                                               'b', CW - 48, True))
         cols, rows = self.log_fit
         self.set_text(self.log_id, '\n'.join(l if len(l) <= cols else l[:cols - 1] + '…' for l in self.log_lines[-rows:]))
         self.refresh_stages()
@@ -1169,7 +1513,7 @@ class App:
         for i, s in enumerate(self.stages):
             cy = y + (i + .5) * rh
             self.stage_ui.append({'seen': (None, None), 'mark': self.canvas.create_image(self.px(x + 9), self.px(cy), tags='page'),
-                                  'text': self.txt(x + 32, cy, s['title'], 'b', MUTED, 'w', w=bx - x - 60),
+                                  'text': self.txt(x + 36, cy, s['title'], 'b', MUTED, 'w', w=bx - x - 60),
                                   'bar': self.put(bx, cy, self.box_pic(bw, 10, 5, INNER, None, EDGE2), 'w'),
                                   'fill': self.canvas.create_image(0, 0, anchor='w', tags='page'), 'n': self.txt(x + w, cy, '', 'sb', CYAN, 'e'),
                                   'at': (bx, cy, bw)})
@@ -1177,25 +1521,26 @@ class App:
 
     def refresh_stages(self):
         c = self.canvas
-        look = {'wait': ('#4C588E', MUTED, 'b'), 'run': (ORANGE, TEXT, 'bb'), 'done': (GREEN, SOFT, 'b'), 'error': (RED, TEXT, 'bb'), 'cancel': (DIM, SOFT, 'b')}
-        for s, u in zip(self.stages, self.stage_ui):
+        look = {'wait': ('#5C7090', MUTED, 'b'), 'run': (ORANGE, HOT, 'bb'), 'done': (GREEN, SOFT, 'b'), 'error': (RED, TEXT, 'bb'), 'cancel': (DIM, SOFT, 'b')}
+        for i, (s, u) in enumerate(zip(self.stages, self.stage_ui), 1):
             run = s['state'] == 'run'
             (bx, cy, bw), n = u['at'], s['n'] if run and s['n'] and s['n'][1] else None
             if u['seen'] != (s['state'], n):
                 if u['seen'][0] != s['state']:
                     mark, color, style = look[s['state']]
-                    c.itemconfig(u['mark'], image=self.icon(s['state'], 20, mark))
+                    c.itemconfig(u['mark'], image=self.icon('error', 20, mark) if s['state'] == 'error' else self.ball(28, min(i, 7), s['state'] in ('run', 'done')))
+                    c.itemconfig(u['n'], fill=GREEN if s['state'] == 'done' else CYAN)
                     c.itemconfig(u['text'], fill=color, font=self.font(style))
-                for i in ('bar', 'fill'):
-                    c.itemconfig(u[i], state='normal' if run else 'hidden')
+                for k in ('bar', 'fill'):
+                    c.itemconfig(u[k], state='normal' if run else 'hidden')
                 if n:      # (a contagem de verdade: feitos / total)
-                    u['pic'] = self.box_pic(max(10, bw * min(1, n[0] / n[1])), 10, 5, '#FFB64A', '#F08C14', keep=False)
+                    u['pic'] = self.box_pic(max(10, bw * min(1, n[0] / n[1])), 10, 5, GOLD[0], GOLD[1], keep=False)
                     c.itemconfig(u['fill'], image=u['pic'] if n[0] else '')
                     c.coords(u['fill'], self.px(bx), self.px(cy))
-                self.set_text(u['n'], '%d/%d' % n if n else '')
+                self.set_text(u['n'], '%d/%d' % n if n else 'OK' if s['state'] == 'done' else '')
                 u['seen'] = s['state'], n
             if run and not n:      # (nada a contar: uma marca que anda, sem número)
-                c.itemconfig(u['fill'], image=self.box_pic(56, 10, 5, '#6B7AC0'))
+                c.itemconfig(u['fill'], image=self.box_pic(56, 10, 5, CYAN))
                 c.coords(u['fill'], self.px(bx + (math.sin(self.anim_phase) + 1) / 2 * (bw - 56)), self.px(cy))
 
     def _anim_build(self):
@@ -1232,7 +1577,7 @@ class App:
         what = 'Nada mudou desde o último build' if not n else '1 arquivo compilado' if n == 1 else '%d arquivos compilados' % n
         y = self.head('Versão ONLINE pronta', '%s, %s. Executável validado e instalado.' % (what, '%d s' % s if s < 60 else '%d min %02d s' % (s // 60, s % 60)), GREEN)
         self.card(X0, y, CW, 134)
-        self.txt(X0 + 24, y + 16, 'EXECUTÁVEL', 'tag', MUTED)
+        self.txt(X0 + 24, y + 16, 'EXECUTÁVEL', 'tag', CYAN)
         self.txt(X0 + 24, y + 36, EXE, 'b', TEXT, w=CW - 48, mid=True)
         self.default = self.play
         b = self.button(X0 + 24, y + 76, 'Iniciar jogo', self.play, 'pri', icon='play').box
@@ -1243,7 +1588,7 @@ class App:
 
     def draw_apk(self):
         y = self.head('Versão para celular pronta', 'Só para você: o .apk leva o código do jogo. Não publique nem mande para ninguém.', GREEN)
-        t = self.txt(X0 + 24, y + 16, 'NO CELULAR', 'tag', MUTED)
+        t = self.txt(X0 + 24, y + 16, 'NO CELULAR', 'tag', CYAN)
         by = self.para(X0 + 24, y + 36, '1. Copie para o celular o "%s" e o seu .iso.\n2. Abra o .apk no celular e aceite instalar.\n3. Abra o jogo e escolha o .iso. É só na primeira vez.'
                        % os.path.basename(self.apk['exe']), CW - 48, 'b', TEXT, maxh=120) + 16
         folder = os.path.dirname(self.apk['exe'])
@@ -1292,7 +1637,11 @@ class App:
 
     # ---- página Online
     def draw_online(self):
-        y = self.head('Online', 'O modo ONLINE é a última opção do menu principal do jogo. Aqui ficam os seus dados.')
+        if self.new:
+            y = self.head('Atualize para jogar online', 'Saiu a versão %s. A sua é a %s: o servidor só aceita a mais nova.' % (self.new, VERSION))
+            self.button(X1 - 184, TOP + 14, 'Baixar a ' + self.new, self.open_releases, 'pri', w=168, h=36)
+        else:
+            y = self.head('Online', 'O modo ONLINE é a última opção do menu principal do jogo. Aqui ficam os seus dados.')
         o = read_kv(ONLINE)
 
         def num(key, default, lo, hi):
@@ -1311,16 +1660,15 @@ class App:
         self.online_help = {}
         for key, title, desc, control in (
                 ('name', 'Seu nome', 'Usado na rede local e ao criar a conta.', field('name', o.get('name', 'PLAYER')[:11], 170, 11, True)),
-                ('delay', 'Atraso dos controles', 'Mais alto aguenta conexão pior.',
+                ('delay', 'Atraso dos controles', 'Alto: conexão pior.',
                  lambda xr, cy: self.choice(xr, cy, [(i, str(i)) for i in range(1, 9)], on['delay'], lambda v: on.update(delay=v))),
-                ('region', 'Sua região', 'Rivais perto vêm primeiro.',
+                ('region', 'Sua região', 'Rivais perto antes.',
                  lambda xr, cy: self.choice(xr, cy, REGIONS, on['region'], lambda v: on.update(region=v))),
                 ('port', 'Porta', 'TCP, de 1024 a 65535. O padrão é 7777.', field('port', str(num('port', 7777, 1024, 65535)), 100, 5)),
                 ('visible', 'Mostrar minha sala', 'Nas listas de quem procura partida.',
                  lambda xr, cy: self.switch(xr, cy, on['visible'], lambda v: on.update(visible=v)))):
             self.online_help[key] = self.row(x, at, w, title, desc, control, rh), desc
             at += rh
-            self.rule(x, at, w)
         self.txt(x, at + 13, 'Servidor de salas', 'bb', TEXT)
         desc = 'Para jogar pela internet sem abrir portas. Vazio: só rede local e IP direto.'
         self.online_help['server'] = self.txt(x, at + 34, desc, 's', DIM, w=w), desc
@@ -1421,16 +1769,24 @@ class App:
         say('', DIM, False)
         self.work(lambda: ask_server(server), good, bad)
 
+    def look_update(self):
+        """Ao abrir e a cada meia hora (sem internet: fica quieto)"""
+        self.work(newer_release, self.found_update, lambda e: None)
+        self.root.after(1800000, self.look_update)
+
     def found_update(self, v):
-        """Ao abrir: a versão nova avisa sozinha, uma vez; depois, só um lembrete na barra. Quem está atrás não entra online (o jogo diz)."""
-        if not v:
+        """A versão nova fica numa faixa na página Jogo e na Online, e pergunta uma vez. Quem está atrás não entra online: quem recusa é o servidor."""
+        if v == self.new:
             return
-        if self.state.get('avisada') == v:
-            return self.toast('Saiu a %s: Configurações > Procurar atualização.' % v, HOT)
+        self.new = v
+        if self.page_name == 'jogo' and not self.busy:
+            self.show('jogo')
+        if not v or self.busy or self.state.get('avisada') == v:
+            return
         self.state['avisada'] = v
         save_json(STATE, self.state)
         if messagebox.askyesno('Atualização', 'Saiu a versão %s do launcher.\nQuem está numa versão mais antiga não consegue jogar online.\n\nAbrir a página para baixar?' % v):
-            os.startfile('https://github.com/%s/releases' % REPO)
+            self.open_releases()
 
     def check_update(self):
         i, button = self.update_id, self.update_btn
@@ -1439,8 +1795,9 @@ class App:
         def done(v):
             button.set(True)
             self.canvas.itemconfig(i, text='Você tem a mais nova.' if not v else 'Saiu a %s. Abri a página dela.' % v, fill=GREEN if not v else HOT)
+            self.new = v
             if v:
-                os.startfile('https://github.com/%s/releases' % REPO)
+                self.open_releases()
 
         def bad(e):
             button.set(True)
@@ -1462,13 +1819,11 @@ class App:
         def go(tab):
             self.tab = tab
             self.show('config')
-        self.choice(X1, BAR + 38, (('jogo', 'Vídeo do jogo'), ('launcher', 'Launcher'), ('arquivos', 'Arquivos')), self.tab, go, 38)
+        self.choice(X1 - 16, TOP + 32, (('jogo', 'Vídeo do jogo'), ('launcher', 'Launcher'), ('arquivos', 'Arquivos')), self.tab, go, 38)
         rows = {'jogo': self.rows_game, 'launcher': self.rows_launcher, 'arquivos': self.rows_files}[self.tab]()
         rh = min(68, (H - 24 - y - 16) / len(rows))
         self.card(X0, y, CW, rh * len(rows) + 16)
         for i, (title, desc, control) in enumerate(rows):
-            if i:
-                self.rule(X0 + 24, y + 8 + i * rh, CW - 48)
             self.row(X0 + 24, y + 8 + i * rh, CW - 48, title, desc, control, rh, mid=os.sep in desc)
 
     def option(self, file, key, vals):
@@ -1581,55 +1936,6 @@ class App:
             return
         if messagebox.askyesno('Cache', 'Apagar o código traduzido e os objetos? O próximo build será completo (alguns minutos). O jogo pronto fica.'):
             self.work(builder.clear_cache, lambda _: self.toast('Cache limpo.'), lambda e: messagebox.showerror('Cache', str(e)))
-
-    # ---- página Mods
-    def draw_mods(self):
-        y = self.head('Mods da comunidade', 'Publicados no GameBanana para Infinite World. O launcher só lista e abre a página de cada um.')
-        self.buttons(X1, BAR + 19, (('Atualizar', self.refresh_mods),), right=True)
-        h = H - 24 - y
-        self.card(X0, y, CW, h)
-        if not self.feed_items:
-            if not self.feed_busy and not self.feed_status:
-                self.load_feed()
-            self.txt(X0 + CW / 2, y + h / 2, 'Carregando a lista…' if self.feed_busy else self.feed_status, 'b', DIM, 'center', wrap=CW - 80, justify='center')
-            return
-        rh = min(68, (h - 16) / 8)
-        for i, item in enumerate(self.feed_items[:8]):
-            name = item.get('_sName') or item.get('name') or 'Mod'
-            author = ((item.get('_aSubmitter') or {}).get('_sName')) or ((item.get('author') or {}).get('name', ''))
-            url = str(item.get('_sProfileUrl') or item.get('url') or item.get('profile_url') or '')
-            if i:
-                self.rule(X0 + 24, y + 8 + i * rh, CW - 48)
-            self.row(X0 + 24, y + 8 + i * rh, CW - 48, str(name), 'por ' + str(author) if author else 'GameBanana',
-                     self.btns(('Abrir página', lambda u=url: self.open_mod(u))), rh)
-
-    def open_mod(self, url):
-        if not url.startswith('https://gamebanana.com/'):      # (o endereço vem da internet: só páginas do site)
-            url = 'https://gamebanana.com/games/8172'
-        try:
-            os.startfile(url)
-        except OSError:
-            pass
-
-    def refresh_mods(self):
-        if not self.feed_busy:
-            self.feed_items, self.feed_status = [], ''
-            self.show('mods')
-
-    def load_feed(self):
-        def run():
-            req = urllib.request.Request('https://gamebanana.com/apiv11/Game/8172/Subfeed?_nPage=1&_nPerpage=15', headers={'User-Agent': UA, 'Accept': 'application/json'})
-            with urllib.request.urlopen(req, timeout=15) as r:
-                data = json.loads(r.read().decode('utf-8', 'ignore'))
-            return [rec for rec in data.get('_aRecords') or [] if isinstance(rec, dict)] if isinstance(data, dict) else []
-
-        def end(items, status):
-            self.feed_busy, self.feed_items, self.feed_status = False, items, status
-            if self.page_name == 'mods':
-                self.show('mods')
-        self.feed_busy = True
-        self.work(run, lambda items: end(items, 'Nenhum mod encontrado.'),
-                  lambda e: end([], 'Não consegui carregar a lista. Confira sua conexão e clique em Atualizar.'))
 
 
 def build_headless(iso, apk=False):

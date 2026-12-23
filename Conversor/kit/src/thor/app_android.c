@@ -85,7 +85,7 @@ void plat_gl_present(int w, int h) {
         surface_open();
     } else {
         pthread_mutex_unlock(&s_mx);
-        if (ui_up() && s_ui_ready && s_ui_ctx != EGL_NO_CONTEXT && eglMakeCurrent(s_dpy, s_surf, s_surf, s_ui_ctx)) {
+        if (ui_shown() && s_ui_ready && s_ui_ctx != EGL_NO_CONTEXT && eglMakeCurrent(s_dpy, s_surf, s_surf, s_ui_ctx)) {
             ui_gl_draw(s_w, s_h);
             eglSwapBuffers(s_dpy, s_surf);
             eglMakeCurrent(s_dpy, s_surf, s_surf, s_ctx);
@@ -266,6 +266,7 @@ JNI(touch)(JNIEnv *e, jclass k, jfloat x, jfloat y, jint how) {   /* how: 1 down
     (void)e; (void)k;
     static int was;
     if (ui_up()) { ui_mouse(x * UI_W, y * UI_H, how); was = 0; return; }
+    if (ui_corner_mouse(x, y, was && !how)) { was = how; return; }
     extern volatile int g_ux_menu43;          /* runtime/ux.c */
     if (g_ux_menu43 || !iw_wide()) x = (x - .5f) * 4 / 3 + .5f;
     const int own = ui_game_exact(), hit = was && !how;
@@ -285,7 +286,7 @@ static void *ui_thread(void *arg) {           /* (as the PC's window does, 30 ti
         uint32_t b = pad_now(st);
         ui_feed(b | (st[3] < 40 ? 0x1000u : st[3] > 215 ? 0x4000u : st[2] < 40 ? 0x8000u : st[2] > 215 ? 0x2000u : 0));
         if (ui_tick()) s_ui_fresh = s_ui_ready = 1;
-        else if (!ui_up()) s_ui_ready = 0;
+        else if (!ui_shown()) s_ui_ready = 0;
         plat_sleep_us(33000);
     }
     return NULL;
@@ -294,6 +295,15 @@ int plat_pad_kind(void) { return s_had ? PK_XBOX : -1; }
 const char *plat_key_name(int sc) { (void)sc; return ""; }
 int plat_can(int what) { return what == 4; }
 void plat_restart(void) {}
+void plat_open_url(const char *url) {
+    int mine;
+    JNIEnv *e = java_in(&mine);
+    if (!e) return;
+    jmethodID f = (*e)->GetStaticMethodID(e, s_java, "open", "(Ljava/lang/String;)V");
+    jstring u = f ? (*e)->NewStringUTF(e, url) : NULL;
+    if (u) (*e)->CallStaticVoidMethod(e, s_java, f, u), (*e)->DeleteLocalRef(e, u);
+    java_out(e, mine);
+}
 void plat_rumble(int small, int large) { (void)small; (void)large; }
 
 /* ------------------------------------------------------------------ the game's thread */

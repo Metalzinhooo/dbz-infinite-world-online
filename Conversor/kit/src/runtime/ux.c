@@ -144,7 +144,7 @@ void ux_settings_save(void) {
 
 int ux_menus(void) { settings_load(); return s_menus; }
 int ux_hud(void) { settings_load(); return s_hud; }
-int ux_unlock_all(void) { settings_load(); return s_unlock || cloud_mode() == 2; }   /* (an account: everything) */
+int ux_unlock_all(void) { settings_load(); return s_unlock; }   /* (the player's own choice; ONLINE has everything by itself, below) */
 int ux_res_pct(void) { settings_load(); return k_res_pct[s_res]; }   /* (gs_gles.c res_init, once) */
 /* (tasks.c, each drawn step of a fight) the even pace asked for: the setting, or IW_DEC_EVEN for tests */
 int ux_fight_even(void) {
@@ -512,9 +512,11 @@ static void refresh_step(uint8_t *m, int fight) {
     }
 }
 
+static void wear_step(void);
 void ux_step(uint8_t *m, int fight) {
     static uint32_t n_step;
     n_step++;
+    wear_step();
     settings_load();
     {   /* (not in a fight, nor in Dragon Mission's fields: pad.c) */
         g_ux_menu43 = iw_wide() && s_menus && !fight && !pad_dm_field() ? s_menus : 0;
@@ -569,6 +571,10 @@ void ux_own_all(uint8_t *m) {
     unlock_apply(m, ST_BASE, ST_CAPS, ST_MONEY, CAPS_ALL, story_caps(m));
 }
 
+/* (online_menu.c) a room of the local network goes by its host's progress and options: with every fighter and stage, for
+   the match only (the host gets its own back at the main menu, as in a match by the server) */
+void ux_own_fighters(uint8_t *m) { unlock_apply(m, ST_BASE, ST_CAPS, ST_MONEY, CAPS_ALL, story_caps(m)); }
+
 /* (thor/panel.c) the save loaded already has everything */
 int ux_unlocked(const uint8_t *m) {
     for (uint32_t i = 1; i < CAPS_ALL; i++)
@@ -582,6 +588,117 @@ void ux_unlock_toggle(int on) {
     s_unlock = on != 0;
     g_ux_unlock_applied = 0;
     if (on) s_refresh = 1;
+}
+
+/* ------------------------------------------------------------------ the skins on the fighters' wheel
+ * Left and right go through a fighter's costumes there (CostumesScript 0x2ba7b0: the side, which way, the costumes he
+ * may wear; it answers with the next). The skins this account has come right after the first costume, whose clothes they
+ * are: the answer stays "the first", so the game loads nothing again, and only who wears what changes. The server is
+ * told a moment after the last press. IW_OWN=1,4: the skins one has, for tests. */
+#include "skins.h"
+#include "netses.h"
+void np_own_look(int look);                /* runtime/netplay.c */
+int np_own_look_now(void);
+void np_own_skin(int skin, int held);
+void np_own_has(uint32_t skins);
+int np_skins(int side, uint32_t *has, int *skin);
+int np_skin_pick(int side, int skin);
+void F_002ba7b0(CPU *restrict c, uint8_t *restrict m);
+/* this account's skins and the one worn, as last known, in wardrobe.txt: to choose among without a connection too. held: chosen
+   here and not told to the server yet */
+static struct { uint32_t has; int skin, held, wait; } s_wardrobe;
+static void wardrobe_file(int save) {
+    char p[300];
+    snprintf(p, sizeof p, "%s/wardrobe.txt", plat_data_dir());
+    FILE *f = fopen(p, save ? "w" : "r");
+    if (!f) return;
+    if (save) fprintf(f, "%u %d %d\n", s_wardrobe.has, s_wardrobe.skin, s_wardrobe.held);
+    else if (fscanf(f, "%u %d %d", &s_wardrobe.has, &s_wardrobe.skin, &s_wardrobe.held) != 3 || s_wardrobe.skin < 0 || s_wardrobe.skin > SKINS) memset(&s_wardrobe, 0, sizeof s_wardrobe);
+    fclose(f);
+}
+static int skins_of(uint32_t has, int chr, int out[SKINS]) {
+    int n = 0;
+    for (int k = 1; k <= SKINS; k++) if (has >> k & 1u && skin_fits(k, chr)) out[n++] = k;
+    return n;
+}
+/* the model shown beside the wheel: runtime/skins3d.c dresses it (a0: its task; +0x30 the record) */
+uint32_t g_wheel;
+void F_002be530(CPU *restrict c, uint8_t *restrict m);
+void F_002be940(CPU *restrict c, uint8_t *restrict m);
+static uint32_t wheel_of(const CPU *c, const uint8_t *m) { uint32_t v; memcpy(&v, m + ((c->r[4].w[0] + 0x30) & (IW_RAM_SIZE - 4u)), 4); return v; }
+void hle_wheel_draw(CPU *restrict c, uint8_t *restrict m) { g_wheel = wheel_of(c, m); F_002be530(c, m); g_wheel = 0; }
+void hle_wheel_wait(CPU *restrict c, uint8_t *restrict m) { g_wheel = wheel_of(c, m); F_002be940(c, m); g_wheel = 0; }
+/* left and right: after the first costume come the skins for it, then the other costumes. In a match both games do this for
+   both sides, from the same pads (netplay.c) */
+void hle_costume_next(CPU *restrict c, uint8_t *restrict m) {
+    const int side = (int16_t)c->r[4].w[0], way = (int16_t)c->r[5].w[0];
+    uint32_t has;
+    int own[SKINS], skin;
+    if (side < 0 || side > 1 || !way || !np_skins(side, &has, &skin)) { F_002ba7b0(c, m); return; }
+    const int chr = (int16_t)(m[0x5d7f84u + 2 * side] | m[0x5d7f85u + 2 * side] << 8), was = (int8_t)m[0x5d7f8cu + side], n = skins_of(has, chr, own);
+    if (!n) { F_002ba7b0(c, m); return; }
+    int at = 0;                            /* 0 the first costume as it is, then the skins */
+    for (int i = 0; i < n; i++) if (own[i] == skin && !was) at = i + 1;
+    if (!was && (way > 0 ? at < n : at > 0)) {
+        at += way > 0 ? 1 : -1;
+        c->r[2].w[0] = c->r[2].w[1] = 0;
+    } else {
+        F_002ba7b0(c, m);
+        at = !c->r[2].w[0] && way < 0 ? n : 0;
+    }
+    if (!at && skin && !skin_fits(skin, chr)) return;       /* (another fighter's: he keeps it) */
+    skin = at ? own[at - 1] : 0;
+    if (np_skin_pick(side, skin)) {
+        s_wardrobe.skin = skin, s_wardrobe.held = 1, s_wardrobe.wait = 45;
+        np_own_skin(skin, 1);
+    }
+}
+static void wear_step(void) {
+    static int loaded;
+    static uint32_t asked, seen;
+    static SesBlock goods;
+    if (!loaded) {
+        loaded = 1;
+        wardrobe_file(0);
+        for (const char *e = getenv("IW_OWN"); e && *e; e = strchr(e, ',') ? strchr(e, ',') + 1 : NULL) s_wardrobe.has |= 1u << (atoi(e) & 31);     /* (tests) */
+        np_own_has(s_wardrobe.has), np_own_skin(s_wardrobe.skin, s_wardrobe.held);
+    }
+    if (s_wardrobe.wait && !--s_wardrobe.wait) wardrobe_file(1);
+    if (ses_state() != 2) return;
+    if (asked != ses_links()) asked = ses_links(), ses_ask("SHOP");
+    if (ses_block(SES_SHOP)->serial != seen) {
+        ses_copy(SES_SHOP, &goods);
+        seen = goods.serial;
+        uint32_t has = 0;
+        int on = 0;
+        for (int i = 0; i < goods.n; i++) {
+            char icon[8];
+            if (goods.line[i][0] != 'I' || !ses_int(goods.line[i] + 2, 3)) continue;
+            ses_field(goods.line[i] + 2, 5, icon, sizeof icon);
+            if (icon[0] != 'S') continue;
+            has |= 1u << (atoi(icon + 1) & 31);
+            if (ses_int(goods.line[i] + 2, 4)) on = atoi(icon + 1) & 15;
+        }
+        if (s_wardrobe.held) on = s_wardrobe.skin;
+        if (has != s_wardrobe.has || on != s_wardrobe.skin) {
+            s_wardrobe.has = has, s_wardrobe.skin = on;
+            np_own_has(has), np_own_skin(on, s_wardrobe.held);
+            wardrobe_file(1);
+        }
+    }
+    if (!s_wardrobe.held || s_wardrobe.wait || !seen) return;
+    char id[16] = "", icon[8];
+    const int k = s_wardrobe.has >> s_wardrobe.skin & 1u ? s_wardrobe.skin : 0;
+    for (int i = 0; k && i < goods.n; i++) {
+        if (goods.line[i][0] != 'I') continue;
+        ses_field(goods.line[i] + 2, 5, icon, sizeof icon);
+        if (icon[0] == 'S' && atoi(icon + 1) == k) ses_field(goods.line[i] + 2, 0, id, sizeof id);
+    }
+    ses_ask("WEAR SKINS|%s", id);
+    ses_ask("SHOP");
+    s_wardrobe.skin = k, s_wardrobe.held = 0;
+    np_own_skin(k, 0);
+    wardrobe_file(1);
 }
 
 /* ------------------------------------------------------------------ the game's own Options

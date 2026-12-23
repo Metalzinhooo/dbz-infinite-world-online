@@ -11,11 +11,15 @@ Uma conexao (TCP, ou WebSocket na mesma porta) comeca com uma linha:
   LOGIN 6 NOME|SENHA          -> o mesmo, com uma chave nova para este aparelho
   HELLO 6 ID CHAVE            -> WELCOME, ou ERR MOTIVO (a senha so passa nas duas de cima)
   LIST / HOST / JOIN 4 ...    -> a versao 1.0 do jogo (legado.py)
+  ADMIN 1 ...                 -> o app do dono do servidor (painel.py)
 Depois do WELCOME, a primeira linha diz para que ela serve:
   HOST id|publica|atraso|nome|senha, JOIN id-ou-codigo|senha, QUEUE C ou R [1], RESUME partida chave, WATCH partida
       -> esperas com "T n" (medida do ping; o cliente repete) e "WAIT s n"; no fim "GO ...", o cliente responde READY,
          e depois de "START" so passam mensagens binarias (partida.py)
+  SAVEGET, SAVEPUT -> o save da conta
   qualquer outra -> a sessao (sessao.py)
+O 6 de HELLO, REG e LOGIN pode vir como 6:1.7, com a versao do jogo. Se ha uma mais nova (versao.py), depois do WELCOME so passam o
+save e a volta a uma luta; o resto ouve ERR VERSION 6 1.8. LATEST, sem conta -> LATEST 1.8 1 (1: quem tem outra nao joga online).
 """
 import argparse
 import base64
@@ -32,14 +36,21 @@ import time
 
 import ranque
 from banco import ALPHABET, Bank, check_pass, hash_pass
+from avisos import Alerts, Reports
+from comandos import Watch
+from controle import Control
+from correio import Mail
 from decisao import MAIN
 from legado import Legacy
 from lobby import Lobby
+from painel import Panel, copy
 from partida import Match
 from rede import CHUNK, line, local, websocket
 from sessao import PASSWORD, QUIET_S, TITLE, Session, good_name
+from versao import Release
 
 PROTO = 6
+HELLO = re.compile(r'(\d+)(?::([\d.]{1,11}))?\Z')                 # (o protocolo e, da 1.7 em diante, a versao do jogo)
 FIRST_LINE_S = 8
 PASS = re.compile(r'[A-Z0-9]{0,8}\Z')
 here = os.path.dirname(os.path.abspath(__file__))
@@ -74,7 +85,7 @@ class Player:
         self.pid, self.name, self.region, self.ip = row['id'], row['name'], row['region'], ip
         self.session = self.lobby = self.match = self.seat = self.watching = None
         self.blocked, self.rank, self.level, self.rtt, self.conns = set(), -1, 0, 0, 0
-        self.last_rival, self.last_at, self.seen = '', 0, []
+        self.last_rival, self.last_at, self.seen, self.links, self.version = '', 0, [], set(), ''
 
     def occupied(self):
         return bool(self.match or self.seat or self.watching)
@@ -116,8 +127,12 @@ class Server:
         self.hashing = asyncio.Semaphore(2)
         self.players, self.rooms, self.queue, self.matches, self.lobbies = {}, {}, [], {}, {}
         self.legacy, self.played = Legacy(), 0
+        self.control = Control(self)                               # (o que o dono mudou pelo app: antes de tudo o que le os ajustes)
+        self.mail, self.watch, self.alerts, self.reports = Mail(self), Watch(self), Alerts(self), Reports(self)
+        self.release = Release(self)
         for i, name in enumerate(cfg['lobby']['fixos']):
             Lobby(self, name, fixed=True, code='Z%04d' % (i + 1))
+        self.panel = Panel(self, path)
 
     async def client(self, r, w):
         ip = (w.get_extra_info('peername') or ('?',))[0]
@@ -145,8 +160,16 @@ class Server:
                 word, _, rest = (await line(r, FIRST_LINE_S)).partition(' ')
             if word in ('HELLO', 'REG', 'LOGIN'):
                 await self.login(Conn(r, w), word, rest, ip)
+            elif word == 'ADMIN':
+                await self.panel.serve(Conn(r, w), rest, ip)
             elif word == 'STATUS':
                 w.write(self.status().encode())
+                await w.drain()
+            elif word == 'LATEST':
+                w.write(self.release.say().encode())
+                await w.drain()
+            elif word in ('LIST', 'HOST', 'JOIN') and self.release.old(''):
+                w.write(b'END\n' if word == 'LIST' else b'NO\n')
                 await w.drain()
             elif word == 'LIST':
                 await self.legacy.list(w, rest)
@@ -173,8 +196,18 @@ class Server:
     # ---- entrada
     async def login(self, conn, word, rest, ip):
         version, _, rest = rest.partition(' ')
-        if version != str(PROTO):
+        said = HELLO.match(version)
+        if not said or int(said[1]) != PROTO:
             conn.write(b'ERR VERSION %d\n' % PROTO)
+            return
+        version = said[2] or ''
+        # (quem diz a versao entra e so depois ouve o nao: o save da conta continua ao alcance. Quem nao diz, ate a 1.6.1, so entra
+        # para guardar o save que ja tinha aberto antes de a versao nova sair)
+        if not version and self.release.old('') and not (word == 'HELLO' and self.may_finish(rest.partition(' ')[0])):
+            conn.write(self.release.refusal(''))
+            return
+        if word == 'REG' and self.control.shut('register'):
+            conn.write(b'ERR BUSY\n' if self.control.closed() else b'ERR MANY\n')
             return
         if word == 'HELLO':
             pid, _, token = rest.partition(' ')
@@ -188,6 +221,9 @@ class Server:
         if not row or row['banned']:
             conn.write(b'ERR BANNED\n' if row else b'ERR LOGIN\n')
             return
+        if self.control.refuses(pid):
+            conn.write(b'ERR BUSY\n')                             # (manutencao: "o servidor esta cheio, tente daqui a pouco")
+            return
         if word != 'HELLO':
             conn.write(('ID %s %s\n' % (pid, token)).encode())
         p = self.players.get(pid)
@@ -196,21 +232,33 @@ class Server:
             p.blocked = self.bank.links(pid, 'B')
             self.refresh(p)
         p.ip, p.conns = ip, p.conns + 1
+        p.links.add(conn)
+        p.version = version
         try:
-            conn.write(('WELCOME %s|%d|%d|%d|%d|%d\n' % (p.name, p.rank, p.level, self.bank.season, *self.bank.shop.look(p.pid))).encode())
+            conn.write(('WELCOME %s|%d|%d|%d|%d|%d|%d\n' % (p.name, p.rank, p.level, self.bank.season, *self.bank.shop.look(p.pid), self.bank.shop.magic(p.pid))).encode())
             await conn.drain()
             word = await line(conn.r, QUIET_S)
             kind, _, rest = word.partition(' ')
+            if kind not in ('SAVEGET', 'SAVEPUT', 'RESUME') and self.release.old(version) and not p.match:
+                conn.write(self.release.refusal(version))
+                await conn.drain()
+                return
             if kind in ('HOST', 'JOIN', 'QUEUE', 'RESUME', 'WATCH'):
                 await getattr(self, 'do_' + kind.lower())(conn, p, rest)
             elif kind in ('SAVEGET', 'SAVEPUT'):
+                self.release.saves(pid)
                 await getattr(self, 'do_' + kind.lower())(conn, p)
             else:
                 await Session(self, conn, p, token).run(word)
         finally:
             p.conns -= 1
+            p.links.discard(conn)
             if not p.conns and not p.lobby and not p.match:
                 self.players.pop(pid, None)
+
+    def may_finish(self, pid):
+        p = self.players.get(pid)
+        return pid in self.release.saving or bool(p and p.match)
 
     # ---- o save da conta: o do cartao de memoria do jogo, guardado aqui. So o dono le e troca o seu; nada mais muda por aqui
     SAVE_FILES = {'BASLUS-21842DBZIW': 65536, 'icon.sys': 2048, 'icon0.ico': 65536}
@@ -286,6 +334,7 @@ class Server:
             pid = self.bank.create(name, await self.slow(hash_pass, password, c['scrypt_n']))
             if pid:
                 log.info('conta nova: %s (%s)', name, pid)
+                self.alerts.add('account', 'Conta nova', name, 'account/' + pid)
             return pid, '' if pid else 'TAKEN'
         keys = [('conta', name, c['erros_conta'])] + ([] if local(ip) else [('ip', ip, c['erros_ip'])])
         if wait := max(self.tries(k[:2], k[2]) for k in keys):
@@ -383,6 +432,9 @@ class Server:
         c = self.cfg['salas']
         if not (re.fullmatch('[0-9A-F]{8}', rid) and public in ('0', '1') and re.fullmatch('[0-9]{1,2}', delay) and TITLE.match(name) and PASS.match(password)):
             return
+        if self.control.shut('rooms'):
+            conn.write(b'NO FULL\n')
+            return
         if not self.free(p) or rid in self.rooms:
             conn.write(b'NO BUSY\n')
             return
@@ -433,6 +485,9 @@ class Server:
         if rest == 'R' and (wait := self.bank.locked(p.pid)):
             conn.write(b'NO LOCKED %d\n' % wait)
             return
+        if self.control.shut('ranked' if rest == 'R' else 'casual'):
+            conn.write(b'NO LOCKED 600\n' if rest == 'R' else b'NO FULL\n')
+            return
         if not self.free(p):
             conn.write(b'NO BUSY\n')
             return
@@ -470,7 +525,7 @@ class Server:
             conn.write(('GO 2 %s - %d %d %s|%s\n' % (m.mid, m.delay, m.flags() & ~58, *m.names())).encode())
             while await line(conn.r, 10) != 'READY':
                 pass
-            conn.write(b'START\n')
+            conn.write(b'MAGIC %d %d\nSTART\n' % tuple(m.magics))
             await m.show(conn, p)
         finally:
             p.watching = None
@@ -556,10 +611,18 @@ class Server:
                     room.match = self.pair(h, a, 'C', room.delay, False, room, room.name)
                     break
 
+    def turn_season(self):
+        if self.bank.season_check():
+            log.info('temporada %d comecou', self.bank.season)
+            for p in self.players.values():
+                self.refresh(p)
+
     async def clock(self):
         n = 0
         while True:
+            t = time.perf_counter()
             await asyncio.sleep(.25)
+            late = max(0, time.perf_counter() - t - .25)
             n += 1
             try:
                 now = time.monotonic()
@@ -573,12 +636,16 @@ class Server:
                 if n % 4 == 0:
                     for m in list(self.matches.values()):
                         m.watch_over(now)
+                self.control.late = max(self.control.late, late)
+                if n % 4 == 0:
+                    self.control.beat()
+                    self.release.beat()
                 if n % 40 == 0:
                     self.sweep(now)
-                if n % 2400 == 0 and not any(m.kind == 'R' and not m.over for m in self.matches.values()) and self.bank.season_check():
-                    log.info('temporada %d comecou', self.bank.season)
-                    for p in self.players.values():
-                        self.refresh(p)
+                if n % 240 == 0:
+                    self.panel.sample()
+                if n % 2400 == 0 and not any(m.kind == 'R' and not m.over for m in self.matches.values()):
+                    self.turn_season()
             except Exception:                                     # (um defeito num lobby nao para os outros)
                 log.exception('erro no relogio')
 
@@ -589,6 +656,7 @@ class Server:
         for p in list(self.players.values()):
             if not p.conns and not p.lobby and not p.match:
                 self.players.pop(p.pid, None)
+        self.release.sweep()
         self.wrong = {k: v for k, v in self.wrong.items() if v and now - v[-1] < 60 * self.cfg['contas']['erros_min']}
         self.new_ip = {k: v for k, v in self.new_ip.items() if v and now - v[-1] < 3600}
 
@@ -596,15 +664,6 @@ class Server:
         """O servidor vai parar: as partidas em curso nao contam para ninguem."""
         for m in list(self.matches.values()):
             m.finish(-1, 'servidor')
-
-
-def copy(source, path):
-    """(noutra thread, por outra conexao: as lutas nao esperam pelo disco)"""
-    a, b = sqlite3.connect(source, timeout=30), sqlite3.connect(path)
-    try:
-        a.backup(b)
-    finally:
-        a.close(), b.close()
 
 
 async def backup(s, folder):
@@ -616,6 +675,7 @@ async def backup(s, folder):
                 await asyncio.get_running_loop().run_in_executor(None, copy, os.path.join(folder, 'online.db'), path)
             except sqlite3.Error:
                 log.exception('a copia do banco falhou')
+                s.alerts.add('server', 'A cópia das contas falhou', 'O servidor não conseguiu guardar a cópia de hoje.', 'health')
         await asyncio.sleep(3600)
 
 
@@ -633,13 +693,15 @@ async def main():
     server = await asyncio.start_server(s.client, a.bind, port, limit=CHUNK)
     gc.freeze()                                                   # (o que fica para sempre nao e olhado de novo a cada limpeza)
     stop = asyncio.Event()
+    s.panel.restart = stop.set
     try:
         for n in (signal.SIGTERM, signal.SIGINT):
             asyncio.get_running_loop().add_signal_handler(n, stop.set)
     except NotImplementedError:                                   # (Windows)
         pass
     log.info('servidor na porta %d, protocolo %d, temporada %d', port, PROTO, s.bank.season)
-    jobs = [asyncio.ensure_future(s.clock()), asyncio.ensure_future(backup(s, a.dados))]
+    s.alerts.add('server', 'O servidor ligou', 'Está no ar e aceitando jogadores.', 'server')
+    jobs = [asyncio.ensure_future(s.clock()), asyncio.ensure_future(backup(s, a.dados)), asyncio.ensure_future(s.release.watch())]
     try:
         await stop.wait()
     finally:

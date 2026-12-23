@@ -41,8 +41,9 @@ abaixo aparecem traduzidos)
   arquivos ficam na pasta "replays" do jogo e servem em outro PC com a
   mesma versão.
 - SHOP: recompensas e loja. Toda luta online dá Zeni; há presente diário e
-  objetivos do dia e da semana. A loja vende skins (astronauta) e auras;
-  o que você compra e veste fica na sua conta e o adversário vê na luta.
+  objetivos do dia e da semana. A loja vende skins, auras e cores
+  de magia, com prévia em 3D; o que você compra e veste fica na sua conta e
+  o adversário vê na luta.
 - PROFILE: perfil, ranking, amigos, conta e replays. Só você vê o seu Zeni.
 - Região, atraso e ligação direta: CONFIGURAÇÕES > ONLINE.
 - Não há pausa online. START segurado por 3 segundos desiste da luta.
@@ -77,14 +78,16 @@ F11 = tela cheia | F1 = configurações | Mouse: clique escolhe em todos os menu
 Tudo pode ser trocado em CONFIGURAÇÕES > CONTROLES. Gamepad funciona como controle de PS2
 
 NO CELULAR (Android 9 ou mais novo)
-Baixe no GitHub o outro pacote, o do Android: ele gera o .apk a partir da sua
-.iso. Copie para o celular o
-"Infinite World Online.apk" (fica em Jogo Online) e o seu .iso, instale e
-escolha o .iso na primeira vez. A conta é a mesma do PC.
+Sem PC: baixe no GitHub o .apk do instalador. Ele faz o jogo no próprio
+celular, a partir do seu .iso.
+Pelo PC: clique em "Gerar .apk", copie para o celular o "Infinite World
+Online.apk" (fica em Jogo Online) e o seu .iso e instale.
+Escolha o .iso na primeira vez. A conta é a mesma do PC. Atualize sempre por
+onde instalou: o Android não troca um pelo outro.
 Quadrado = soco | triângulo = chute | círculo = ki | X = esquiva
 O app abre num launcher: Controles (editar os botões), Vídeo e Arquivos.
 No jogo, o Voltar do Android abre o menu: editar botões e fechar.
-O .apk leva o código do jogo: não mande para ninguém.
+O .apk do JOGO leva o código dele: não mande para ninguém.
 
 O QUE FICA ONDE
 - Jogo Online\   o jogo compilado, disc.iso e saves (mc0\)

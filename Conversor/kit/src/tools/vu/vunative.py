@@ -1584,11 +1584,39 @@ static inline uint32_t MACF(v4sf r, int m) {
 }
 """
 
+def share(elf, out, n):
+    """the entries are independent of each other: n processes take them one by one; what they made, in the order of one process alone"""
+    import pickle, shutil, subprocess, tempfile
+    box = tempfile.mkdtemp(prefix='vunative')
+    try:
+        py = [sys.executable] + (['--run'] if getattr(sys, 'frozen', False) else [])
+        quiet = {'creationflags': 0x08000000} if os.name == 'nt' else {}
+        ps = [subprocess.Popen(py + [os.path.abspath(__file__), elf, out], env=dict(os.environ, VUBOX=box, VUME=str(i)), **quiet) for i in range(n)]
+        if any([p.wait() for p in ps]):
+            sys.exit('vunative: a part failed')
+        made = {}
+        for i in range(n):
+            with open(os.path.join(box, 'made%d' % i), 'rb') as f:
+                made.update(pickle.load(f))
+        assert sorted(made) == list(range(len(made)))
+        return [x for k in sorted(made) for x in made[k][0]], [x for k in sorted(made) for x in made[k][1]]
+    finally:
+        shutil.rmtree(box, ignore_errors=True)
+
 def main():
     elf, out = sys.argv[1], sys.argv[2]
     pre = sys.argv[3:]
-    progs = vurecomp.programs_from_elf(elf)
-    funcs, table = [], []
+    box, count, mine = os.environ.get('VUBOX'), 0, []       # (box: this is one of share()'s; mine: its entries, and where each one's functions and lines start)
+    def take(k):
+        try:
+            os.close(os.open(os.path.join(box, str(k)), os.O_CREAT | os.O_EXCL))
+            return True
+        except FileExistsError:
+            return False
+    n = int(os.environ.get('VUJOBS') or min(6, max(1, (os.cpu_count() or 2) - 1)))
+    alone = box or pre or n < 2
+    progs = vurecomp.programs_from_elf(elf) if alone else []
+    funcs, table = ([], []) if alone else share(elf, out, n)
     seen_progs = set()
     for pd in progs:
         h = '%016x' % vurecomp.fnv64(pd['words'])
@@ -1606,6 +1634,10 @@ def main():
         ents = sorted(set(p.entries) - {p.start}) + ([p.start + 8] if p.inside(p.start + 8) and (p.start + 8) not in p.entries else [])
         for e in ents:
             global IS, OS
+            count += 1
+            if box and not take(count - 1):
+                continue
+            mine.append((count - 1, len(funcs), len(table)))
             try:
                 for IS, OS in ((3, 3), (2, 3), (2, 2), (3, 2), (4, 3)):
                     vs = gen_variants(sym, h, e)
@@ -1703,6 +1735,12 @@ def main():
                     fname = (fnames[0] if dname != 'NULL' else None) or 'NULL'
             lf, li, la = sym.entry_live
             table.append((pd['start'], h, e, name, sum(1 << r for r in lf), sum(1 << r for r in li), hname, hkick, kname, dname, fname))
+    if box:
+        import pickle
+        ends = [m[1:] for m in mine[1:]] + [(len(funcs), len(table))]
+        with open(os.path.join(box, 'made' + os.environ['VUME']), 'wb') as f:
+            pickle.dump({k: (funcs[a:c], table[b:d]) for (k, a, b), (c, d) in zip(mine, ends)}, f)
+        return
     # VUSPLIT=k: the functions in k more files beside out (out_p1.c ...: compiled in parallel), out keeping the table
     nsplit = int(os.environ.get('VUSPLIT', '0'))
     groups, cur = [], []

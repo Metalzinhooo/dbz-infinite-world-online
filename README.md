@@ -11,7 +11,7 @@
 
 [**Baixar a versão mais nova**](https://github.com/Metalzinhooo/dbz-infinite-world-online/releases/latest) · [Novidades](https://github.com/Metalzinhooo/dbz-infinite-world-online/releases) · [Guia do online](ONLINE.md) · [Créditos](CREDITOS.md)
 
-<img src="docs/prints/v16-mestre-kame.jpg" width="800" alt="Tela do Mestre Kame com Entrar, Criar Conta e Jogar Offline">
+<img src="docs/prints/v17-pacotes.jpg" width="800" alt="Lutadores com as skins dos cinco pacotes da versão 1.7">
 
 </div>
 
@@ -20,7 +20,7 @@
 ## O que é
 
 Um launcher que recompila o **Dragon Ball Z: Infinite World** (PS2) a partir da **sua própria cópia** do jogo e gera um
-executável nativo para Windows ou um `.apk` para Android. Além do jogo completo, ele traz um **modo ONLINE** dentro do
+executável nativo para Windows ou o jogo nativo para Android, feito no próprio celular. Além do jogo completo, ele traz um **modo ONLINE** dentro do
 menu principal, com contas, partidas ranqueadas, lobbies, loja e save na nuvem.
 
 > **Nenhum arquivo do jogo vem neste repositório nem nas versões publicadas.** Você precisa da sua `.iso` (versão USA,
@@ -33,7 +33,8 @@ menu principal, com contas, partidas ranqueadas, lobbies, loja e save na nuvem.
 | 🌐 **Online de verdade** | Partida ranqueada, partida rápida, salas, lobbies com chat, espectadores e replays. |
 | ☁️ **Save na nuvem** | Entre com a sua conta e o save (inclusive o modo história) fica no servidor, em qualquer PC. |
 | 🏆 **Ranqueada** | 5 lutas de colocação, 13 patentes, temporadas, ranking e perfil. |
-| 🛒 **Loja e recompensas** | Zeni a cada luta, presente diário, objetivos, skins, auras e códigos de resgate. |
+| 🛒 **Loja e recompensas** | Zeni a cada luta, presente diário, objetivos e códigos de resgate. |
+| 👕 **Skins, auras e magias** | Cinco pacotes de skins para os 42 lutadores, auras e cores de magia, com prévia em 3D na loja. |
 | 📱 **PC e Android** | As duas versões jogam juntas, com a mesma conta. |
 | 🖱️ **Mouse, teclado e controle** | Mouse em todos os menus, botões trocáveis e suporte a gamepad. |
 | 🗣️ **Seis idiomas** | Português, inglês, espanhol, francês, alemão e italiano. |
@@ -51,18 +52,18 @@ menu principal, com contas, partidas ranqueadas, lobbies, loja e save na nuvem.
 </tr>
 <tr>
 <td><img src="docs/prints/v15-auras.jpg" alt="Auras em luta"></td>
-<td><img src="docs/prints/v15-loja-skins.jpg" alt="Loja de skins"></td>
+<td><img src="docs/prints/v17-loja.jpg" alt="Loja de skins com prévia em 3D"></td>
 </tr>
 <tr>
 <td align="center">Auras de ki nas lutas online</td>
-<td align="center">Loja de skins</td>
+<td align="center">Loja de skins, separada por lutador</td>
 </tr>
 <tr>
-<td><img src="docs/prints/v14-perfil.jpg" alt="Perfil"></td>
+<td><img src="docs/prints/v17-perfil.jpg" alt="Perfil com o lutador em 3D"></td>
 <td><img src="docs/prints/v15-recompensas.jpg" alt="Recompensas"></td>
 </tr>
 <tr>
-<td align="center">Perfil do jogador</td>
+<td align="center">Perfil com o lutador em 3D</td>
 <td align="center">Presente diário e objetivos</td>
 </tr>
 <tr>
@@ -85,21 +86,26 @@ menu principal, com contas, partidas ranqueadas, lobbies, loja e save na nuvem.
 
 **Android**
 - Android 9 ou mais novo, arm64
-- Um PC com Windows para gerar o `.apk` (uma vez)
+- Cerca de 1,5 GB livres, além da `.iso`
+- A sua `.iso` do jogo (USA, SLUS-21842)
 
 ## Instalação
 
 ### No PC
-1. Baixe `DBZ-Infinite-World-Online-PC-vX.zip` na [página de versões](https://github.com/Metalzinhooo/dbz-infinite-world-online/releases/latest) e extraia numa pasta nova.
-2. Coloque a sua `.iso` na pasta `ISO`.
-3. Abra `Iniciar.exe` e clique em **Compilar versão ONLINE**. A primeira vez leva alguns minutos; as próximas só recompilam o que mudou.
+1. Baixe `DBZ-Infinite-World-Online-vX-windows-x64.exe` na [página de versões](https://github.com/Metalzinhooo/dbz-infinite-world-online/releases/latest) e abra. Ele cria a pasta `DBZ Infinite World Online` ao lado dele e abre o launcher.
+2. Coloque a sua `.iso` na pasta `ISO`, dentro dela.
+3. No launcher, clique em **Compilar versão ONLINE**. A primeira vez leva alguns minutos; as próximas só recompilam o que mudou.
 4. Clique em **Iniciar**.
 
 O launcher mostra cada etapa e procura atualizações sozinho. O executável anterior fica guardado até o novo passar na validação.
 
 ### No celular
-1. No PC, baixe `DBZ-Infinite-World-Online-Android-vX.zip`, extraia, coloque a `.iso` na pasta `ISO`, abra `Iniciar.exe` e clique em **Gerar .apk**.
-2. Copie o `.apk` e a `.iso` para o celular, instale o `.apk` e escolha a `.iso` na primeira abertura.
+1. Copie a sua `.iso` para o celular.
+2. Baixe `DBZ-Infinite-World-Online-vX-android-arm64.apk`, instale e abra o **Instalador Infinite World**.
+3. Escolha a `.iso` e espere. O jogo é feito no próprio celular: demora mais em aparelhos simples, então deixe carregando.
+4. Toque em **Instalar** e, na primeira abertura do jogo, escolha a `.iso`.
+
+Prefere usar o PC? O launcher também tem o botão **Gerar .apk**. O Android não deixa trocar o jogo feito num lugar pelo feito no outro: atualize sempre por onde instalou.
 
 O app tem launcher próprio, opções de vídeo e um editor para mover, aumentar ou esconder os botões da tela. Controle bluetooth também funciona.
 
@@ -110,7 +116,7 @@ O app tem launcher próprio, opções de vídeo e um editor para mover, aumentar
 ### Conta ou offline
 Na tela do Mestre Kame (onde ficavam New Game e Load Game) aparecem três opções:
 
-- **Entrar** ou **Criar Conta**: o save fica no servidor e é baixado ao entrar. O jogo vai direto para o menu principal, com todos os lutadores e mapas liberados. No primeiro acesso, a conta recebe uma cópia do save do computador.
+- **Entrar** ou **Criar Conta**: o save fica no servidor e é baixado ao entrar. O jogo vai direto para o menu principal. No online, todos os lutadores e mapas estão liberados; no modo História e no Versus vale o seu progresso. No primeiro acesso, a conta recebe uma cópia do save do computador.
 - **Jogar Offline**: usa o save do computador, como no jogo original, sem o modo ONLINE.
 
 A senha tem de 8 a 24 caracteres. Não existe recuperação por e-mail: guarde a sua senha e não use a de outro site.
@@ -124,7 +130,7 @@ A senha tem de 8 a 24 caracteres. Não existe recuperação por e-mail: guarde a
 | **Lobbies** | Até 16 pessoas, estações de duelo e rei do morro, desafios e chat. |
 | **Assistir** | Acompanha uma luta em andamento. |
 | **Replays** | Revê as suas últimas lutas online, com avanço rápido. |
-| **Loja** | Recompensas, skins, auras, títulos e o campo **Resgatar código**. |
+| **Loja** | Recompensas, inventário, skins, auras, magias, títulos e o campo **Resgatar código**. |
 | **Perfil** | Patente, ranking, amigos, conta e replays. |
 
 ### Regras do online
@@ -161,7 +167,7 @@ Sim. O launcher só converte a sua `.iso` (versão USA, SLUS-21842). Nada do jog
 <details>
 <summary><b>PC e celular jogam juntos?</b></summary>
 
-Sim, contanto que os dois estejam na mesma versão da rede. O launcher avisa quando há atualização.
+Sim, contanto que os dois tenham a versão mais nova: o servidor só aceita ela. O jogo e o launcher avisam quando sai uma atualização.
 </details>
 
 <details>

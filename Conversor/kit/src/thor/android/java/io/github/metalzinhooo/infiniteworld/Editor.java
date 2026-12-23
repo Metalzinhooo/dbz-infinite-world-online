@@ -22,9 +22,9 @@ final class Editor extends FrameLayout {
         if (alone) addView(new Outline(a), Look.whole());
         addView(pad, Look.whole());
         panel = k.box(false);
-        panel.setBackground(Look.shape(0xF2131A38, k.px(16), 0xFF3A488A, k.px(1)));
+        panel.setBackground(Look.shape(0xF21E2C3E, k.px(13), Look.FRAME, k.px(2)));
         panel.setPadding(k.px(16), k.px(12), k.px(16), k.px(14));
-        name = k.text("", 16, Look.TEXT, true);
+        name = k.title("", 16, Look.HOT);
         name.setGravity(Gravity.CENTER);
         panel.addView(name, k.at(-1, -2, 0, 0, 0));
         LinearLayout r = k.box(true);
@@ -67,15 +67,15 @@ final class Editor extends FrameLayout {
     }
     private static final class Outline extends View {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        Outline(android.content.Context c) { super(c); setBackgroundColor(0xFF05070F); }
+        Outline(android.content.Context c) { super(c); setBackgroundColor(0xFF0D141E); }
         @Override protected void onDraw(Canvas c) {
             float w = getWidth(), h = getHeight(), v = Math.min(w, h * 16 / 9), l = (w - v) / 2;
             p.setStyle(Paint.Style.FILL);
-            p.setColor(0xFF18224A);
+            p.setColor(0xFF24354C);
             c.drawRect(l, 0, l + v, h, p);
-            p.setColor(0xFF111938);
+            p.setColor(0xFF172231);
             c.drawRect(l, h * .72f, l + v, h, p);
-            p.setColor(0xFF2E3C78);                    /* (where the bars of a fight are) */
+            p.setColor(0xFF4A5C7A);                    /* (where the bars of a fight are) */
             c.drawRoundRect(l + v * .04f, h * .06f, l + v * .42f, h * .12f, h * .02f, h * .02f, p);
             c.drawRoundRect(l + v * .58f, h * .06f, l + v * .96f, h * .12f, h * .02f, h * .02f, p);
             c.drawCircle(w / 2, h * .1f, h * .06f, p);

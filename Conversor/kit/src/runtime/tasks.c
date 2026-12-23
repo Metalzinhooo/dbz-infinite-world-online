@@ -10,6 +10,7 @@
 #include "rt.h"
 #include "netplay.h"
 #include "trace.h"
+#include "skins.h"
 #include "pc_debug.h"
 #include "target.h"
 
@@ -186,6 +187,96 @@ static void leaving_step(uint8_t *m, uint32_t gp) {
     s_fight_over = state == 6;
 }
 #define ONE_FIGHT_S 180   /* a single fight's length: after it the one with more health wins (the game's rule) */
+/* The colour of a fighter's energy attacks (skins.h): the tasks that draw a shot ("ARSHOT DRAW", whose it is at +0x30 of
+   its work) and a beam ("SPSHOT DRAW", at +0xc) write their packets in one piece of the game's buffer; a chain that starts
+   in it (hw.c asks, at its kick) is sent in that colour. Nothing of the game's is touched. 0: as it has it. */
+static struct { uint32_t from, to, step; int magic; } s_magic_pk[128];
+static uint32_t s_magic_n, s_magic_shot;
+static int s_magic_side;      /* whose was the last shot drawn, and when */
+static int magic_of(const uint8_t *m, uint32_t gp, uint32_t target, uint32_t node) {
+    if (IW_LIKELY(target != 0x1d6250u && target != 0x1d0090u)) return 0;
+    const uint32_t w = gw(m, node + 0x30u), who = w ? gw(m, w + (target == 0x1d6250u ? 0x30u : 0xcu)) : 0, all = gw(m, gp - 0x7380u) + 0x800u;
+    const int side = who == all ? 0 : who == all + 0x20d0u ? 1 : -1;
+    if (side < 0) return 0;
+    s_magic_shot = g_task_steps;
+    s_magic_side = side;
+    return magic_worn(side);
+}
+static uint32_t s_magic_gp;
+static uint32_t magic_end_of(const uint8_t *m) { return gw(m, s_magic_gp - 30664u) & (IW_RAM_SIZE - 1u); }      /* (the packets' end so far: hle_mesh.c) */
+static void magic_mark(const uint8_t *m, uint32_t gp, int magic) {
+    s_magic_gp = gp;
+    if (magic) {
+        const uint32_t k = s_magic_n++ & 127, at = magic_end_of(m);
+        s_magic_pk[k].from = at; s_magic_pk[k].to = ~0u; s_magic_pk[k].step = g_task_steps; s_magic_pk[k].magic = magic;
+    } else if (s_magic_n)
+        s_magic_pk[(s_magic_n - 1) & 127].to = magic_end_of(m);
+}
+int magic_at(uint32_t tadr) {
+    const uint32_t a = tadr & (IW_RAM_SIZE - 1u);
+    for (uint32_t i = 0; i < 128 && i < s_magic_n; i++) {
+        const uint32_t k = (s_magic_n - 1 - i) & 127, old = g_task_steps - s_magic_pk[k].step;
+        if (old > 1) break;
+        if (a >= s_magic_pk[k].from && a < s_magic_pk[k].to && (!old || magic_end_of(g_ram) <= s_magic_pk[k].from)) return s_magic_pk[k].magic;
+    }
+    return 0;
+}
+/* One of the fight's effects drawn (0x1f3c80's list: whose at +0x1c, its kind at +0x1e, its time so far at +0x14). What
+   gathers in a hand and goes with a beam is its fighter's; the flash of a shot and of its hit is nobody's: it goes with
+   the shot there was when it began. In a hand their light only (0x80: gs_gles.c leaves what is not added to the picture alone). */
+static int s_aura_turn = -1;
+void effect_call(CPU *c, uint8_t *m, GuestFn f) {
+    if (IW_UNLIKELY(s_aura_turn >= 0)) {     /* (aura_tasks: each side's in its turn, and nobody's in the first) */
+        if (((int16_t)gw(m, (c->r[4].w[0] & (IW_RAM_SIZE - 1u)) + 0x1cu) == 1) == s_aura_turn) f(c, m);
+        return;
+    }
+    static struct { uint32_t at, step; int magic; } own[64];
+    const uint32_t e = c->r[4].w[0] & (IW_RAM_SIZE - 1u), gp = c->r[28].w[0];
+    int magic = 0;
+    if ((magic_worn(0) || magic_worn(1)) && (g_cur_task == 0x1bd700u || g_cur_task == 0x1fa7d0u)) {
+        const uint32_t w = gw(m, e + 0x1cu);
+        const int side = (int16_t)w;
+        if (side == 0 || side == 1)
+            magic = magic_worn(side);
+        else {
+            int k = -1, old = 0;
+            for (int i = 0; i < 64 && k < 0; i++) {
+                if (own[i].at == e && g_task_steps - own[i].step <= 6u) k = i;
+                else if (own[i].step < own[old].step) old = i;
+            }
+            if (k < 0) {
+                k = old;
+                own[k].at = e;
+                own[k].magic = g_task_steps - s_magic_shot <= 12u ? magic_worn(s_magic_side) : 0;
+            }
+            own[k].step = g_task_steps;
+            magic = own[k].magic;
+        }
+    }
+    /* (the kind 2 is the ki itself, in his hands and as it flies, the Masenko: all of it; its smoke, 0x400, is not) */
+    const int whole = g_cur_task == 0x1fa7d0u || gw(m, e + 0x1cu) >> 16 == 2u;
+    if (magic) magic_mark(m, gp, whole ? magic : magic | 0x80);
+    f(c, m);
+    if (magic) magic_mark(m, gp, 0);
+}
+/* "AR DRAW", the game's own auras (gp-0x7f70: a record for each side, 176 bytes, +0x162 how many; +0x4c bit 0: not to be
+   drawn): of one who wears an aura of ours it comes in that one's colours, so the task goes twice, a side each time */
+static void aura_tasks(CPU *c, uint8_t *m, GuestFn f) {
+    const uint32_t gp = c->r[28].w[0], all = gw(m, gp - 0x7f70u);
+    if (!all || all >= IW_RAM_SIZE - 0x200u) { f(c, m); return; }
+    for (int side = 0; side < 2; side++) {
+        uint8_t *other = m + all + 176u * (uint32_t)!side + 0x4cu;
+        const uint8_t was = *other;
+        const int aura = aura_worn(side);
+        *other = was | 1;
+        s_aura_turn = side;
+        if (aura) magic_mark(m, gp, 16 + aura);
+        f(c, m);
+        if (aura) magic_mark(m, gp, 0);
+        s_aura_turn = -1;
+        *other = was;
+    }
+}
 static void online_step(uint8_t *m, uint32_t gp) {
     static FILE *trace;
     static int on = -1;
@@ -1065,8 +1156,12 @@ void task_call(CPU *c, uint8_t *m, uint32_t target, GuestFn f) {
         return;
     }
 #endif
+    if (IW_UNLIKELY(target == 0x1d3930u) && (aura_worn(0) || aura_worn(1))) { aura_tasks(c, m, f); return; }
+    const int magic = magic_of(m, c->r[28].w[0], target, node);
+    if (IW_UNLIKELY(magic)) magic_mark(m, c->r[28].w[0], magic);
     if (!s_timing) {
         f(c, m);
+        if (IW_UNLIKELY(magic)) magic_mark(m, c->r[28].w[0], 0);
         if (g_dec_active && gw(m, node + 0x28u) == 0x4acd70u) {
             s_st_tend = rt_now_us();   /* (the step's last task done) */
             tr_ev('t', 0, 0);
@@ -1077,6 +1172,7 @@ void task_call(CPU *c, uint8_t *m, uint32_t target, GuestFn f) {
     uint32_t prio = gw(m, node + 0x18u);
     f(c, m);
     uint64_t dt = rt_now_us() - t0;
+    if (IW_UNLIKELY(magic)) magic_mark(m, c->r[28].w[0], 0);
     if (g_dec_active && gw(m, node + 0x28u) == 0x4acd70u)
         s_st_tend = t0 + dt;
     TaskStat *t = ts_get(target);

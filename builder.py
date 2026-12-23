@@ -31,8 +31,8 @@ STAGES = (('verificar', 'Verificar arquivos e ambiente'),
           ('ligar', 'Ligar e gerar o executável'),
           ('validar', 'Validar o executável'),
           ('instalar', 'Instalar em "Jogo Online"'))
-SOURCES = ('runtime/online_menu.c', 'runtime/online_text.c', 'runtime/online_text.h', 'runtime/emblems.h', 'runtime/online_gfx.c', 'runtime/online_gfx.h', 'runtime/rematch.c', 'runtime/secret.c', 'runtime/balance.c', 'runtime/skins.c', 'runtime/skins3d.c', 'runtime/skins.h', 'runtime/suit.h', 'runtime/gpu/aura.h', 'runtime/pointer.c', 'runtime/replay.c', 'runtime/replay.h', 'runtime/netplay.c', 'runtime/netses.c', 'runtime/cloud.c', 'runtime/who.c', 'runtime/netsync.c', 'runtime/pad.c', 'runtime/ui.c', 'runtime/config.c', 'runtime/lang.c',
-           'thor/ui.h', 'thor/ui_draw.h', 'thor/ui_items.h', 'thor/cursor.h', 'thor/ui_gl.h', 'thor/config.h', 'thor/lang.h', 'thor/lang_table.h',
+SOURCES = ('runtime/online_menu.c', 'runtime/online_text.c', 'runtime/online_text.h', 'runtime/emblems.h', 'runtime/online_gfx.c', 'runtime/online_gfx.h', 'runtime/rematch.c', 'runtime/secret.c', 'runtime/stagevote.c', 'runtime/stagevote.h', 'runtime/balance.c', 'runtime/skins.c', 'runtime/skins3d.c', 'runtime/skins.h', 'runtime/suit.h', 'runtime/casual.h', 'runtime/garment.h', 'runtime/wild.h', 'runtime/wild_paint.h', 'runtime/fox.h', 'runtime/fox_paint.h', 'runtime/demons.h', 'runtime/demons_paint.h', 'runtime/packs.h', 'runtime/basalt.h', 'runtime/packs_paint.h', 'runtime/space.h', 'runtime/desert.h', 'runtime/cyber.h', 'runtime/druid.h', 'runtime/fiends.h', 'runtime/roster.h', 'runtime/roster_cloth.h', 'runtime/looks_first.h', 'runtime/robes.h', 'runtime/robes_paint.h', 'runtime/casual_paint.h', 'runtime/preview.c', 'runtime/preview.h', 'runtime/gpu/aura.h', 'runtime/pointer.c', 'runtime/replay.c', 'runtime/replay.h', 'runtime/netplay.c', 'runtime/netses.c', 'runtime/cloud.c', 'runtime/who.c', 'runtime/netsync.c', 'runtime/pad.c', 'runtime/ui.c', 'runtime/config.c', 'runtime/lang.c',
+           'thor/ui.h', 'thor/ui_draw.h', 'thor/ui_items.h', 'thor/ui_items3d.h', 'thor/art.c', 'thor/art.h', 'thor/cursor.h', 'thor/ui_gl.h', 'thor/config.h', 'thor/lang.h', 'thor/lang_table.h',
            'thor/netplay.h', 'thor/netses.h', 'thor/app_sdl.c', 'thor/win/win.c', 'thor/prepare_game.py', 'tools/iwrecomp/emit.py', 'config/hle.txt')
 HOOKS = ('F_002c58a0', 'F_002c5800', 'F_002c64f0', 'F_0014cff0', 'F_001425f0', 'F_002debd0', 'F_0020ae70', 'F_0024f890', 'F_0024cf10', 'F_002c3fa0',
          'F_0013f0f0', 'F_0013f2b0', 'F_002b81f0', 'F_001b8210', 'F_002c2ac0')
@@ -80,6 +80,8 @@ class Build:
             with self.lock:
                 for p in self.procs:
                     try:
+                        if os.name == 'nt':              # (com os programas que ele abriu: os tradutores)
+                            subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **core.QUIET)
                         p.kill()
                     except OSError:
                         pass
@@ -172,13 +174,13 @@ class Build:
         self.log('Código do jogo: já traduzido; %d arquivo(s) a compilar' % n)
 
     def do_preparar(self):
-        tools = ('emit.py', 'vurecomp.py', 'vunative.py', 'vuwords.py')      # (o que prepare_game.py chama, em ordem)
+        tools = ('emit.py', 'vurecomp.py', 'vunative.py', 'vuwords.py')      # (o que prepare_game.py chama, juntos: cada um avisa quando termina)
+        done = []
 
         def line(l):
-            for i, t in enumerate(tools):
-                if l[:1] == '>' and t in l:
-                    self.emit('progress', (i, len(tools)))
             if l[:1] == '>':
+                done.append(l)
+                self.emit('progress', (min(len(done), len(tools)), len(tools)))
                 self.log('tradutor: ' + next((t for t in tools if t in l), l[2:80]))
         code, out = self.run(core.PY + [os.path.join(core.SRC, 'thor', 'prepare_game.py'), self.iso], line)
         if code:

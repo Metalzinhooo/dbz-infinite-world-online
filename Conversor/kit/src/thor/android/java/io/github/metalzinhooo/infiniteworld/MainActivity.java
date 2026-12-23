@@ -50,6 +50,13 @@ public class MainActivity extends Activity {
     static int wss(String host) { return Net.wss(host); }
     static String seal(String t) { return Net.seal(t); }
     static String unseal(String t) { return Net.unseal(t); }
+    static void open(final String url) {     /* in the browser, or the app it belongs to */
+        final MainActivity a = self;
+        if (a != null) a.ui.post(new Runnable() { @Override public void run() {
+            try { a.startActivity(new android.content.Intent("android.intent.action.VIEW", android.net.Uri.parse(url))); }
+            catch (Exception e) { android.widget.Toast.makeText(a, url, android.widget.Toast.LENGTH_LONG).show(); }
+        } });
+    }
     static void trouble(final String t) {
         final MainActivity a = self;
         if (a != null) a.ui.post(new Runnable() { @Override public void run() { a.stopped(t); } });
@@ -114,13 +121,19 @@ public class MainActivity extends Activity {
     }
     interface Heard { void said(long[] r); }
     /** the server's STATUS: protocol, (its kind), players, rooms, lobbies, matches, season, its end; null: not there */
+    String wanted = "";                      /* (a version newer than this, that the server asks for) */
+    void askVersion(final Runnable found) {
+        String s = setting("server");
+        final String at = s != null ? s : about().split(" ")[1], mine = version();
+        new Thread(() -> { final String v = Net.wanted(at, mine); ui.post(() -> { boolean other = !v.equals(wanted); wanted = v; if (other) found.run(); }); }, "version").start();
+    }
     void askServer(final Heard h) {
         String s = setting("server");
         final String at = s != null ? s : about().split(" ")[1];
         new Thread(() -> { final long[] r = Net.status(at); ui.post(() -> h.said(r)); }, "server").start();
     }
     void news() {
-        try { startActivity(new Intent("android.intent.action.VIEW", Uri.parse("https://github.com/Metalzinhooo/dbz-infinite-world-online/releases"))); } catch (Exception e) { tell("Sem navegador", "github.com/Metalzinhooo/dbz-infinite-world-online"); }
+        try { startActivity(new Intent("android.intent.action.VIEW", Uri.parse("https://github.com/Metalzinhooo/dbz-infinite-world-online/releases/latest"))); } catch (Exception e) { tell("Sem navegador", "github.com/Metalzinhooo/dbz-infinite-world-online"); }
     }
     void pick() {
         try {
@@ -141,7 +154,7 @@ public class MainActivity extends Activity {
     void tell(String title, String t) {
         Look k = new Look(this);
         LinearLayout l = k.box(false);
-        l.addView(k.text(title, 18, Look.TEXT, true));
+        l.addView(k.title(title, 18, Look.HOT));
         l.addView(k.text(t, 14, Look.DIM, false), k.at(-1, -2, 0, 0, 8));
         TextView b = k.button("Fechar", true, this::shut);
         l.addView(b, k.at(-1, k.px(46), 0, 0, 16));
@@ -150,7 +163,7 @@ public class MainActivity extends Activity {
     private void over(Look k, LinearLayout l, int w) {
         shut();
         l.setPadding(k.px(20), k.px(18), k.px(20), k.px(18));
-        l.setBackground(Look.shape(0xFA131A38, k.px(18), 0xFF3A488A, k.px(1)));
+        l.setBackground(Look.shape(0xFA1E2C3E, k.px(14), Look.FRAME, k.px(2.5f)));
         l.setClickable(true);
         FrameLayout f = new FrameLayout(this);
         f.setBackgroundColor(0xA0000000);
@@ -304,7 +317,7 @@ public class MainActivity extends Activity {
     private void menu() {
         Look k = new Look(this);
         LinearLayout l = k.box(false);
-        l.addView(k.text("Infinite World Online", 18, Look.TEXT, true));
+        l.addView(k.title("Infinite World Online", 18, Look.HOT));
         l.addView(k.button("Voltar ao jogo", true, this::shut), k.at(-1, k.px(48), 0, 0, 14));
         l.addView(k.button("Editar bot\u00f5es", false, this::edit), k.at(-1, k.px(48), 0, 0, 9));
         l.addView(k.text("Transpar\u00eancia dos bot\u00f5es", 12.5f, Look.DIM, false), k.at(-2, -2, 0, 0, 12));

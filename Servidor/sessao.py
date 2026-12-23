@@ -107,7 +107,7 @@ class Session:
         hid = self.s.players.get(pid)
         f = self.card(pid, p, r, rp, *(b.rank(rp) if rp >= 0 else (-1, 0, 0, 0)))[:-1]
         f += (b.shop.wallet(pid)['coins'] if me else -1, p['created'] or 0, 0 if hid and hid.session else b.now() - (p['seen'] or 0),
-              b.played(pid), *b.favourite(pid))
+              b.played(pid), *b.favourite(pid), b.face(pid), b.shop.look(pid)[0])
         return 'CARD ' + '|'.join(map(str, f)) + '\n' + ''.join(self.hist(pid, m) for m in b.history(pid, 8)) + 'END\n'
 
     def do_find(self, name):
@@ -204,6 +204,14 @@ class Session:
         self.p.region = region
         return 'OK REGION\n'
 
+    def do_face(self, c):
+        """O lutador do perfil: 0 a 41, a ordem da tela de escolha."""
+        c = int(c)
+        if not 0 <= c < 42:
+            raise ValueError
+        self.b.set_face(self.p.pid, c)
+        return 'OK FACE\n'
+
     def do_title(self, title):
         if title and not self.b.one('SELECT 1 FROM rewards WHERE player=? AND title=?', self.p.pid, title):
             return 'NO TITLE\n'
@@ -224,6 +232,11 @@ class Session:
         self.link(rest, 'B')
         self.p.blocked = self.b.links(self.p.pid, 'B')
         return 'OK BLOCK\n'
+
+    def do_report(self, rest):
+        reason, _, pid = rest.partition(' ')
+        no = self.s.reports.make(self.p, pid, int(reason))
+        return 'NO %s\n' % no if no else 'OK REPORT\n'
 
     def do_friends(self, _):
         o = []
@@ -259,6 +272,8 @@ class Session:
 
     def do_buy(self, rest):
         item, price = rest.split('|')
+        if self.s.control.shut('shop'):
+            raise No('GONE')
         self.b.shop.buy(self.p.pid, item, int(price))
         log.info('%s comprou %s por %s', self.p.name, item, price)
         return 'OK BUY %s\n' % item
@@ -308,7 +323,7 @@ class Session:
         private, size, name = rest.split('|')
         if not TITLE.match(name) or not name.strip():
             return 'NO NAME\n'
-        if self.p.occupied() or len(self.s.lobbies) >= self.s.cfg['lobby']['total']:
+        if self.p.occupied() or self.s.control.shut('lobbies') or len(self.s.lobbies) >= self.s.cfg['lobby']['total']:
             return 'NO FULL\n'
         l = Lobby(self.s, name, self.p.pid, private == '1', int(size), self.p.region)
         log.info('lobby %s (%s) criado por %s', l.code, name, self.p.name)
@@ -339,7 +354,13 @@ class Session:
         if self.chat < 1:
             return 'NO SPAM\n'
         self.chat -= 1
-        no = self.in_lobby().say(self.p, text)
+        if (to := self.s.mail.wants(text)) is not None:           # (para o dono do servidor: nao aparece no lobby)
+            self.in_lobby()
+            return self.s.mail.receive(self.p, to)
+        if (said := self.s.reports.written(self.p, text)) is not None:
+            self.in_lobby()
+            return self.s.mail.tell(self.p, said)
+        no = 'SILENCED' if self.s.control.muted(self.p.pid) else self.in_lobby().say(self.p, text)
         return 'NO %s\n' % no if no else ''
 
     def do_sit(self, rest):

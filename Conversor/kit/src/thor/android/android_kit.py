@@ -59,15 +59,18 @@ def runtime(java_home, gen, work):
     shutil.copyfile(a, os.path.join(OUT, 'libinfinite-world.a'))
 
 
-def dex(r8, java_home, work):
+def dex(r8, java_home, work, more=None):
+    """more: another app's folder, with java/ and stubs.txt besides ours"""
     exe = '.exe' if os.name == 'nt' else ''
     javac, java = (os.path.join(java_home, 'bin', n + exe) for n in ('javac', 'java'))
     stubs, sc, cls = (os.path.join(work, n) for n in ('stubs', 'stubc', 'classes'))
     for d in (sc, cls):
         os.makedirs(d)
-    files = []
-    with open(os.path.join(APP, 'stubs.txt'), encoding='utf-8') as f:
-        for l in f:
+    files, homes = {}, [APP] + ([more] if more else [])
+    for home in homes:
+        with open(os.path.join(home, 'stubs.txt'), encoding='utf-8') as f:
+            lines = f.readlines()
+        for l in lines:
             if l[0] == '#' or '|' not in l:
                 continue
             package, body = (x.strip() for x in l.split(' | ', 1))
@@ -76,9 +79,9 @@ def dex(r8, java_home, work):
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, 'w', encoding='utf-8') as h:
                 h.write('package %s;\n%s\n' % (package, body))
-            files.append(p)
+            files[p] = 1
     run(javac, '--release', '8', '-nowarn', '-d', sc, *files)
-    own = [os.path.join(d, f) for d, _, fs in os.walk(os.path.join(APP, 'java')) for f in fs]
+    own = [os.path.join(d, f) for home in homes for d, _, fs in os.walk(os.path.join(home, 'java')) for f in fs]
     run(javac, '--release', '8', '-Xlint:-options', '-encoding', 'UTF-8', '-cp', sc, '-d', cls, *own)
     jar = os.path.join(work, 'stubs.jar')
     with zipfile.ZipFile(jar, 'w') as z:
@@ -94,15 +97,19 @@ def dex(r8, java_home, work):
 # ---- AndroidManifest.xml, no formato binario que o Android le
 ATTR = {'theme': 0x1010000, 'label': 0x1010001, 'icon': 0x1010002, 'name': 0x1010003, 'hasCode': 0x101000c, 'debuggable': 0x101000f, 'exported': 0x1010010, 'launchMode': 0x101001d,
         'screenOrientation': 0x101001e, 'configChanges': 0x101001f, 'minSdkVersion': 0x101020c, 'versionCode': 0x101021b, 'versionName': 0x101021c, 'targetSdkVersion': 0x1010270,
-        'allowBackup': 0x1010280, 'glEsVersion': 0x1010281, 'required': 0x101028e, 'isGame': 0x10103f4, 'appCategory': 0x1010545}
+        'allowBackup': 0x1010280, 'glEsVersion': 0x1010281, 'required': 0x101028e, 'isGame': 0x10103f4, 'extractNativeLibs': 0x10104ea, 'appCategory': 0x1010545}
 NS = 'http://schemas.android.com/apk/res/android'
+
+
+def number(version):
+    return sum(int(n) * w for n, w in zip(version.split('.'), (10000, 100, 1)))
 
 
 def manifest(version):
     ref, hexa = (lambda v: (1, v)), (lambda v: (0x11, v))
     def perm(n):
         return ('uses-permission', {'name': 'android.permission.' + n}, [])
-    tree = ('manifest', {'versionCode': sum(int(n) * w for n, w in zip(version.split('.'), (10000, 100, 1))), 'versionName': version, '_package': PACKAGE}, [
+    tree = ('manifest', {'versionCode': number(version), 'versionName': version, '_package': PACKAGE}, [
         ('uses-sdk', {'minSdkVersion': 28, 'targetSdkVersion': 33}, []),
         perm('INTERNET'), perm('ACCESS_NETWORK_STATE'),
         ('uses-feature', {'glEsVersion': hexa(0x20000), 'required': True}, []),
@@ -110,6 +117,10 @@ def manifest(version):
         ('application', {'theme': ref(0x1030007), 'label': LABEL, 'icon': ref(0x7f010000), 'hasCode': True, 'allowBackup': False, 'isGame': True, 'appCategory': 0}, [
             ('activity', {'name': PACKAGE + '.MainActivity', 'exported': True, 'launchMode': 2, 'screenOrientation': 6, 'configChanges': hexa(0x40003ffc)}, [
                 ('intent-filter', {}, [('action', {'name': 'android.intent.action.MAIN'}, []), ('category', {'name': 'android.intent.category.LAUNCHER'}, [])])])])])
+    return encode(tree)
+
+
+def encode(tree):
     pool = sorted(ATTR, key=ATTR.get)         # (os nomes com numero primeiro, na ordem dos numeros)
     ids = [ATTR[n] for n in pool]
 
@@ -158,12 +169,16 @@ def manifest(version):
     return struct.pack('<HHI', 3, 8, 8 + len(all_)) + all_
 
 
+def our_version():
+    with open(os.path.join(os.path.dirname(os.path.dirname(KIT)), 'launcher.py'), encoding='utf-8') as f:
+        return re.search(r"^VERSION = '([\d.]+)'", f.read(), re.M).group(1)
+
+
 def main():
     r8, java_home = (os.path.abspath(p) for p in sys.argv[1:3])
     sys.path.insert(0, os.path.dirname(os.path.dirname(KIT)))
     gen = os.environ.get('IW_GEN') or os.path.join(os.environ.get('LOCALAPPDATA', ''), 'aynthor-recomps', 'converter', 'gen-infinite-world')
-    with open(os.path.join(os.path.dirname(os.path.dirname(KIT)), 'launcher.py'), encoding='utf-8') as f:
-        version = re.search(r"^VERSION = '([\d.]+)'", f.read(), re.M).group(1)
+    version = our_version()
     work = tempfile.mkdtemp(prefix='iwandroid')
     try:
         runtime(java_home, gen, work)

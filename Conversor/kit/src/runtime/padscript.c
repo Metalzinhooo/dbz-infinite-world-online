@@ -40,6 +40,7 @@ static void ps_point(const char *at, int hit) {
     float x, y;
     if (sscanf(at, "%f %f", &x, &y) != 2) return;
     x /= 800, y /= 450;
+    if (ui_corner_mouse(x, y, hit)) return;
     ui_game_point(x, y, hit && ui_game_exact());
     if (!ui_game_exact()) pointer_at(x, y, hit, hit), pointer_at(x, y, 0, 0);
 }
@@ -47,7 +48,7 @@ static uint32_t ps_buttons(const char *sc, size_t len) {
     static const struct { const char *n; uint32_t b; } names[] = {
         {"start", 0x0800}, {"select", 0x0100}, {"up", 0x1000}, {"right", 0x2000}, {"down", 0x4000},
         {"left", 0x8000}, {"l2", 0x1}, {"r2", 0x2}, {"l1", 0x4}, {"r1", 0x8}, {"triangle", 0x10},
-        {"circle", 0x20}, {"cross", 0x40}, {"square", 0x80}};
+        {"circle", 0x20}, {"cross", 0x40}, {"square", 0x80}, {"l3", 0x0200}, {"r3", 0x0400}};
     uint32_t bits = 0;
     while (len) {
         size_t l = 0;

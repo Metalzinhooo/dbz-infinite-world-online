@@ -184,11 +184,16 @@ const char *guest_fn_name(uint32_t a) {
 }
 
 extern void task_call(CPU *c, uint8_t *m, uint32_t target, GuestFn f);
+extern void effect_call(CPU *c, uint8_t *m, GuestFn f);
 void iw_call(CPU *c, uint8_t *m, uint32_t target, uint32_t from) {
     GuestFn f = guest_fn(target);
     if (IW_LIKELY(f != NULL)) {
         if (IW_UNLIKELY(from == 0x14023cu)) {   /* (0x140200: the game's task list, tasks.c) */
             task_call(c, m, target, f);
+            return;
+        }
+        if (IW_UNLIKELY(from == 0x1f3ce4u)) {   /* (0x1f3c80: the list of the fight's effects, tasks.c) */
+            effect_call(c, m, f);
             return;
         }
         f(c, m);

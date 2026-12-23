@@ -610,6 +610,18 @@ static void dma_kick_body(int ch) {
         gs_dma_begin(ch);
     /* (a decimated fight's VIF1 chain: each tag's codes and data to gs.c's mixed queue entry, IW_DMA_MIX) */
     int mix = ch == 1 && !drop && (chcr & 1) && gs_vif1_mix_on();
+    if (ch == 1 && !drop && ((chcr >> 2) & 3) == 1) {   /* (an energy attack's chain: the colour it is drawn in, tasks.c) */
+        extern int magic_at(uint32_t tadr);
+        static int was;
+        const int now = magic_at(REG(base + D_TADR));
+        if (now != was) {
+            static uint32_t q[12] __attribute__((aligned(64))) = {0, 0, 0x13000000u, 0x50000002u, 0x8001u, 0x10000000u, 0xE, 0, 0, 0, 0x7E, 0};
+            q[8] = (uint32_t)now;
+            was = now;
+            if (mix) gs_vif1_mix_tag(NULL, (const uint8_t *)q, sizeof q);
+            else dma_to(ch, (const uint8_t *)q, 3);
+        }
+    }
     extern volatile uint32_t g_ab_mask;
     extern int g_dec_active;
     /* (the fast reads back's scan, in a decimated fight only: there the game's only FINISHes are its reads back's;

@@ -25,3 +25,9 @@ logs/
 # o banco de dados do servidor (contas dos jogadores)
 Servidor/dados/
 Servidor/ajustes.json
+
+# o app de quem cuida do servidor e as assinaturas dos apps
+/Painel/
+chave*.json
+key*.json
+*.apk

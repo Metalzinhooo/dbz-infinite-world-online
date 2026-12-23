@@ -12,6 +12,7 @@ class Client:
     def __init__(self, port, name, host='127.0.0.1', forwarded=None):
         self.port, self.name, self.host, self.forwarded = port, name, host, forwarded
         self.pid = self.token = None
+        self.proto = '6'
         self.how, self.password = 'REG', 'senha-de-teste'
         self.conns = []
 
@@ -27,9 +28,9 @@ class Client:
     async def login(self):
         r, w = await self.dial()
         if self.pid:
-            w.write(('HELLO 6 %s %s\n' % (self.pid, self.token)).encode())
+            w.write(('HELLO %s %s %s\n' % (self.proto, self.pid, self.token)).encode())
         else:
-            w.write(('%s 6 %s|%s\n' % (self.how, self.name, self.password)).encode())
+            w.write(('%s %s %s|%s\n' % (self.how, self.proto, self.name, self.password)).encode())
             got = (await get(r)).split(' ')
             if got[0] != 'ID':
                 raise ValueError(' '.join(got))
@@ -63,6 +64,10 @@ class Client:
                 if not ready:
                     return go
                 w.write(b'READY\n')
+            elif l.startswith('SKINS '):
+                self.skins = l
+            elif l.startswith('MAGIC '):
+                self.magics = l
             elif l == 'START':
                 return Side(r, w, go)
             elif l.startswith(('NO', 'ERR')):

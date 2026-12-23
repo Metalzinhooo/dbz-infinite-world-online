@@ -9,7 +9,7 @@ typedef struct {
     int64_t when;
     char names[2][12];
     int16_t chars[2];         /* of the last fight */
-    uint8_t flags, delay, votes, by_server, fights, wins[2], pad;
+    uint8_t flags, delay, votes, by_server, fights, wins[2], skins;       /* skins: what each wore at the start, 4 bits */
 } RpHead;
 typedef char rp_head_size[sizeof(RpHead) == 64 ? 1 : -1];
 typedef struct { RpHead h; char file[24]; } RpItem;

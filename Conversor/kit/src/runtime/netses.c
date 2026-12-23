@@ -14,6 +14,8 @@
 #include "ui.h"
 #include "lang.h"
 
+int np_turned_away(const char *line);            /* netplay.c */
+
 enum { ASKS = 24, SAIDS = 16, CHATS = 60 };
 static pthread_mutex_t s_mx = PTHREAD_MUTEX_INITIALIZER;
 #define LOCK pthread_mutex_lock(&s_mx)
@@ -65,7 +67,7 @@ static int heard(const char *l, int in) {
     if (!strncmp(l, "LX", 2) || !strncmp(l, "OK ", 3) || !strncmp(l, "NO ", 3)) { said(l); return -1; }
     for (unsigned i = 0; i < sizeof k_heads / sizeof *k_heads; i++)
         if (!strncmp(l, k_heads[i].word, strlen(k_heads[i].word))) {
-            snprintf(s_new.head, sizeof s_new.head, "%.200s", l + strlen(k_heads[i].word));
+            snprintf(s_new.head, sizeof s_new.head, "%.300s", l + strlen(k_heads[i].word));
             return k_heads[i].block;
         }
     return -1;
@@ -89,7 +91,7 @@ static void account_job(void) {
 
 static void *ses_thread(void *arg) {
     (void)arg;
-    char l[256], err[96];
+    char l[400], err[96];
     for (;;) {
         if (s_acc == 1) account_job();
         if (!s_want) { s_state = 0; plat_sleep_us(50000); continue; }
@@ -122,15 +124,16 @@ static void *ses_thread(void *arg) {
             if (!k) continue;
             heard_at = now_ms();
             if (!strcmp(l, "ERR ELSEWHERE")) { elsewhere = 1; break; }
+            if (np_turned_away(l)) { elsewhere = 2; break; }
             LOCK;
             in = heard(l, in);
             UNLOCK;
         }
         np_hang_up(c);
         if (!s_want || s_acc == 1) continue;
-        rt_log("online: the menus' connection fell%s", elsewhere ? ": the account is in use in another game" : "");
+        rt_log("online: the menus' connection fell%s", elsewhere == 2 ? ": this version is not the newest" : elsewhere ? ": the account is in use in another game" : "");
         LOCK;
-        snprintf(s_error, sizeof s_error, elsewhere ? "Your account is open\nin another game." : "The connection was lost.");
+        snprintf(s_error, sizeof s_error, elsewhere == 2 ? "Your game is out of date.\nUpdate it in the launcher." : elsewhere ? "Your account is open\nin another game." : "The connection was lost.");
         s_state = -1;
         UNLOCK;
         for (int i = 0; i < (elsewhere ? 300 : 20) && s_want && s_acc != 1; i++) plat_sleep_us(100000);

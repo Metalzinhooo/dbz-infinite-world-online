@@ -3,7 +3,7 @@
    behind hidden a little. p.x is -1 to 1 across, p.y 0 at his feet to 1 at the top, 2.2 times as long; he stands within |p.x| < .2, p.y < .7.
    Included by gs_gles.c. */
 static GLuint s_aura_prog;
-static GLint s_aura_loc[6];
+static GLint s_aura_loc[7];
 static int s_aura_bad;
 static const char *k_aura_vs =
     "attribute vec4 a_pos;\n"
@@ -18,6 +18,7 @@ static const char *k_aura_fs =
     "uniform vec3 u_t, u_lo, u_mid, u_hi;\n"      /* time, seed, power; the edge's colour, the flame's, the light's */
     "uniform vec4 u_k;\n"                         /* lightning, a second flame, motes, how much of what is behind it hides */
     "uniform vec3 u_in;\n"                        /* the colour deep inside */
+    "uniform vec4 u_fx;\n"                        /* all the colours, ribbons around him, how the motes go, lightning of its own colour */
     "float h1(vec2 p) { p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }\n"
     "float ns(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n"
     "  return mix(mix(h1(i), h1(i + vec2(1.0, 0.0)), f.x), mix(h1(i + vec2(0.0, 1.0)), h1(i + vec2(1.0, 1.0)), f.x), f.y); }\n"
@@ -49,8 +50,12 @@ static const char *k_aura_fs =
     "  c += u_mid * exp(-abs(min(d, 0.0)) * 9.0) * (1.0 - e) * 0.13 * thin;\n"
     "  vec2 g = vec2(p.x, (p.y - 0.055) * 6.0); float r = length(g); float turn = atan(g.y, g.x);\n"         /* the ground under him */
     "  c += u_mid * smoothstep(0.34, 0.0, abs(r - 0.60 - 0.10 * ns(vec2(turn * 4.0, t * 6.0)))) * 0.22;\n"
-    "  if (u_k.z > 0.0) c += mix(u_mid, u_hi, 0.6) * (mote(p, t, 7.0, 2.6) + mote(p + 3.1, t, 12.0, 4.2) * 0.8) * u_k.z;\n"
-    "  if (u_k.x > 0.0) c += mix(u_hi, vec3(0.55, 0.80, 1.0), 0.6) * (bolt(p, t, 1.0) + bolt(p, t, 2.0) + bolt(p, t, 3.0) + bolt(p, t, 4.0)) * u_k.x;\n"
+    "  if (u_k.z > 0.0) c += mix(u_mid, u_hi, 0.6) * (mote(p, t * (1.0 + u_fx.z), 7.0, 2.6) + mote(p + 3.1, t * (1.0 + u_fx.z), 12.0, 4.2) * 0.8) * u_k.z;\n"
+    "  for (int i = 0; i < 2; i++) { if (u_fx.y <= 0.0) break; float w = p.y * 8.5 - t * 4.2 + float(i) * 3.14159; float x = (0.50 - 0.30 * p.y) * sin(w); float b = abs(p.x - x);\n"
+    "    c += mix(u_mid, u_hi, 0.7) * (smoothstep(0.028, 0.0, b) + 0.010 / (b + 0.03)) * (0.55 + 0.45 * cos(w)) * (0.35 + 0.65 * line) * smoothstep(0.03, 0.12, p.y) * u_fx.y; }\n"
+    "  if (u_k.x > 0.0) c += mix(u_hi, vec3(0.55, 0.80, 1.0), 0.6 * (1.0 - u_fx.w)) * (bolt(p, t, 1.0) + bolt(p, t, 2.0) + bolt(p, t, 3.0) + bolt(p, t, 4.0)) * u_k.x;\n"
+    "  if (u_fx.x > 0.0) { vec3 r = 0.5 + 0.5 * cos(6.28318 * (p.y * 0.95 + p.x * 0.35 - t * 0.45 + vec3(0.0, 0.67, 0.33))); float l = dot(c, vec3(0.34, 0.33, 0.33));\n"
+    "    c = mix(c, r * r * l * 1.7 + vec3(max(l - 0.85, 0.0) * 0.8), u_fx.x); }\n"
     "  float fade = smoothstep(1.0, 0.62, abs(p.x)) * smoothstep(0.0, 0.07, p.y) * smoothstep(1.0, 0.80, p.y);\n"
     "  gl_FragColor = vec4(c * fade * u_t.z * 0.92, a * fade); }\n";
 /* (the render thread) one drawn into the target bound, its corners in clip space */
@@ -58,10 +63,10 @@ static void aura_draw(const AuraShot *s, const float clip[4][4]) {
     const int k = s->kind;
     if (k <= 0 || k > AURAS || s_aura_bad) return;
     if (!s_aura_prog) {
-        static const char *const name[6] = {"u_t", "u_lo", "u_mid", "u_hi", "u_in", "u_k"};
+        static const char *const name[7] = {"u_t", "u_lo", "u_mid", "u_hi", "u_in", "u_k", "u_fx"};
         s_aura_prog = program(k_aura_vs, k_aura_fs, 1);
         if (!s_aura_prog) { s_aura_bad = 1; return; }
-        for (int i = 0; i < 6; i++) s_aura_loc[i] = glGetUniformLocation(s_aura_prog, name[i]);
+        for (int i = 0; i < 7; i++) s_aura_loc[i] = glGetUniformLocation(s_aura_prog, name[i]);
     }
     float q[4][6];
     for (int i = 0; i < 4; i++) {
@@ -73,6 +78,7 @@ static void aura_draw(const AuraShot *s, const float clip[4][4]) {
     glUniform3f(s_aura_loc[0], s->time, s->seed, s->power);
     for (int i = 0; i < 4; i++) glUniform3f(s_aura_loc[1 + i], k_aura[k].c[i][0], k_aura[k].c[i][1], k_aura[k].c[i][2]);
     glUniform4f(s_aura_loc[5], k_aura[k].bolts, k_aura[k].second, k_aura[k].motes, k_aura[k].hide);
+    glUniform4f(s_aura_loc[6], k_aura[k].hue, k_aura[k].rings, k_aura[k].drift, k_aura[k].own);
     glEnable(GL_BLEND);
     glBlendEquation(GL_FUNC_ADD);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

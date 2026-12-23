@@ -30,6 +30,9 @@ CONTAS E RANKING (em ~/servidores/salas/dados/online.db)
   python admin.py ver NOME | avisos | partida ID | banir ID | desbanir ID
                   | liberar ID | senha NOME | temporada fim
   (senha: para quem esqueceu a sua; mostra uma provisória)
+APP DE ADMINISTRAÇÃO (ver quem está online, contas, códigos de presente)
+  python admin.py painel        mostra um código para ligar o app (15 minutos)
+  python admin.py painel sair   tira todos os aparelhos (celular perdido, p. ex.)
 Regras e limites: config.json. Para mudar, escreva só o que muda em
 ajustes.json, ao lado dele, ex.: {"revanche": {"ranqueada": 2}}
 (depois: servico reinicia salas).

@@ -42,6 +42,7 @@ class WebSocket:
     """O que o resto do servidor usa de StreamReader e StreamWriter, por cima de quadros WebSocket."""
     def __init__(self, r, w):
         self.r, self.w, self.buf, self.raw, self.end = r, w, b'', b'', False
+        self.most = LINE_MAX                                      # (a maior linha que se espera)
 
     async def fill(self):
         """Le o que houver, ate ter ao menos um quadro inteiro."""
@@ -94,7 +95,7 @@ class WebSocket:
         while sep not in self.buf:
             if self.end:
                 raise asyncio.IncompleteReadError(self.buf, None)
-            if len(self.buf) > LINE_MAX:
+            if len(self.buf) > self.most:
                 raise ValueError('linha longa')
             await self.fill()
         data, _, self.buf = self.buf.partition(sep)
@@ -117,8 +118,10 @@ class WebSocket:
         self.w.close()
 
 
-async def line(r, seconds):
+async def line(r, seconds, most=LINE_MAX):
+    if most > LINE_MAX and isinstance(r, WebSocket):
+        r.most = most
     data = await asyncio.wait_for(r.readuntil(b'\n'), seconds)
-    if len(data) > LINE_MAX:
+    if len(data) > most:
         raise ValueError('linha longa')
     return data[:-1].decode('ascii')

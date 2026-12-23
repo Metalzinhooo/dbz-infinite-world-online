@@ -1,6 +1,8 @@
-/* The shop's pictures of what it sells, drawn here: the auras moving around a shadow, the suits. An item is known by its
-   icon (S and the skin's number, A and the aura's: runtime/skins.h). (only ui.c includes it) */
+/* The shop's pictures of what it sells: the fighter himself in the suits, turning, and within the auras (when his model
+   cannot be read, simple drawings: the auras moving around a shadow, the suits). An item is known by its
+   icon (S and the skin's number, A and the aura's, M and the colour of magic's: runtime/skins.h). (only ui.c includes it) */
 #include "../runtime/skins.h"
+#include "ui_items3d.h"
 static float n1(int x, int y) { uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u; h = (h ^ h >> 13) * 1274126177u; return (float)((h ^ h >> 16) & 0xFFFF) / 65535.f; }
 static float n2(float x, float y) {
     const float fx = floorf(x), fy = floorf(y);
@@ -11,6 +13,7 @@ static float n2(float x, float y) {
 }
 static float near0(float d, float w) { return d < 0 ? -d < w ? 1 + d / w : 0 : d < w ? 1 - d / w : 0; }
 static void glow(float *c, float r, float g, float b, float k) { if (k > 0) c[0] += r * k, c[1] += g * k, c[2] += b * k; }
+static float hue(int i, float at) { return .5f + .5f * cosf(6.28318f * (at + (i == 1 ? .67f : i == 2 ? .33f : 0))); }
 /* as runtime/gpu/aura.h draws it, with fewer streaks. x -1 to 1, y 0 at the feet to 1; c: light, and how much of what is behind it hides */
 static float lick(float x, float y, float t, float n, float v, float s) {
     const int d = (x >= 0 ? 37 : 0) + (int)(s * 10);
@@ -37,16 +40,73 @@ static void aura_at(int kind, float x, float y, float t, float c[4]) {
         c[i] = l->c[0][i] * out + v * e * thin * 1.25f + l->c[1][i] * near;
     }
     c[3] = e * (1 - .62f * deep) * thin * fminf(l->hide * 1.35f, .9f);
-    const float sx = x * 7 + 70, sy = y * 12 - t * 2.6f + 4000;
+    const float sx = x * 7 + 70, sy = y * 12 - t * 2.6f * (1 + l->drift) + 4000;
     if (l->motes > 0 && n1((int)sx + 50 * kind, (int)sy) > .7f) glow(c, l->c[2][0], l->c[2][1], l->c[2][2], near0(fabsf(sx - floorf(sx) - .5f) * 1.6f + fabsf(sy - floorf(sy) - .5f) * .8f, .24f) * l->motes);
     for (int i = 0; l->bolts > 0 && i < 4; i++) {
         const int z = (int)(t * 8 + (float)i * 3.7f);
         const float low = n1(i, z) * .55f, at = n1(z + 5, i) * 1.3f - .65f + (n2(y * 11 + (float)(z % 100) * 7, (float)i) - .5f) * .5f;
-        if (n1(z, i) > .45f && y > low && y < low + .34f) glow(c, .75f, .9f, 1, near0(x - at, .05f) * 1.6f * l->bolts);
+        const float w = l->own;
+        if (n1(z, i) > .45f && y > low && y < low + .34f) glow(c, .75f + (l->c[2][0] - .75f) * w, .9f + (l->c[2][1] - .9f) * w, 1 + (l->c[2][2] - 1) * w, near0(x - at, .05f) * 1.6f * l->bolts);
+    }
+    for (int i = 0; l->rings > 0 && i < 2; i++) {
+        const float w = y * 8.5f - t * 4.2f + (float)i * 3.14159f, b = x - (.5f - .3f * y) * sinf(w);
+        glow(c, l->c[2][0], l->c[2][1], l->c[2][2], (near0(b, .06f) + .3f * near0(b, .2f)) * (.55f + .45f * cosf(w)) * l->rings * clamp01(y * 9));
+    }
+    if (l->hue > 0) {
+        const float k = (c[0] + c[1] + c[2]) / 3, more = k > .85f ? (k - .85f) * .8f : 0;
+        for (int i = 0; i < 3; i++) c[i] = hue(i, y * .95f + x * .35f - t * .45f) * k * 1.55f + more;
     }
 }
-static void item_aura(int kind, int x0, int y0, int w, int h) {
-    enum { GW = 64, GH = 56 };
+/* a small picture of light, over what is there: its sides fade out */
+enum { GW = 64, GH = 56 };
+static void pour(const float g[GH][GW][4], int x0, int y0, int w, int h) {
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const float u = (float)x * (GW - 1.01f) / (float)w, v = (float)y * (GH - 1.01f) / (float)h, a = u - (float)(int)u, b = v - (float)(int)v;
+            const float (*p)[4] = &g[(int)v][(int)u], (*q)[4] = &g[(int)v + 1][(int)u];
+            float c[4];
+            for (int i = 0; i < 4; i++) c[i] = (p[0][i] * (1 - a) + p[1][i] * a) * (1 - b) + (q[0][i] * (1 - a) + q[1][i] * a) * b;
+            const int X = x0 + x, Y = y0 + y;
+            if (X < 0 || Y < 0 || X >= UI_W || Y >= UI_H) continue;
+            const float edge = clamp01((float)(x < w - 1 - x ? x : w - 1 - x) / 10) * clamp01((float)(y < h - 1 - y ? y : h - 1 - y) / 6);
+            uint8_t *o = (uint8_t *)&U[Y * UI_W + X];
+            for (int i = 0; i < 3; i++) { const float z = (float)o[i] * (1 - c[3] * edge) + c[i] * 255 * edge; o[i] = (uint8_t)(z > 255 ? 255 : z); }
+        }
+}
+/* a colour of magic: a wave of it leaving a ball. x and y 0 to 1 */
+static void magic_at_(int kind, float x, float y, float t, float c[4]) {
+    float edge[3], heart[3];
+    for (int i = 0; i < 3; i++) {
+        edge[i] = kind == MAGIC_RAINBOW ? hue(i, x * .8f - t * .6f) : k_magic[kind].edge[i];
+        heart[i] = k_magic[kind].heart[i];
+    }
+    const float dx = (x - .27f) * 1.14f, dy = y - .5f, d = sqrtf(dx * dx + dy * dy), a = n2(x * 9 - t * 9 + 5000, y * 7 + 30), pulse = 1 + .05f * sinf(t * 9);
+    const float ball = .20f * pulse + (a - .5f) * .03f, wide = x > .27f ? .115f * pulse + (a - .5f) * .06f + .05f * clamp01((x - .62f) * 2.6f) : 0;
+    const float in = fmaxf(clamp01((ball - d) * 9), wide > 0 ? clamp01((wide - fabsf(dy)) * 11) : 0);
+    const float off = fminf(fmaxf(d - ball, 0), wide > 0 ? fmaxf(fabsf(dy) - wide, 0) : 9), far = expf(-off * 13) * (.75f + .5f * n2(x * 6 - t * 6 + 3000, y * 14));
+    const float core = clamp01(in * 1.7f - .55f), rim = clamp01(in * 2.4f);
+    for (int i = 0; i < 3; i++) c[i] = (edge[i] * (far * (1 - rim) + rim * 1.05f)) * (1 - core) + heart[i] * core;
+    c[3] = clamp01(far * .45f + rim);
+    const float sx = x * 9 - t * 3.2f + 5000, sy = y * 8 + 50;                /* sparks that it leaves behind */
+    if (n1((int)sx, (int)sy + 90 * kind) > .74f) glow(c, heart[0], heart[1], heart[2], near0(fabsf(sx - floorf(sx) - .5f) * .7f + fabsf(sy - floorf(sy) - .5f) * 1.5f, .26f) * (1 - rim));
+    for (int i = 0; i < 2; i++) {                                             /* and lightning around the ball */
+        const int z = (int)(t * 9 + (float)i * 4.3f);
+        const float turn = atan2f(dy, dx) * 1.6f + (float)(z % 50), r = ball + .05f + (n2(turn * 3 + 400, (float)(z % 97)) - .5f) * .12f;
+        if (n1(z, i + 7) > .4f && n2(turn * .8f + 90, (float)i) > .45f) glow(c, heart[0], heart[1], heart[2], near0(d - r, .018f) * .9f);
+    }
+}
+static void item_magic(int kind, int x0, int y0, int w, int h) {
+    static float g[MAGICS + 1][GH][GW][4];
+    static uint32_t at[MAGICS + 1];
+    const uint32_t now = now_ms();
+    if (!at[kind] || now - at[kind] > 50) {
+        at[kind] = now;
+        for (int j = 0; j < GH; j++)
+            for (int i = 0; i < GW; i++) magic_at_(kind, (float)i / (GW - 1), (float)j / (GH - 1), (float)(now % 600000) * .001f, g[kind][j][i]);
+    }
+    pour(g[kind], x0, y0, w, h);
+}
+static void item_aura(int kind, int x0, int y0, int w, int h, int focus) {
     static float g[AURAS + 1][GH][GW][4];
     static uint32_t at[AURAS + 1];
     if (kind < 1 || kind > AURAS) return;
@@ -56,18 +116,8 @@ static void item_aura(int kind, int x0, int y0, int w, int h) {
         for (int j = 0; j < GH; j++)
             for (int i = 0; i < GW; i++) aura_at(kind, ((float)i / (GW - 1) * 2 - 1) * 1.02f, 1 - (float)j / (GH - 1), (float)(now % 600000) * .001f, g[kind][j][i]);
     }
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) {
-            const float u = (float)x * (GW - 1.01f) / (float)w, v = (float)y * (GH - 1.01f) / (float)h, a = u - (float)(int)u, b = v - (float)(int)v;
-            const float (*p)[4] = &g[kind][(int)v][(int)u], (*q)[4] = &g[kind][(int)v + 1][(int)u];
-            float c[4];
-            for (int i = 0; i < 4; i++) c[i] = (p[0][i] * (1 - a) + p[1][i] * a) * (1 - b) + (q[0][i] * (1 - a) + q[1][i] * a) * b;
-            const int X = x0 + x, Y = y0 + y;
-            if (X < 0 || Y < 0 || X >= UI_W || Y >= UI_H) continue;
-            const float edge = clamp01((float)(x < w - 1 - x ? x : w - 1 - x) / 10) * clamp01((float)(y < h - 1 - y ? y : h - 1 - y) / 6);
-            uint8_t *o = (uint8_t *)&U[Y * UI_W + X];
-            for (int i = 0; i < 3; i++) { const float z = (float)o[i] * (1 - c[3] * edge) + c[i] * 255 * edge; o[i] = (uint8_t)(z > 255 ? 255 : z); }
-        }
+    pour(g[kind], x0, y0, w, h);
+    if (item_fighter(0, x0, y0, w, h, focus, k_aura[kind].c[1], .17f)) return;
     const float cx = (float)(x0 + w / 2), by = (float)(y0 + h), s = (float)h / 142;       /* the shadow of a fighter */
     static const float body[13][2] = {{-.34f, -.62f}, {.34f, -.62f}, {.62f, -.2f}, {.46f, -.08f}, {.26f, -.34f}, {.24f, .12f}, {.42f, 1}, {.16f, 1}, {0, .34f}, {-.16f, 1}, {-.42f, 1}, {-.24f, .12f}, {-.26f, -.34f}};
     static const float arm[4][2] = {{-.34f, -.62f}, {-.62f, -.2f}, {-.46f, -.08f}, {-.2f, -.4f}};
@@ -75,11 +125,49 @@ static void item_aura(int kind, int x0, int y0, int w, int h) {
     poly(body, 13, cx, by - 48 * s, 44 * s, ink), poly(arm, 4, cx, by - 48 * s, 44 * s, ink);
     disc(cx, by - 86 * s, 11 * s, ink, ink, 0, 0);
 }
-static void item_skin(int skin, int x0, int y0, int w, int h) {
+/* the driving lesson's: him in those clothes, down to the belt */
+static void item_lesson(int skin, int x0, int y0, int w, int h) {
+    const int post = skin == SKIN_POSTBOY;
+    const float cx = (float)(x0 + w / 2), cy = (float)(y0 + h / 2 - 10);
+    const uint32_t dark = RGB(20, 18, 32), cloth = post ? RGB(252, 200, 28) : RGB(222, 58, 34), skin_c = post ? RGB(126, 172, 58) : RGB(244, 196, 150), sleeve = post ? RGB(148, 70, 184) : skin_c;
+    for (int d = -1; d <= 1; d += 2) {                                  /* arms, and the sleeves over them */
+        box((int)cx + d * 47 - 9, (int)cy + 34, 18, 38, 8, sleeve, mix(sleeve, dark, 60), 255, dark, 1.5f);
+        const float p[4][2] = {{(float)d * .5f, .40f}, {(float)d * .92f, .56f}, {(float)d * 1.06f, 1.02f}, {(float)d * .60f, 1.06f}};
+        poly(p, 4, cx, cy, 56, mix(cloth, dark, 40));
+    }
+    box((int)cx - 36, (int)cy + 66, 72, 16, 4, RGB(76, 124, 176), RGB(52, 86, 130), 255, dark, 1.5f);          /* jeans */
+    box((int)cx - 38, (int)cy + 20, 76, 50, 12, cloth, mix(cloth, dark, 45), 255, dark, 2);
+    if (post) {
+        box((int)cx - 19, (int)cy + 18, 38, 13, 6, skin_c, skin_c, 255, RGB(148, 70, 184), 3);
+        text(cx, cy + 47, "POSTBOY", 9, RGB(170, 180, 255), MID, 62);
+        for (int d = -1; d <= 1; d += 2) { const float p[3][2] = {{(float)d * .6f, .30f}, {(float)d * 1.35f, -.35f}, {(float)d * .7f, -.12f}}; poly(p, 3, cx, cy, 30, skin_c); }
+        const float brim[4][2] = {{.55f, -.60f}, {1.75f, -.42f}, {1.72f, -.24f}, {.55f, -.16f}};
+        poly(brim, 4, cx, cy, 28, RGB(244, 116, 32));
+        disc(cx, cy, 24, skin_c, mix(skin_c, dark, 60), dark, 1.5f);
+        const float cap[9][2] = {{-1, -.12f}, {-.96f, -.55f}, {-.66f, -.95f}, {-.22f, -1.14f}, {.22f, -1.14f}, {.66f, -.95f}, {.96f, -.55f}, {1, -.12f}, {0, -.26f}};
+        poly(cap, 9, cx, cy, 27, RGB(92, 124, 212));
+        disc(cx - 9, cy - 17, 2, C_WHITE, C_WHITE, 0, 0);
+        disc(cx + 9, cy - 17, 2, C_WHITE, C_WHITE, 0, 0);
+    } else {
+        static const float spot[9][2] = {{-28, 32}, {-15, 48}, {-30, 56}, {14, 40}, {28, 34}, {25, 55}, {11, 60}, {-22, 40}, {30, 45}};
+        static const float mark[3][2] = {{-.5f, .5f}, {.1f, -.6f}, {.6f, .3f}}, neck[3][2] = {{-1, 0}, {1, 0}, {0, 1.5f}}, vest[3][2] = {{-.6f, .6f}, {.6f, .6f}, {0, 1.5f}};
+        static const float hair[11][2] = {{-.62f, .5f}, {-1, 0}, {-.62f, -.1f}, {-.75f, -.75f}, {-.25f, -.5f}, {.05f, -1}, {.3f, -.52f}, {.8f, -.7f}, {.6f, -.06f}, {.95f, .1f}, {.6f, .5f}};
+        for (int i = 0; i < 9; i++) poly(mark, 3, cx + spot[i][0], cy + spot[i][1], 7, RGB(122, 66, 30));
+        poly(neck, 3, cx, cy + 20, 16, skin_c);
+        poly(vest, 3, cx, cy + 20, 16, C_WHITE);
+        for (int i = 0; i < 2; i++) disc(cx, cy + 52 + 10 * (float)i, 2.2f, C_WHITE, C_WHITE, dark, .8f);
+        poly(hair, 11, cx, cy - 8, 42, dark);
+        disc(cx, cy, 22, skin_c, RGB(214, 150, 108), dark, 1.5f);
+    }
+}
+static int item_skin(int skin, int x0, int y0, int w, int h, int focus) {
     static const uint32_t form[SKINS + 1][6][2] = {{{0}}, {{RGB(53, 53, 74), RGB(224, 168, 40)}, {RGB(106, 48, 56), RGB(255, 200, 96)}, {RGB(53, 53, 74), RGB(255, 208, 64)}, {RGB(42, 42, 82), RGB(255, 224, 112)}, {RGB(74, 42, 16), RGB(255, 224, 112)}, {RGB(32, 32, 40), RGB(138, 20, 32)}},
         {{RGB(250, 250, 255), RGB(250, 135, 45)}, {RGB(255, 190, 170), RGB(208, 40, 48)}, {RGB(58, 120, 240), RGB(255, 204, 60)}, {RGB(82, 56, 168), RGB(60, 228, 244)}, {RGB(255, 207, 72), RGB(250, 246, 236)}, {RGB(62, 62, 74), RGB(200, 32, 44)}},
         {{RGB(250, 250, 255), RGB(250, 135, 45)}, {RGB(255, 190, 170), RGB(208, 40, 48)}, {RGB(58, 120, 240), RGB(255, 204, 60)}, {RGB(82, 56, 168), RGB(60, 228, 244)}, {RGB(56, 42, 48), RGB(255, 190, 48)}, {RGB(40, 28, 44), RGB(184, 28, 48)}}};
-    if (skin < 1 || skin > SKINS) return;
+    if (skin < 1 || skin > SKINS) return 0;
+    if (item_fighter(skin, x0, y0, w, h, focus, NULL, 0)) return 1;
+    if (skin > SKIN_POSTBOY) return 0;
+    if (skin >= SKIN_DRIVER) { item_lesson(skin, x0, y0, w, h); return 1; }
     const int at = (int)(now_ms() / 1300 % 6);                          /* one form after another */
     const uint32_t a = form[skin][at][0], b = form[skin][at][1], dark = RGB(20, 18, 32);
     const float cx = (float)(x0 + w / 2), cy = (float)(y0 + h / 2 - 16);
@@ -104,11 +192,13 @@ static void item_skin(int skin, int x0, int y0, int w, int h) {
         if (skin == SKIN_DEMON) box((int)cx - 23, (int)cy - 5, 46, 11, 5, at == 4 ? RGB(255, 190, 60) : RGB(255, 70, 80), b, 235, dark, 1);
     }
     for (int i = 0; i < 6; i++) disc((float)(x0 + w / 2 - 50 + i * 20), (float)(y0 + h - 12), i == at ? 8.f : 6.f, form[skin][i][0], form[skin][i][1], i == at ? C_WHITE : dark, 1.5f);
+    return 1;
 }
 /* 0: one this game does not know yet */
-static int item_picture(const char *icon, int x, int y, int w, int h) {
+static int item_picture(const char *icon, int x, int y, int w, int h, int focus) {
     const int n = atoi(icon + (icon[0] != 0));
-    if (icon[0] == 'A' && n > 0 && n <= AURAS) { item_aura(n, x, y, w, h); return 1; }
-    if (icon[0] == 'S' && n > 0 && n <= SKINS) { item_skin(n, x, y, w, h); return 1; }
+    if (icon[0] == 'A' && n > 0 && n <= AURAS) { item_aura(n, x, y, w, h, focus); return 1; }
+    if (icon[0] == 'M' && n > 0 && n <= MAGICS) { item_magic(n, x, y, w, h); return 1; }
+    if (icon[0] == 'S' && n > 0 && n <= SKINS) return item_skin(n, x, y, w, h, focus);
     return 0;
 }

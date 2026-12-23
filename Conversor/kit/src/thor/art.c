@@ -134,7 +134,7 @@ static uint32_t color(const uint8_t *p) {   /* the PS2's alpha: 128 is solid */
     uint32_t a = p[3] >= 128 ? 255 : (uint32_t)p[3] * 255 / 128;
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | a << 24;
 }
-static Img *decode(const uint8_t *b, uint32_t n, uint32_t index) {
+Img *art_decode(const uint8_t *b, uint32_t n, uint32_t index) {
     if (n < 0x20 || memcmp(b, "#AMT", 4)) return NULL;
     uint32_t cnt = u32(b + 16), tab = u32(b + 20);
     if (index >= cnt || tab > n || (uint64_t)tab + 4ull * cnt > n) return NULL;
@@ -159,6 +159,14 @@ static Img *decode(const uint8_t *b, uint32_t n, uint32_t index) {
     if (odd) art_restore(o->px, pal, (int)w, (int)h);
     return o;
 }
+uint8_t *art_file(int afs, int file, uint32_t *n) {
+    uint8_t e[8];
+    if (s_fd < 0 || !rd(e, 8, s_afs[afs]) || memcmp(e, "AFS", 4) || (uint32_t)file >= u32(e + 4) || !rd(e, 8, s_afs[afs] + 8 + 8 * (uint64_t)file)) return NULL;
+    *n = u32(e + 4);
+    uint8_t *b = *n >= 32 && *n <= 8u << 20 ? malloc(*n) : NULL;
+    if (b && !rd(b, *n, s_afs[afs] + u32(e))) { free(b); b = NULL; }
+    return b;
+}
 Img *art_load(int afs, int file, int sub, int index) {
     uint8_t e[8];
     if (s_fd < 0 || !rd(e, 8, s_afs[afs]) || memcmp(e, "AFS", 4) || (uint32_t)file >= u32(e + 4) || !rd(e, 8, s_afs[afs] + 8 + 8 * (uint64_t)file)) return NULL;
@@ -173,7 +181,7 @@ Img *art_load(int afs, int file, int sub, int index) {
     }
     if (n < 0x60 || n > 8u << 20) return NULL;
     uint8_t *b = malloc(n);
-    Img *o = b && rd(b, n, at) ? decode(b, n, (uint32_t)index) : NULL;
+    Img *o = b && rd(b, n, at) ? art_decode(b, n, (uint32_t)index) : NULL;
     free(b);
     return o;
 }

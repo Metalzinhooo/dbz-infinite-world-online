@@ -1542,7 +1542,7 @@ static int pool_alloc(uint32_t len, uint32_t *off) {
 typedef struct { uint32_t seq, dbp, dbw, dpsm, x, y, w, h; uint64_t hash; } UpRec;
 #define UPLOG 2048
 static UpRec sUpLog[UPLOG];
-static struct { uint32_t seq; uint16_t fmt, w, h; } sCorner[16384];   /* (by block: the picture uploaded from its corner there) */
+static struct { uint64_t hash; uint32_t seq; uint16_t fmt, w, h; } sCorner[16384];   /* (by block: the picture uploaded from its corner there) */
 /* sBlockId: what each block holds: (upload bytes' hash, upload geometry); 0: unknown */
 
 uint32_t gGsIdFailX, gGsIdFailY, gGsIdFailBlk;   /* (debugging: where a texture stopped being known) */
@@ -1713,6 +1713,7 @@ static int upload_record(uint32_t dbp, uint32_t dbw, uint32_t dpsm, uint32_t x, 
     if (x == 0 && y == 0) {   /* (a picture from its corner: its size kept by its first block, for as long as that block is its) */
         uint32_t b = dbp & 0x3FFF;
         sCorner[b].seq = seq;
+        sCorner[b].hash = hash;
         sCorner[b].fmt = (uint16_t)(dbw | dpsm << 8);
         sCorner[b].w = (uint16_t)w;
         sCorner[b].h = (uint16_t)h;
@@ -1788,9 +1789,8 @@ int Gs_TextureUploadSize(uint64_t t0, uint32_t *w, uint32_t *h) {
 uint64_t Gs_TextureUploadHash(uint64_t t0) {
     uint32_t tbp = t0 & 0x3FFF, tbw = (t0 >> 14) & 0x3F, psm = (t0 >> 20) & 0x3F;
     uint32_t seq = sBlockWriter[tbp & 0x3FFF];
-    const UpRec *r = &sUpLog[seq % UPLOG];
-    if (seq && r->seq == seq && r->dbp == tbp && r->dbw == tbw && r->dpsm == psm && r->x == 0 && r->y == 0)
-        return r->hash;
+    /* (as its size: not by the log, that forgets a picture not sent again for long, and a skin's cloth lost its paint for a frame) */
+    if (seq && sCorner[tbp].seq == seq && sCorner[tbp].fmt == (uint16_t)(tbw | psm << 8)) return sCorner[tbp].hash;
     return 0;
 }
 
@@ -2369,7 +2369,8 @@ static void reg_write(uint32_t addr, uint64_t d) {
     case 0x18: case 0x19: gs.xyoffset[addr - 0x18] = d; break;
     case 0x1A: gs.prmodecont = d; prim_update(); break;
     case 0x1B: gs.prmode = d; prim_update(); break;
-    case 0x3B: SETR(gs.texa, (d & ~0x7FFF0000ull) | (gs.texa & 0x7FFF0000ull)); break;   /* (bits 16-30: 0x7D's) */
+    case 0x3B: SETR(gs.texa, (d & ~0xFF007FFF0000ull) | (gs.texa & 0xFF007FFF0000ull)); break;   /* (bits 16-30: 0x7D's; 40-47: 0x7E's) */
+    case 0x7E: SETRI(0x3B, gs.texa, (gs.texa & ~0xFF0000000000ull) | (d & 0xFF) << 40); break;   /* not a GS register: the colour an energy attack is drawn in (tasks.c; k_magic, skins.h) */
     case 0x7D: SETRI(0x3B, gs.texa, (gs.texa & ~0x7FFF0000ull) | (d & 0x7FFF) << 16); break;   /* not a GS register: the skin the textures are read for (skins3d.c) */
     case 0x7C: if (sGpu) { extern void GsGpu_Aura(uint32_t n); GsGpu_Aura((uint32_t)d); } break;   /* nor this: an aura here (aura.h) */
     case 0x40: case 0x41: SETR(gs.scissor[addr - 0x40], d); break;

@@ -9,6 +9,7 @@ import struct
 import time
 
 import decisao
+from comandos import Reader
 from decisao import CHANGE, REMATCH, Vote
 from rede import CHUNK
 
@@ -75,7 +76,10 @@ class Match:
         self.away, self.away_total, self.tasks = [0, 0], [0, 0], [None, None]
         self.chunks, self.spec_n, self.spec_prev, self.spec_buf = [], 0, [NONE_PAD, NONE_PAD], bytearray()
         self.hello, self.watchers, self.ended = b'', set(), 0
+        self.readers, self.read_n, self.caught = [Reader(), Reader()], 0, -1   # (comandos.py: o que cada lado aperta nesta luta)
         self.looks = [server.bank.shop.look(p.pid) for p in players]   # (o traje e a aura de cada conta: daqui, nunca do que um jogo diz)
+        self.magics = [server.bank.shop.magic(p.pid) for p in players]  # (a cor das magias de cada um)
+        self.skins = [server.bank.shop.skins(p.pid) for p in players]  # (os trajes que cada conta tem: os dois jogos trocam por eles na escolha)
         server.matches[self.mid] = self
         for p in players:
             p.match = self
@@ -123,7 +127,7 @@ class Match:
         elif self.away[side]:
             self.back(side)
         self.heard[side] = time.monotonic()
-        conn.write(b'START\n')
+        conn.write(b'SKINS %d %d\nMAGIC %d %d\nSTART\n' % (*self.skins, *self.magics))
         if self.decided:                                          # (pode nao ter chegado)
             conn.write(self.decided)
         await conn.drain()
@@ -231,6 +235,8 @@ class Match:
         elif kind == FIGHT and len(p) == 8:
             _, *chars = struct.unpack('<Ihh', p)
             if side == 0 or not self.fight_at:
+                if not self.fight_at:
+                    self.readers = [Reader(), Reader()]
                 self.chars, self.fight_at = chars, time.monotonic()
                 self.s.touched(self)
         elif kind == RESULT:
@@ -278,6 +284,8 @@ class Match:
         k, self.settled = self.settled, self.settled + 1
         self.final = (winner, reason)
         self.s.record(self, k, winner, reason, (c0, c1), steps, left)
+        self.s.watch.keep(self, k, self.readers)
+        self.readers = [Reader(), Reader()]
         self.fight_at, self.fighting = 0, not (self.one_fight or self.votes)
         self.s.touched(self)
         if self.votes and left < 0 and not self.over:
@@ -351,6 +359,8 @@ class Match:
             self.finish(-1, 'demora')
 
     def diverged(self):
+        if self.fight_at:
+            self.s.watch.split(self, self.settled, self.readers)
         if self.kind == 'R' and self.fighting:
             bank, pids = self.s.bank, [p.pid for p in self.players]
             had = [bank.disputes(p) for p in pids]
@@ -439,11 +449,17 @@ class Match:
     def record(self):
         """Os passos de que ja ha os dois controles."""
         (one, two), (pa, pb), most = self.pads, self.spec_prev, self.s.cfg['espectadores']['max_passos']
-        n = min(len(one), len(two))
+        n, reading, banned = min(len(one), len(two)), self.fight_at, self.s.watch.banned
         for a, b in zip(one[:n], two[:n]):
-            if self.spec_n >= most:
-                break
             flags = (a != pa) | (b != pb) << 1
+            if flags and reading:
+                for i, p in ((0, a), (1, b)):
+                    if flags >> i & 1 and self.readers[i].pad(self.read_n, p, banned):
+                        self.used(i, banned)
+            self.read_n += 1
+            if self.spec_n >= most:
+                pa, pb = a, b
+                continue
             self.spec_buf.append(flags)
             if flags & 1:
                 self.spec_buf += a
@@ -455,6 +471,24 @@ class Match:
                 self.flush()
         self.spec_prev = [pa, pb]
         del one[:n], two[:n]
+
+    def used(self, side, banned):
+        """Um botao proibido, durante a luta. Se a regra acaba com a luta, e fora daqui: a leitura termina antes."""
+        w = self.s.watch
+        if w.action != 'avisa' and self.caught < 0 and self.readers[side].uses(banned) >= w.times:
+            self.caught = side
+            asyncio.get_running_loop().call_soon(self.stop, side)
+
+    def stop(self, side):
+        if self.over or not self.fighting:
+            return
+        log.info('partida %s: %s usou um botao proibido', self.mid, self.players[side].name)
+        if self.s.watch.action == 'perde':
+            self.votes, self.one_fight = False, True              # (sem o menu de revanche: a partida acaba aqui)
+            self.settle((0, max(1, self.readers[side].step), 0, 0, 0, *self.chars, 1 - side, 0, 0), 'comando')
+        else:
+            self.s.watch.keep(self, self.settled, self.readers)
+        self.finish(-1, 'comando')
 
     def flush(self):
         n = self.spec_n % BATCH or BATCH

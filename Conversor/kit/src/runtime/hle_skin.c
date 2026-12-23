@@ -673,6 +673,8 @@ static void skin_run_jobs(uint8_t *m) {
 void pose_node(int at, int parent, const float M[16]);
 void pose_probe(uint32_t out);
 int pose_begin(const uint8_t *m, uint32_t gp, uint32_t who);
+int pose_begin_wheel(const uint8_t *m, uint32_t shown);
+extern uint32_t g_wheel;             /* (ux.c) the model shown on the fighters' wheel, while it is being moved */
 void pose_end(const uint8_t *m);
 static int s_pose, s_pose_n, s_pose_up;
 
@@ -784,7 +786,7 @@ static void native(CPU *restrict c, uint8_t *restrict m) {
     for (int i = 0; i < 4; i++)
         M.c[i] = VLD(&c->vf[28 + i]);
     uint32_t s0 = c->r[16].w[0];
-    s_pose = c->r[18].w[0] && c->r[18].w[0] == c->r[20].w[0] && pose_begin(m, c->r[28].w[0], c->r[18].w[0]);
+    s_pose = g_wheel ? pose_begin_wheel(m, g_wheel) : c->r[18].w[0] && c->r[18].w[0] == c->r[20].w[0] && pose_begin(m, c->r[28].w[0], c->r[18].w[0]);
     s_pose_n = 0;
     s_pose_up = -1;
     static int parchk = -1;

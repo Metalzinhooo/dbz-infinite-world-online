@@ -28,25 +28,39 @@ final class Home extends FrameLayout {
         this.a = a;
         k = new Look(a);
         p = a.prefs();
-        setBackgroundColor(Look.BACK);
-        LinearLayout all = k.box(true), side = k.box(false);
-        side.setBackgroundColor(Look.SIDE);
-        side.setGravity(Gravity.CENTER_HORIZONTAL);
-        side.setPadding(k.px(6), k.px(12), k.px(6), k.px(8));
-        side.addView(new Look.Art(a, Look.Art.BALL, 0), k.at(k.px(44), k.px(44), 0, 0, 0));
+        addView(new Look.Frame(k, 44), Look.whole());
+        LinearLayout all = k.box(false), bar = k.box(true), in = k.box(false), strip = k.box(true);
+        all.setPadding(k.px(6), 0, k.px(6), k.px(6));
+        bar.setPadding(k.px(8), 0, k.px(8), 0);
+        bar.addView(new Look.Art(a, Look.Art.BALL, 0), k.at(k.px(32), k.px(32), 0, 0, 0));
+        bar.addView(k.title("INFINITE WORLD", 19, Look.TEXT), k.at(-2, -2, 0, 9, 0));
+        bar.addView(k.title("ONLINE", 19, Look.HOT), k.at(-2, -2, 0, 7, 0));
+        in.setBackground(Look.shape(new int[] {Look.BACK, Look.BACK2}, k.px(13), 0xFF60220A, k.px(2)));
+        in.setPadding(k.px(10), k.px(8), k.px(10), k.px(2));
+        LinearLayout to = k.box(true);
+        to.setBackground(Look.shape(Look.SIDE, k.px(11), Look.EDGE, k.px(1.5f)));
+        to.setPadding(k.px(3), k.px(3), k.px(3), k.px(3));
         for (int i = 0; i < NAMES.length; i++) {
             final int n = i;
-            LinearLayout t = tabs[i] = k.box(false);
+            LinearLayout t = tabs[i] = k.box(true);
             t.setGravity(Gravity.CENTER);
-            t.addView(new Look.Art(a, ICONS[i], Look.DIM), k.at(k.px(22), k.px(22), 0, 0, 0));
-            t.addView(k.text(NAMES[i], 11.5f, Look.DIM, true), k.at(-2, -2, 0, 0, 3));
+            t.setPadding(k.px(13), 0, k.px(14), 0);
+            t.setMinimumHeight(k.px(38));
+            t.addView(new Look.Art(a, ICONS[i], Look.DIM), k.at(k.px(18), k.px(18), 0, 0, 0));
+            t.addView(k.text(NAMES[i], 14, Look.DIM, true), k.at(-2, -2, 0, 7, 0));
             t.setContentDescription(NAMES[i]);
+            t.setFocusable(true);
             t.setOnClickListener(v -> show(n));
-            side.addView(t, k.at(k.px(76), 0, 1, 0, 6));
+            to.addView(t, k.at(-2, -2, 0, i > 0 ? 3 : 0, 0));
         }
+        strip.addView(to);
+        strip.addView(new View(a), k.at(0, 1, 1, 0, 0));
+        strip.addView(k.seven(20), k.at(-2, -2, 0, 10, 0));
         page = new FrameLayout(a);
-        all.addView(side, k.at(k.px(88), -1, 0, 0, 0));
-        all.addView(page, k.at(0, -1, 1, 0, 0));
+        in.addView(strip, k.at(-1, -2, 0, 0, 0));
+        in.addView(page, k.at(-1, 0, 1, 0, 7));
+        all.addView(bar, k.at(-1, k.px(44), 0, 0, 0));
+        all.addView(in, k.at(-1, 0, 1, 0, 0));
         addView(all, Look.whole());
         show(0);
     }
@@ -56,8 +70,9 @@ final class Home extends FrameLayout {
         now = n;
         for (int i = 0; i < tabs.length; i++) {
             boolean on = i == n;
-            tabs[i].setBackground(on ? Look.shape(0xFF1B2450, k.px(12), 0xFF34427F, k.px(1)) : Look.shape(0, k.px(12), 0, 0));
-            ((Look.Art) tabs[i].getChildAt(0)).tint(on ? Look.HOT : Look.DIM);
+            tabs[i].setBackground(on ? Look.shape(Look.BLUE, k.px(8), Look.HOT, k.px(1.5f)) : Look.shape(0, k.px(8), 0, 0));
+            tabs[i].setSelected(on);
+            ((Look.Art) tabs[i].getChildAt(0)).tint(on ? Look.TEXT : Look.DIM);
             ((TextView) tabs[i].getChildAt(1)).setTextColor(on ? Look.TEXT : Look.DIM);
         }
         page.removeAllViews();
@@ -72,61 +87,54 @@ final class Home extends FrameLayout {
     }
     private LinearLayout titled(String title, String what) {
         LinearLayout l = k.box(false);
-        l.setPadding(k.px(26), k.px(16), k.px(26), k.px(18));
-        l.addView(k.text(title, 25, Look.TEXT, true));
-        l.addView(k.text(what, 13, Look.DIM, false), k.at(-1, -2, 0, 0, 2));
+        l.setPadding(0, 0, 0, k.px(10));
+        l.addView(k.head(title, what, Look.SOFT, null), k.at(-1, -2, 0, 0, 0));
         return l;
     }
 
     /* ---- Jogar */
     private View first() {
-        FrameLayout f = new FrameLayout(a);
-        FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(k.px(250), k.px(250), Gravity.RIGHT | Gravity.TOP);
-        bp.setMargins(0, -k.px(26), -k.px(34), 0);
-        f.addView(new Look.Art(a, Look.Art.BALL, 0), bp);
         LinearLayout l = k.box(false);
-        l.setPadding(k.px(26), k.px(20), k.px(26), k.px(18));
-        l.addView(k.text("DRAGON BALL Z", 12, Look.HOT, true));
-        TextView t = k.text("Infinite World Online", 32, Look.TEXT, true);
-        t.setShadowLayer(k.px(6), 0, 0, Look.BACK);
-        l.addView(t);
+        l.setPadding(0, 0, 0, k.px(8));
         boolean disc = a.hasDisc();
-        TextView why = k.text(trouble != null ? trouble : disc ? "Vers\u00e3o " + a.version() + "." : "Falta a sua c\u00f3pia do jogo: um .iso da vers\u00e3o USA, na pasta Downloads.", 13.5f, trouble != null ? Look.RED : Look.DIM, false);
-        why.setShadowLayer(k.px(4), 0, 0, Look.BACK);
-        l.addView(why, k.at(-2, -2, 0, 0, 2));
+        final boolean old = !a.wanted.isEmpty();
+        l.addView(k.head(old ? "Saiu a vers\u00e3o " + a.wanted : "Dragon Ball Z", trouble != null ? trouble : old ? "Atualize para jogar online. Sem atualizar, o resto do jogo continua funcionando." : disc ? "Tudo pronto para lutar. Vers\u00e3o " + a.version() + "." : "Falta a sua c\u00f3pia do jogo: um .iso da vers\u00e3o USA, na pasta Downloads.",
+            trouble != null ? Look.RED : old ? Look.HOT : Look.SOFT, null), k.at(-1, -2, 0, 0, 0));
+        l.addView(new View(a), k.at(1, 0, 1, 0, 0));
         LinearLayout b = k.box(true);
+        b.addView(new Look.Art(a, Look.Art.BALL, 0), k.at(k.px(84), k.px(84), 0, 4, 0));
         TextView go = k.button(disc ? "JOGAR" : "ESCOLHER O .ISO", true, disc ? a::go : a::pick);
-        go.setTextSize(18);
-        go.setPadding(k.px(40), 0, k.px(40), 0);
-        go.setMinHeight(k.px(58));
-        b.addView(go);
-        b.addView(k.button("Editar bot\u00f5es", false, a::edit), k.at(-2, k.px(58), 0, 12, 0));
-        l.addView(b, k.at(-2, -2, 0, 0, 18));
+        go.setTextSize(22);
+        b.addView(go, k.at(0, k.px(62), 1, 16, 0));
+        b.addView(old ? k.button("Atualizar", false, a::news) : k.button("Editar bot\u00f5es", false, a::edit), k.at(-2, k.px(62), 0, 10, 0));
+        l.addView(b, k.at(-1, -2, 0, 0, 0));
         l.addView(new View(a), k.at(1, 0, 1, 0, 0));
         LinearLayout s = k.box(true);
+        s.setBackground(Look.shape(Look.PANEL, k.px(13), Look.EDGE, k.px(2)));
+        s.setPadding(k.px(6), k.px(6), k.px(6), k.px(6));
         server = cell(s, "SERVIDOR", "procurando\u2026", 0);
-        players = cell(s, "JOGADORES ONLINE", "\u2014", 10);
-        cell(s, "CONTA", a.account(), 10);
-        cell(s, "REPLAYS", String.valueOf(a.count("replays")), 10);
+        players = cell(s, "JOGADORES ONLINE", "\u2014", 5);
+        cell(s, "CONTA", a.account(), 5);
+        cell(s, "REPLAYS", String.valueOf(a.count("replays")), 5);
         l.addView(s, k.at(-1, -2, 0, 0, 0));
-        f.addView(l, Look.whole());
+        a.askVersion(() -> { if (now == 0) show(0); });
         a.askServer(r -> {                       /* (the page may have been left by then) */
             if (server == null) return;
             boolean up = r != null, fits = up && r[0] == a.proto();
-            server.setText(!up ? "fora do ar" : fits ? "no ar" : r[0] > a.proto() ? "atualize o jogo" : "em outra vers\u00e3o");
-            server.setTextColor(fits ? Look.GREEN : Look.RED);
+            server.setText(!up ? "fora do ar" : !a.wanted.isEmpty() ? "pede a " + a.wanted : fits ? "no ar" : r[0] > a.proto() ? "atualize o jogo" : "em outra vers\u00e3o");
+            server.setTextColor(fits && a.wanted.isEmpty() ? Look.GREEN : Look.RED);
             if (up) players.setText(String.valueOf(r[2]));
         });
-        return f;
+        return l;
     }
     private TextView cell(LinearLayout to, String name, String value, int left) {
         LinearLayout c = k.box(false);
-        c.setBackground(Look.shape(0xF0131A38, k.px(13), Look.EDGE, k.px(1)));
-        c.setPadding(k.px(14), k.px(9), k.px(14), k.px(10));
+        c.setBackground(Look.shape(Look.CELL, k.px(7), 0, 0));
+        c.setPadding(k.px(12), k.px(6), k.px(10), k.px(7));
         TextView v = k.text(value, 15, Look.TEXT, true);
         v.setSingleLine(true);
         c.addView(k.text(name, 10.5f, Look.MUTED, true));
-        c.addView(v, k.at(-2, -2, 0, 0, 1));
+        c.addView(v, k.at(-2, -2, 0, 0, 0));
         to.addView(c, k.at(0, -2, 1, left, 0));
         return v;
     }
@@ -140,7 +148,7 @@ final class Home extends FrameLayout {
             k.row("Transpar\u00eancia", "Quanto do jogo aparece atr\u00e1s dos bot\u00f5es.", pick(Pad.SEEN, 1, new String[] {"Nenhuma", "Normal", "Forte", "Escondidos"})),
             k.row("Nomes nos bot\u00f5es", "SOCO, CHUTE, KI e ESQUIVA embaixo dos desenhos.", flip(Pad.WORDS, true)),
             k.row("Vibrar ao tocar", "Um toque curto a cada bot\u00e3o apertado.", flip(Pad.BUZZ, true)),
-            k.row("Esconder ao usar um controle", "Os bot\u00f5es voltam quando voc\u00ea toca na tela.", flip(Pad.AWAY, true))), k.at(-1, -2, 0, 0, 14));
+            k.row("Esconder ao usar um controle", "Os bot\u00f5es voltam quando voc\u00ea toca na tela.", flip(Pad.AWAY, true))), k.at(-1, -2, 0, 0, 7));
         return l;
     }
     private View pick(String key, int first, String[] names) { return k.choice(names, p.getInt(key, first), i -> p.edit().putInt(key, i).apply()); }
@@ -152,9 +160,9 @@ final class Home extends FrameLayout {
         View[] rows = new View[Options.ALL.length];
         for (int i = 0; i < rows.length; i++) {
             final Options o = Options.ALL[i];
-            rows[i] = k.row(o.title, o.what, k.choice(o.names, o.now(a), n -> o.set(a, n)));
+            rows[i] = k.row(o.title, o.what, k.choice(o.names, o.now(a), n -> o.set(a, n)), o.names.length > 5);
         }
-        l.addView(k.card(rows), k.at(-1, -2, 0, 0, 14));
+        l.addView(k.card(rows), k.at(-1, -2, 0, 0, 7));
         return l;
     }
 
@@ -167,7 +175,7 @@ final class Home extends FrameLayout {
             k.row("Seu .iso", a.discName(), k.button(a.hasDisc() ? "Trocar" : "Escolher", false, a::pick)),
             k.row("Saves e replays", many(a.count("mc0"), "save", "saves") + " e " + many(a.count("replays"), "replay", "replays") + ". Desinstalar o app apaga tudo isso.", k.button("Onde ficam", false, () -> a.tell("Pasta dos dados", a.data().getPath() + "\n\nPelo cabo USB, o PC abre essa pasta: copie mc0 (saves) e replays para guardar."))),
             k.row("Conta", a.account().equals("nenhuma") ? "Voc\u00ea entra ou cria uma dentro do jogo." : a.account() + ". Para sair dela: no jogo, ONLINE, PLAYER PROFILE, LOG OUT.", null),
-            k.row("Novas vers\u00f5es", "Vers\u00e3o " + a.version() + ". O .apk novo \u00e9 gerado pelo launcher do PC.", k.button("Ver no GitHub", false, a::news))), k.at(-1, -2, 0, 0, 14));
+            k.row("Novas vers\u00f5es", "Vers\u00e3o " + a.version() + ". Atualize por onde instalou: o instalador do celular ou o launcher do PC.", k.button("Ver no GitHub", false, a::news))), k.at(-1, -2, 0, 0, 7));
         return l;
     }
 }

@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS rewards(player TEXT, season INT, title TEXT, PRIMARY 
 CREATE TABLE IF NOT EXISTS flags(player TEXT, kind TEXT, match TEXT, other TEXT, at INT);
 CREATE INDEX IF NOT EXISTS flags_p ON flags(player, kind, at);
 CREATE TABLE IF NOT EXISTS links(player TEXT, other TEXT, kind TEXT, PRIMARY KEY(player, other, kind));
+CREATE TABLE IF NOT EXISTS faces(player TEXT PRIMARY KEY, c INT NOT NULL);
 CREATE TABLE IF NOT EXISTS saves(player TEXT, name TEXT, data BLOB NOT NULL, at INT, PRIMARY KEY(player, name));
 CREATE TABLE IF NOT EXISTS thrones(lobby TEXT, station INT, player TEXT, wins INT DEFAULT 0, best INT DEFAULT 0, points INT DEFAULT 0,
   PRIMARY KEY(lobby, station, player));
@@ -335,6 +336,14 @@ class Bank:
         r = self.one('SELECT c, COUNT(*) AS n FROM (SELECT c0 AS c FROM matches WHERE p0=? AND winner>-2 UNION ALL SELECT c1 FROM matches WHERE p1=? AND winner>-2) '
                      'WHERE c>=0 GROUP BY c ORDER BY n DESC, c LIMIT 1', pid, pid)
         return (r['c'], r['n']) if r else (-1, 0)
+
+    def face(self, pid):
+        """O lutador que a pessoa pos no perfil; -1: nenhum ainda (o jogo mostra o mais usado)."""
+        r = self.one('SELECT c FROM faces WHERE player=?', pid)
+        return r['c'] if r else -1
+
+    def set_face(self, pid, c):
+        self.run('INSERT INTO faces VALUES(?,?) ON CONFLICT(player) DO UPDATE SET c=excluded.c', pid, c)
 
     def find(self, name, n=8):
         like = name.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'

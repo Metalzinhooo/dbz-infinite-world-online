@@ -196,15 +196,45 @@ static void hud_present(int w, int h) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 static volatile int s_ui_ready;
+#ifdef IW_ONLINE_MENU
+/* IW_MENU_PHOTO=file.bmp: the main menu once, after two seconds of it. The launcher asks for it, for its first page: the
+   picture comes from the player's own disc and stays on the player's own computer. */
+static void menu_photo(int w, int h) {
+    extern volatile uint32_t g_menu_draws;
+    static const char *to;
+    static int asked;
+    if (!asked) asked = 1, to = getenv("IW_MENU_PHOTO");
+    if (!to || !*to || g_menu_draws < 120 || w < 640 || abs(w * 9 - h * 16) > 32) return;
+    SDL_Surface *s = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ABGR8888), *t = NULL;
+    if (s) {
+        char tmp[1024];
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, s->pixels);
+        SDL_FlipSurface(s, SDL_FLIP_VERTICAL);
+        SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_NONE);
+        if ((t = SDL_CreateSurface(1280, 720, SDL_PIXELFORMAT_BGR24))) {
+            SDL_BlitSurfaceScaled(s, NULL, t, NULL, SDL_SCALEMODE_LINEAR);
+            snprintf(tmp, sizeof tmp, "%s.tmp", to);
+            if (SDL_SaveBMP(t, tmp)) SDL_RenamePath(tmp, to);
+            SDL_DestroySurface(t);
+        }
+        SDL_DestroySurface(s);
+    }
+    to = NULL;
+}
+#endif
 void plat_gl_present(int w, int h) {
     static int vsync = 1;
     if (vsync != g_cfg[CF_VSYNC]) vsync = g_cfg[CF_VSYNC], eglSwapInterval(s_dpy, vsync);
     s_presents++;
+#ifdef IW_ONLINE_MENU
+    if (!s_menu_ready && !ui_up()) menu_photo(w, h);
+#endif
     int menu = s_menu_ready, hud = s_hud_w > 0;
     if (hud) hud_present(w, h);
     if (menu) menu_present(w, h);
     menu |= hud;
-    if (ui_up() && s_ui_ready && eglMakeCurrent(s_dpy, s_surf, s_surf, s_menu_ctx)) ui_gl_draw(w, h), menu = 1;
+    if (ui_shown() && s_ui_ready && eglMakeCurrent(s_dpy, s_surf, s_surf, s_menu_ctx)) ui_gl_draw(w, h), menu = 1;
     if (s_shot_top) {
         SDL_Surface *s = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_ABGR8888);
         if (s) {
@@ -462,6 +492,7 @@ int plat_can(int what) {
     return what == 1 || what == 2 || what == 4;
 #endif
 }
+void plat_open_url(const char *url) { if (!SDL_OpenURL(url)) rt_log("browser: %s", SDL_GetError()); }
 void plat_restart(void) {
 #ifdef _WIN32
     wchar_t exe[1024], cmd[4096];
@@ -517,6 +548,7 @@ static void mouse_to(float x, float y, int down, int hit) {
     s_mouse_at = SDL_GetTicks();
     if (ui_up()) { ui_mouse(x * UI_W, y * UI_H, down); return; }
     if (!g_cfg[CF_MOUSE] || fighting()) return;
+    if (ui_corner_mouse(x, y, hit)) return;
     if (g_ux_menu43 || !iw_wide()) x = (x - .5f) * 4 / 3 + .5f;      /* (the menus in 4:3) */
     const int own = ui_game_exact();                     /* (a menu of the port's asks for it itself) */
     ui_game_point(x, y, hit && own);
@@ -598,7 +630,7 @@ static void window_step(void) {
     int type = g_ses_typing || ui_typing();
     if (type != typing) { typing = type; if (type) SDL_StartTextInput(s_top); else SDL_StopTextInput(s_top); }
     if (ui_tick()) s_ui_fresh = s_ui_ready = 1;
-    else if (!ui_up()) s_ui_ready = 0;
+    else if (!ui_shown()) s_ui_ready = 0;
 }
 
 /* ------------------------------------------------------------------ the game's thread */

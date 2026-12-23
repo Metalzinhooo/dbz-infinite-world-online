@@ -72,6 +72,24 @@ final class Net {
 
     /** what a server says of itself (Servidor/salas.py: STATUS), null: it does not answer */
     static long[] status(String at) {
+        String[] w = ask(at, "STATUS\n");
+        if (w == null || !w[0].equals("STATUS") || w.length < 9) return null;
+        long[] r = new long[w.length - 1];
+        try { for (int i = 0; i < r.length; i++) r[i] = Long.parseLong(w[i + 1]); } catch (NumberFormatException e) { return null; }
+        return r;
+    }
+    /** the version the server takes online, when it is not this one; "": this will do, or it does not say */
+    static String wanted(String at, String mine) {
+        String[] w = ask(at, "LATEST\n");
+        return w != null && w.length > 2 && w[0].equals("LATEST") && w[2].equals("1") && number(w[1]) > number(mine) ? w[1] : "";
+    }
+    private static long number(String v) {
+        long n = 0;
+        String[] p = v.split("\\.");
+        try { for (int i = 0; i < 3; i++) n = n * 1000 + (i < p.length ? Integer.parseInt(p[i]) : 0); } catch (NumberFormatException e) { return 0; }
+        return n;
+    }
+    private static String[] ask(String at, String what) {
         try {
             ParcelFileDescriptor f = null;
             Socket plain = null;
@@ -90,16 +108,12 @@ final class Net {
             late.start();
             OutputStream out = f != null ? new FileOutputStream(f.getFileDescriptor()) : plain.getOutputStream();
             java.io.InputStream in = f != null ? new FileInputStream(f.getFileDescriptor()) : plain.getInputStream();
-            out.write("STATUS\n".getBytes("US-ASCII"));
+            out.write(what.getBytes("US-ASCII"));
             StringBuilder b = new StringBuilder();
             for (int c; (c = in.read()) > 0 && c != '\n' && b.length() < 200;) b.append((char) c);
             late.interrupt();
             close(end);
-            String[] w = b.toString().trim().split(" ");
-            if (!w[0].equals("STATUS") || w.length < 9) return null;
-            long[] r = new long[w.length - 1];
-            for (int i = 0; i < r.length; i++) r[i] = Long.parseLong(w[i + 1]);
-            return r;
+            return b.toString().trim().split(" ");
         } catch (Exception e) { Log.w(TAG, "online: " + e); return null; }
     }
 

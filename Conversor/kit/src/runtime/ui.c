@@ -24,8 +24,8 @@
 #include "rt.h"
 #include "ui_draw.h"
 #include "emblems.h"
+#include "discord.h"
 
-Img *panel_portrait(int id, int tall);          /* panel.c */
 int ux_menus(void);                              /* runtime/ux.c */
 int ux_hud(void);
 void ux_set_menus(int v);
@@ -132,12 +132,13 @@ static void frame(int room) {
         for (int y = 0; y < PH - 24; y++)
             for (int x = 0; x < PW - 24; x++) dot(PX + 12 + x, PY + 12 + y, s_room->px[y * s_room->h / (PH - 24) * s_room->w + x * s_room->w / (PW - 24)], 60);
 }
+static int s_confirm;                                    /* a question is up */
 /* the tabs along the top; L1 and R1 turn them */
 static int tabs(const char *const *name, int n, int at, int x, int w) {
     int each = w / n, was = at;
     box(x - 6, Y0 - 6, w + 6, 52, 8, C_CELL, C_CELL, 255, 0, 0);
     for (int i = 0; i < n; i++) if (button(10 + i, x + i * each, Y0, each - 6, 40, name[i], i == at, 1)) at = i;
-    if (s_turn) at = (at + s_turn + n) % n;
+    if (s_turn && !s_confirm) at = (at + s_turn + n) % n;
     if (at != was) s_aim = 1;
     return at;
 }
@@ -154,7 +155,6 @@ static char s_who[12], s_ask_who[12];
 static int s_tab, s_main;                                /* s_main: opened from the main menu, where the game can be asked for its own screens */
 static struct { int on, in; } s_grab;                    /* a key or button asked for: on 1 a key, 2 a button; in: for what */
 static struct { int on, max, raw; char t[40]; } s_edit;  /* on: 1 being written, 2 done; raw: as typed (a password) */
-static int s_confirm;
 
 /* ---- settings */
 typedef struct { int key; const char *name, *help; const char *v[6]; } Set;
@@ -348,7 +348,7 @@ static void hear(void) {
     static const struct { const char *word, *say; } no[] = {
         {"COINS", "You don't have enough Zeni."}, {"PRICE", "The price has changed. Look again."}, {"OWNED", "This is already yours."}, {"TAKENTODAY", "You already took today's gift. Come back tomorrow!"},
         {"NOTYET", "Not finished yet."}, {"CLAIMED", "You already took this one."}, {"NOTYOURS", "You don't have this one."}, {"GONE", "It is not there anymore."}, {"SPAM", "Slow down a little!"},
-        {"CODEUSED", "You already used this code."}, {"CODEOVER", "This code has run out."}, {"CODEWAIT", "Too many wrong codes. Try again later."}, {"CODE", "That code doesn't exist or has expired."}};
+        {"REPORTED", "You already reported them today."}, {"REPORTS", "That's enough reports for today."}, {"CODEUSED", "You already used this code."}, {"CODEOVER", "This code has run out."}, {"CODEWAIT", "Too many wrong codes. Try again later."}, {"CODE", "That code doesn't exist or has expired."}};
     char l[64];
     while (ses_said_ui(l, sizeof l)) {
         if (!strncmp(l, "OK DAILY ", 9) || !strncmp(l, "OK CLAIM ", 9)) note(0, fmt("+%s Zeni!", money(atoi(l + 9)))), again(SES_GOALS), again(SES_SHOP);
@@ -359,7 +359,9 @@ static void hear(void) {
             note(0, name[0] ? fmt(T("You got: %s!"), T(name)) : fmt("+%s Zeni!", money(atoi(l + 8)))), again(SES_GOALS), again(SES_SHOP);
         }
         else if (!strncmp(l, "OK WEAR", 7)) again(SES_SHOP);
+        else if (!strncmp(l, "OK FACE", 7)) again(SES_CARD);
         else if (!strncmp(l, "OK FRIEND", 9) || !strncmp(l, "OK BLOCK", 8)) again(SES_CARD), again(SES_FRIENDS);
+        else if (!strncmp(l, "OK REPORT", 9)) note(0, T("Thank you! The server's owner will look into it."));
         else if (!strncmp(l, "NO COMMAND", 10)) s_old_server = 1;
         else if (!strncmp(l, "NO ", 3)) {
             const char *say = "That didn't work.";
@@ -383,6 +385,7 @@ static void coin(float x, float y, float r) {
 /* ---- the shop: Babidi's, as in the Warrior's Room */
 #include "ui_items.h"
 void np_own_look(int look);                       /* runtime/netplay.c */
+void np_own_magic(int magic);
 enum { CARD_W = 188, CARD_H = 236, PER_PAGE = 8 };
 static Img *s_babidi[2], *s_plate, *s_new_sign;
 static Img *shop_img(int k, int w, int h) {              /* w 0: as wide as its height asks */
@@ -478,39 +481,78 @@ static void rewards(void) {
 }
 static int s_sure_price;
 static char s_sure[12];
-static void shelf(const SesBlock *b, const char *cat) {
+/* cat: a shelf of the shop; NULL: the inventory, all that is this account's */
+static int on_shelf(const char *line, const char *cat) {
+    char c[16];
+    if (line[0] != 'I') return 0;
+    if (!cat) return ses_int(line + 2, 3) != 0;
+    ses_field(line + 2, 1, c, sizeof c);
+    return !strcmp(c, cat);
+}
+static const char *const k_skin_say[SKINS + 1] = {NULL, NULL, "All 42 fighters on a trip through space! And each transformation has a suit of its own.", "42 fighters, 42 demons! And each transformation wakes another one.",
+    "For Goku's first outfit: the clothes of his driving lesson!", "For Piccolo's first outfit: the clothes of his driving lesson!", "For Trunks' first outfit: the desert fox, with its hood, ears and tail!",
+    "For Krillin's first outfit: a robe of waves, beads and a straw hat!", "For Goku's first outfit: a tunic with the night sky on it!", "For Goku's first outfit: a yellow jacket against the snow!", "For Vegeta's first outfit: a long purple coat against the snow!",
+    "All 42 fighters under the desert's sun: pharaohs, nomads, mummies and scorpions!", "All 42 fighters in a city of neon! And each transformation turns the power up.",
+    "42 guardians of the old forest! And each transformation makes it grow.", "For Super Buu: volcanic stone. The more he is hurt, the more it burns!"};
+/* the skins' shelf has tabs of its own: whose they are. All of them, and each fighter's, ten to a page */
+enum { WHOSE = 10, WHOSE_PAGES = (DEMONS + WHOSE - 1) / WHOSE };
+static const char *const k_whose[DEMONS] = {"Goku", "Goku GT", "Kid Gohan", "Teen Gohan", "Gohan", "Saiyaman", "Goten", "Vegeta", "Vegeta GT", "Trunks", "Kid Trunks", "Krillin", "Piccolo", "Tien",
+    "Yamcha", "Hercule", "Videl", "Saiyaman 2", "Pan", "Raditz", "Nappa", "Ginyu", "Recoome", "Frieza", "Android 16", "Android 17", "Android 18", "Dr. Gero", "Cell", "Majin Buu", "Super Buu", "Kid Buu",
+    "Dabura", "Cooler", "Bardock", "Broly", "Syn Shenron", "Saibaman", "Baby", "Super 17", "Janemba", "Pikkon"};
+static int s_whose = -1, s_whose_page;                   /* (-1: all) */
+static int for_him(const char *line) {
+    char icon[8];
+    ses_field(line + 2, 5, icon, sizeof icon);
+    return s_whose < 0 || (icon[0] == 'S' && skin_fits(atoi(icon + 1), s_whose));
+}
+static int whose_tabs(void) {                            /* 1: another one chosen */
+    const int x = X0 + 290, was = s_whose;
+    if (button(60, x, TOP, 78, 58, T("All"), s_whose < 0, 1)) s_whose = -1;
+    if (button(61, x + 84, TOP, 32, 58, "<", 0, 1)) s_whose_page = (s_whose_page + WHOSE_PAGES - 1) % WHOSE_PAGES;
+    for (int i = 0; i < WHOSE; i++) {
+        const int chr = s_whose_page * WHOSE + i;
+        if (chr < DEMONS && button(62 + i, x + 122 + i % 5 * 126, TOP + i / 5 * 31, 120, 27, T(k_whose[chr]), chr == s_whose, 1)) s_whose = chr;
+    }
+    if (button(61 + WHOSE + 1, x + 122 + 5 * 126, TOP, 32, 58, ">", 0, 1)) s_whose_page = (s_whose_page + 1) % WHOSE_PAGES;
+    return was != s_whose;
+}static void shelf(const SesBlock *b, const char *cat) {
     static int page;
+    const int whose = cat && !strcmp(cat, "SKINS"), down = whose ? 66 : 0, high = whose ? 210 : CARD_H, pic = whose ? 126 : 142, step = whose ? 217 : 248;
+    if (whose && whose_tabs()) page = 0;
+    preview_of(whose ? s_whose : -1);
     int seen = 0, coins = ses_int(b->head, 0);
-    const char *say = "Welcome, warrior! Look at what my magic brought you...";
+    const char *say = cat ? "Welcome, warrior! Look at what my magic brought you..." : "All of this is yours! In character select, left and right change your skin.";
     char c[16], id[12], name[32], icon[8];
-    for (int i = 0; i < b->n; i++) { ses_field(b->line[i] + 2, 1, c, sizeof c); seen += b->line[i][0] == 'I' && !strcmp(c, cat); }
+    for (int i = 0; i < b->n; i++) seen += on_shelf(b->line[i], cat) && (!whose || for_him(b->line[i]));
     int pages = seen > PER_PAGE ? (seen + PER_PAGE - 1) / PER_PAGE : 1;
     if (page >= pages) page = 0;
     if (seen) for (int i = 0, k = -1, n = 0; i < b->n && n < PER_PAGE; i++) {
         const char *l = b->line[i] + 2;
         ses_field(l, 0, id, sizeof id), ses_field(l, 1, c, sizeof c), ses_field(l, 6, name, sizeof name);
-        if (b->line[i][0] != 'I' || strcmp(c, cat) || ++k < page * PER_PAGE) continue;
-        int x = X0 + 290 + n % 4 * 200, y = TOP + n / 4 * 248, cx = x + CARD_W / 2, price = ses_int(l, 2), own = ses_int(l, 3), on = ses_int(l, 4), r = hot(100 + n++, x, y, CARD_W, CARD_H, 0);
-        box(x, y, CARD_W, CARD_H, 14, on ? RGB(40, 110, 60) : RGB(66, 52, 104), RGB(28, 22, 48), 255, on ? C_GREEN : own ? C_SKY : RGB(150, 116, 220), 2);
-        box(x + 12, y + 12, CARD_W - 24, 142, 10, RGB(96, 76, 150), RGB(44, 34, 78), 255, 0, 0);
+        if (!on_shelf(b->line[i], cat) || (whose && !for_him(b->line[i])) || ++k < page * PER_PAGE) continue;
+        int x = X0 + 290 + n % 4 * 200, y = TOP + down + n / 4 * step, cx = x + CARD_W / 2, price = ses_int(l, 2), own = ses_int(l, 3), on = ses_int(l, 4), r = hot(100 + n++, x, y, CARD_W, high, 0);
+        box(x, y, CARD_W, high, 14, on ? RGB(40, 110, 60) : RGB(66, 52, 104), RGB(28, 22, 48), 255, on ? C_GREEN : own ? C_SKY : RGB(150, 116, 220), 2);
+        box(x + 12, y + 12, CARD_W - 24, pic, 10, RGB(96, 76, 150), RGB(44, 34, 78), 255, 0, 0);
         ses_field(l, 5, icon, sizeof icon);
-        if (!item_picture(icon, x + 14, y + 14, CARD_W - 28, 138)) star((float)cx, (float)(y + 84), 50, RGB(130, 104, 196)), ball((float)cx, (float)(y + 84), 34);
+        if (!item_picture(icon, x + 14, y + 14, CARD_W - 28, pic - 4, (r & W_FOCUS) != 0)) star((float)cx, (float)(y + 84), 58, RGB(130, 104, 196)), item_ball((float)cx, (float)(y + 84), 42, 4);
         if (!own) img(s_new_sign, x + 120, y - 6, 255);
-        text((float)cx, (float)(y + 176), T(name), 16, C_WHITE, MID, CARD_W - 18);
-        if (own) text((float)cx, (float)(y + 210), T(on ? "In use" : "Yours"), 15, on ? C_GREEN : C_SKY, MID, 160);
-        else coin((float)(x + 58), (float)(y + 210), 13), text((float)(x + 78), (float)(y + 210), money(price), 17, coins >= price ? C_GOLD : C_RED, LEFT, 100);
-        if (r & W_FOCUS) lit(x, y, CARD_W, CARD_H, 14), say = !strcmp(icon, "S2") && !own ? "For Goku's first outfit: a different suit for every transformation!" : own ? "Excellent taste! Press to wear it, or to take it off." : coins >= price ? "A fine choice... Press to buy it!" : "Not enough Zeni! Go fight online and come back.";
+        text((float)cx, (float)(y + pic + (whose ? 29 : 34)), T(name), 16, C_WHITE, MID, CARD_W - 18);
+        if (own) text((float)cx, (float)(y + high - (whose ? 23 : 26)), T(on ? "In use" : "Yours"), 15, on ? C_GREEN : C_SKY, MID, 160);
+        else coin((float)(x + 58), (float)(y + high - (whose ? 23 : 26)), 13), text((float)(x + 78), (float)(y + high - (whose ? 23 : 26)), money(price), 17, coins >= price ? C_GOLD : C_RED, LEFT, 100);
+        if (r & W_FOCUS) lit(x, y, CARD_W, high, 14), say = icon[0] == 'M' && !own && coins >= price ? "It paints your energy blasts and waves! Press to buy it." : icon[0] == 'S' && !own && atoi(icon + 1) > 1 && atoi(icon + 1) <= SKINS ? k_skin_say[atoi(icon + 1)] : own ? "Excellent taste! Press to wear it, or to take it off." : coins >= price ? "A fine choice... Press to buy it!" : "Not enough Zeni! Go fight online and come back.";
         if (r & W_PRESS) {
             if (own) ses_ask("WEAR %s|%s", c, on ? "" : id);
             else snprintf(s_sure, sizeof s_sure, "%s", id), s_sure_price = price, s_confirm = 1;
         }
+    } else if (!cat) {
+        say = "Nothing here yet! What you buy or win is kept here.";
     } else {
         say = "My magic is still brewing the goods! Save your Zeni and come back soon...";
         for (int i = 0; i < PER_PAGE; i++) {
             int x = X0 + 290 + i % 4 * 200, y = TOP + i / 4 * 248, cx = x + CARD_W / 2, r = hot(100 + i, x, y, CARD_W, CARD_H, 0);
             box(x, y, CARD_W, CARD_H, 14, RGB(52, 44, 80), RGB(24, 20, 40), 255, RGB(96, 80, 140), 2);
             box(x + 12, y + 12, CARD_W - 24, 142, 10, RGB(62, 52, 98), RGB(34, 28, 58), 255, 0, 0);
-            text((float)cx, (float)(y + 84), "?", 62, RGB(150, 126, 214), MID, 0);
+            item_ball((float)cx, (float)(y + 84), 44, 1 + i % 4);
             text((float)cx, (float)(y + 192), T("Coming soon"), 16, C_SOFT, MID, CARD_W - 20);
             if (r & W_FOCUS) lit(x, y, CARD_W, CARD_H, 14);
         }
@@ -519,8 +561,8 @@ static void shelf(const SesBlock *b, const char *cat) {
     if (pages > 1 && button(41, X1 - 350, 626, 170, 42, fmt("%d / %d", page + 1, pages), 0, 1)) page++;
 }
 static void shop(void) {
-    static const char *const named[][2] = {{"SKINS", "Skins"}, {"AURAS", "Auras"}, {"TITLES", "Titles"}, {"EXTRAS", "Extras"}};
-    static char cat[7][16];
+    static const char *const named[][2] = {{"SKINS", "Skins"}, {"AURAS", "Auras"}, {"MAGICS", "Magic"}, {"TITLES", "Titles"}, {"EXTRAS", "Extras"}};
+    static char cat[6][16];
     static int cats;
     const SesBlock *b = want(SES_SHOP, 60000, "SHOP");
     const char *t[8];
@@ -528,21 +570,24 @@ static void shop(void) {
     shop_art();
     if (b->serial) {
         cats = 0;
-        int look = 0;
+        int look = 0, magic = 0;
         for (int i = 0; i < b->n; i++) {
             char icon[8];
-            if (b->line[i][0] == 'K' && cats < 7) snprintf(cat[cats++], sizeof cat[0], "%.15s", b->line[i] + 2);
+            if (b->line[i][0] == 'K' && cats < 6) snprintf(cat[cats++], sizeof cat[0], "%.15s", b->line[i] + 2);
             if (b->line[i][0] != 'I' || !ses_int(b->line[i] + 2, 4)) continue;
             ses_field(b->line[i] + 2, 5, icon, sizeof icon);
             if (icon[0] == 'S') look |= atoi(icon + 1) & 15;
             if (icon[0] == 'A') look |= (atoi(icon + 1) & 15) << 4;
+            if (icon[0] == 'M') magic = atoi(icon + 1);
         }
+        np_own_magic(magic);
         np_own_look(look);                                /* (what the server says this account wears) */
     }
     t[n++] = T("Rewards");
+    t[n++] = T("Inventory");
     for (int i = 0; i < cats; i++) {
         t[n] = cat[i];
-        for (int j = 0; j < 4; j++) if (!strcmp(cat[i], named[j][0])) t[n] = T(named[j][1]);
+        for (int j = 0; j < 5; j++) if (!strcmp(cat[i], named[j][0])) t[n] = T(named[j][1]);
         n++;
     }
     frame(1);
@@ -551,7 +596,7 @@ static void shop(void) {
     purse(b->serial ? ses_int(b->head, 0) : 0);
     if (!reachable(b)) ;
     else if (s_tab == 0) rewards();
-    else shelf(b, cat[s_tab - 1]);
+    else shelf(b, s_tab == 1 ? NULL : cat[s_tab - 2]);
     foot(T("L1 / R1: tabs      Cross / click: choose      Triangle / Esc: close"));
     if (button(30, X1 - 170, 626, 170, 42, T("Close"), 0, 1)) ui_close();
     if (s_confirm) {                                      /* nothing under it can be chosen */
@@ -585,21 +630,24 @@ static void fact(const char *name, const char *value, uint32_t c, int k) {     /
     emblem(k, X0 + 278, y + 23, 42);
     s_fact_y += ROW_DY;
 }
-static void figure(int id, int x, int y, int w, int h) {  /* who they fight with the most */
-    static Img *m;
-    static int was = -2;
-    if (was != id) { art_free(m); m = id >= 0 ? panel_portrait(id, 430) : NULL; was = id; }
-    box(x, y, w, h, 10, C_CELL, RGB(12, 18, 28), 255, 0, 0);
-    for (int j = -22; j <= 22; j++)                        /* what they stand on */
-        for (int i = -170; i <= 170; i++) if ((float)(i * i) / 28900.0f + (float)(j * j) / 484.0f < 1) dot(x + w / 2 + i, y + h - 58 + j, RGB(58, 78, 112), 255);
-    for (int j = 0; m && j < m->h; j++)
-        for (int i = 0; i < m->w; i++) {
-            int px = x + (w - m->w) / 2 + i, py = y + h - 46 - m->h + j;
-            uint32_t s = m->px[j * m->w + i];
-            if (px > x + 4 && px < x + w - 4 && py > y + 4 && s >> 24 > 250) dot(px, py, s, 255);
+/* the one they chose, else who they fight with the most: himself, in the game's stance, going round. pick: it can be changed */
+static int figure(int id, int skin, int pick, int x, int y, int w, int h) {
+    static uint32_t px[FIGHTER_W * FIGHTER_H];
+    const int px0 = x + (w - FIGHTER_W) / 2, py0 = y + 12, ok = preview_fighter(id, skin, px);
+    box(x, y, w, h, 10, RGB(46, 74, 122), RGB(12, 18, 28), 255, 0, 0);
+    for (int j = 0; j < h - 58; j++)                       /* a light behind him, and what he stands on */
+        for (int i = 4; i < w - 4; i++) {
+            const float dx = (float)(i - w / 2) / 210, dy = (float)(j - 170) / 190, ex = (float)(i - w / 2) / 196, ey = (float)(j - (12 + FIGHTER_H - 38)) / 34, g = 1 - dx * dx - dy * dy, e = ex * ex + ey * ey;
+            if (g > 0) dot(x + i, y + j, RGB(112, 164, 232), (uint32_t)(g * g * 92));
+            if (e < 1) dot(x + i, y + j, e > .86f ? RGB(140, 186, 240) : RGB(38, 58, 94), e > .86f ? 200 : 170);
         }
-    if (!m) text((float)(x + w / 2), (float)(y + h / 2 - 20), "?", 90, RGB(58, 78, 112), MID, 0);
-    if (id >= 0) text((float)(x + w / 2), (float)(y + h - 24), om_fighter(id), 17, C_WHITE, MID, w - 40);
+    if (ok > 0)
+        for (int j = 0; j < FIGHTER_H; j++)
+            for (int i = 0; i < FIGHTER_W; i++) { const uint32_t p = px[j * FIGHTER_W + i]; if (p >> 24) dot(px0 + i, py0 + j, p, p >> 24); }
+    else text((float)(x + w / 2), (float)(y + h / 2 - 20), ok ? "?" : T("Loading..."), ok ? 90 : 16, ok ? RGB(58, 78, 112) : C_SOFT, MID, w - 40);
+    if (pick) return value_row(44, x, y + h - ROW_H, w, 140, T("Fighter"), om_fighter(id), 1);
+    text((float)(x + w / 2), (float)(y + h - 24), om_fighter(id), 17, C_WHITE, MID, w - 40);
+    return 0;
 }
 static const char *date(int at) {
     static const char *const m[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
@@ -627,8 +675,9 @@ static void past_fights(const SesBlock *b) {
 }
 static void card(void) {
     static int page;
+    static int page_told;                                  /* (choosing why they are reported) */
     static char of[12] = "?";
-    if (strcmp(of, s_who)) snprintf(of, sizeof of, "%s", s_who), page = 0;
+    if (strcmp(of, s_who)) snprintf(of, sizeof of, "%s", s_who), page = page_told = 0;
     const SesBlock *b = want(SES_CARD, 20000, "CARD%s%s", s_who[0] ? " " : "", s_who);
     if (!reachable(b)) return;
     const char *h = b->head;
@@ -638,7 +687,14 @@ static void card(void) {
     int region = 0;
     for (int i = 0; i < 7; i++) if (!strcmp(reg, k_regs[i])) region = i;
     s_fact_y = TOP;
-    if (page == 0) {
+    if (page_told && !me) {                                /* (Servidor/avisos.py: REASONS, in this order) */
+        static const char *const k_why[] = {"Cheating", "Leaving fights", "Insults in the chat", "Offensive name", "Something else"};
+        if (page_told == 2) page_told = 1, s_focus = 45;   /* (just opened: on the first reason) */
+        text(X0 + 310, TOP + 22, T("What did they do?"), 22, C_WHITE, MID, 600);
+        text(X0 + 310, TOP + 54, T("The server's owner gets it, with your last fight."), 14, C_SOFT, MID, 600);
+        for (int i = 0; i < 5; i++) if (button(45 + i, X0, TOP + 84 + i * 58, 620, 48, T(k_why[i]), 0, 1)) ses_ask("REPORT %d %s", i, id), page_told = 0, s_aim = 1;
+        if (button(50, X0, 566, 620, 44, T("Never mind"), 0, 1)) page_told = 0, s_aim = 1;
+    } else if (page == 0) {
         fact(T("Name"), name, C_WHITE, -1);
         if (me) fact(T("Money"), fmt("%s Zeni", money(coins)), C_GOLD, -1);          /* (the server tells it to its owner only) */
         else fact(T("World position"), ses_int(h, 11) ? fmt("#%d", ses_int(h, 11)) : "-", C_WHITE, -1);
@@ -663,18 +719,29 @@ static void card(void) {
         fact(T("Best rank"), ses_int(h, 9) >= 0 ? om_rank(ses_int(h, 9), ses_int(h, 10)) : "-", C_WHITE, ses_int(h, 9));
         fact(T("Casual fights"), fmt(T("%d W  %d L  %d D"), ses_int(h, 20), ses_int(h, 21), ses_int(h, 22)), C_WHITE, -1);
     } else past_fights(b);
-    if (button(40, X0, 566, 90, 44, "<", 0, 1)) page = (page + 2) % 3;
-    text(X0 + 310, 588, fmt(T("Profile  %d/3"), page + 1), 16, C_SOFT, MID, 300);
-    if (button(41, X0 + 530, 566, 90, 44, ">", 1, 1)) page = (page + 1) % 3;
+    if (!page_told || me) {
+        if (button(40, X0, 566, 90, 44, "<", 0, 1)) page = (page + 2) % 3;
+        text(X0 + 310, 588, fmt(T("Profile  %d/3"), page + 1), 16, C_SOFT, MID, 300);
+        if (button(41, X0 + 530, 566, 90, 44, ">", 1, 1)) page = (page + 1) % 3;
+    }
     const int x = X0 + 640, fw = X1 - x;
-    figure(ses_int(h, 33) ? fav : -1, x, TOP, fw, 430);
+    static int chosen = -1; static uint64_t chose;         /* (one's own, not told to the server until it stays a while) */
+    char have[8];
+    const int can = ses_field(h, 34, have, sizeof have), told = can ? atoi(have) : -1;
+    int now = told >= 0 ? told : ses_int(h, 33) && fav >= 0 ? fav : 0;
+    if (me && chosen >= 0) now = chosen;
+    const int by = figure(now, ses_int(h, 35), me && can, x, TOP, fw, 430);
+    if (by) chosen = (now + by + 42) % 42, chose = now_ms();
+    if (me && chosen >= 0 && chose && now_ms() - chose > 500) ses_ask("FACE %d", chosen), chose = 0;
+    if (me && chosen >= 0 && !chose && told == chosen) chosen = -1;
     if (me) {
         if (button(42, x, 566, fw / 2 - 5, 44, T("Account"), 0, s_main)) s_wish = UW_ACCOUNT, ui_close();
         if (button(43, x + fw / 2 + 5, 566, fw / 2 - 5, 44, T("Replays"), 0, s_main)) s_wish = UW_REPLAYS, ui_close();
     } else {
-        int f = ses_int(h, 24), bl = ses_int(h, 25);
-        if (button(42, x, 566, fw / 2 - 5, 44, T(f ? "Remove friend" : "Add friend"), !f, 1)) ses_ask("FRIEND %d %s", !f, id);
-        if (button(43, x + fw / 2 + 5, 566, fw / 2 - 5, 44, T(bl ? "Unblock" : "Block"), 0, 1)) ses_ask("BLOCK %d %s", !bl, id);
+        int f = ses_int(h, 24), bl = ses_int(h, 25), bw = (fw - 20) / 3;
+        if (button(42, x, 566, bw, 44, T(f ? "Remove friend" : "Add friend"), !f, 1)) ses_ask("FRIEND %d %s", !f, id);
+        if (button(43, x + bw + 10, 566, bw, 44, T(bl ? "Unblock" : "Block"), 0, 1)) ses_ask("BLOCK %d %s", !bl, id);
+        if (button(44, x + 2 * bw + 20, 566, bw, 44, T("Report"), page_told, 1)) page_told = page_told ? 0 : 2, s_aim = 1;
     }
 }
 static void person(int id, int y, const char *pid, const char *name, const char *mid, const char *right, uint32_t c, int k) {
@@ -747,6 +814,30 @@ static void profile(void) {
     else people(found);
     foot(T("L1 / R1: tabs      Cross / click: choose      Triangle / Esc: close"));
     if (button(30, X1 - 170, 626, 170, 42, T(s_tab == 1 && s_who[0] && !s_ask_who[0] ? "Back" : "Close"), 0, 1)) s_back = 1;
+}
+
+/* ---- a new version is out */
+#define RELEASES_URL "https://github.com/Metalzinhooo/dbz-infinite-world-online/releases/latest"
+static void open_url(const char *url) {
+    rt_log("opened: %s", url);
+    if (!getenv("IW_NO_BROWSER")) plat_open_url(url);
+}
+static void update(void) {
+    const int must = np_must_update();
+    for (int i = 0; i < UI_W * UI_H; i++) U[i] = 0xA6000000u;
+    box(290, 150, 700, 420, 18, RGB(255, 132, 48), C_FRAME, 255, RGB(150, 44, 4), 2);
+    box(298, 158, 684, 404, 13, C_PANEL, RGB(20, 30, 44), 255, RGB(96, 34, 6), 2);
+    ball(360, 218, 26);
+    text(404, 204, T("New version available"), 26, C_GOLD, LEFT, 550);
+    text(404, 238, fmt(T("Version %s is out. Yours is %s."), np_latest(), GAME_VERSION), 16, C_WHITE, LEFT, 550);
+    int n = wrap(336, 300, T(must ? "To play online you need the new version. The rest of the game still works in this one." : "Download it to have what is new."), 18, C_WHITE, 608, 28, LEFT);
+#ifdef __ANDROID__
+    wrap(336, (float)(314 + n * 28), T("Download the new installer and open it: it updates the game on this phone."), 16, C_SOFT, 608, 25, LEFT);
+#else
+    wrap(336, (float)(314 + n * 28), T("Download it, open the new launcher and compile the game again."), 16, C_SOFT, 608, 25, LEFT);
+#endif
+    if (button(30, 336, 480, 380, 54, T("Download"), 1, 1)) open_url(RELEASES_URL), ui_close();
+    if (button(31, 732, 480, 212, 54, T("Not now"), 0, 1)) s_back = 1;
 }
 
 /* ------------------------------------------------------------------ the picture */
@@ -868,6 +959,84 @@ static void events(void) {
     if (f && f->how & W_VALUE) s_side = s_wheel > 0 ? 1 : -1;
 }
 
+/* ---- the button in the main menu's corner */
+#ifdef __ANDROID__
+enum { CO_X = 576, CO_Y = 12, CO_S = 72 };               /* (the corners are the glass buttons': beside the rows) */
+#else
+enum { CO_X = 1186, CO_Y = 628, CO_S = 74 };
+#endif
+static struct { volatile uint32_t at; volatile int lit, over, go; int drawn; } s_co;
+#ifndef __ANDROID__
+enum { NV_W = 330, NV_H = 44, NV_X = CO_X + CO_S - NV_W, NV_Y = CO_Y - NV_H - 14 };      /* (over it, that a new version is out; on Android the first page says it) */
+#endif
+void ui_corner(int lit) { s_co.lit = lit, s_co.at = now_ms() | 1; }
+int ui_corner_on(void) { return DISCORD_URL[0] && s_co.at && (int32_t)(now_ms() - s_co.at) < 250 && !ui_up(); }
+void ui_corner_go(void) { s_co.go = 1; }
+int ui_shown(void) { return ui_up() || ui_corner_on(); }
+int ui_corner_mouse(float x, float y, int hit) {
+    x *= UI_W, y *= UI_H;
+#ifndef __ANDROID__
+    if (g_cfg[CF_MOUSE] && ui_corner_on() && np_latest()[0] && x >= NV_X && x < NV_X + NV_W && y >= NV_Y && y < NV_Y + NV_H) {
+        s_co.over = 0;
+        if (hit) ui_open(UI_UPDATE, 0, 1);
+        return 1;
+    }
+#endif
+    s_co.over = g_cfg[CF_MOUSE] && ui_corner_on() && x >= CO_X - 8 && x < CO_X + CO_S + 8 && y >= CO_Y - 8 && y < CO_Y + CO_S + 8;
+    if (!s_co.over || !hit) return s_co.over;
+    s_co.go = 1;
+#ifdef __ANDROID__
+    s_co.over = 0;                                       /* (the finger is gone) */
+#endif
+    return 1;
+}
+static int corner_in(float x, float y) {                 /* 0 out of it, 1 its edge, 2 it, 3 the mark; from its middle, half its side to 1 */
+    const float r = .42f, ax = fabsf(x) - 1 + r, ay = fabsf(y) - 1 + r, d = hypotf(ax > 0 ? ax : 0, ay > 0 ? ay : 0) + fminf(fmaxf(ax, ay), 0) - r;
+    if (d > 0) return 0;
+    if (d > -.075f) return 1;
+    x /= .66f, y /= .66f;
+    const float ex = (fabsf(x) - .3322f) / .18f, ey = (y - .0758f) / .2f;
+    if (ex * ex + ey * ey < 1) return 2;
+    const int n = sizeof k_discord / sizeof *k_discord;
+    int in = 0;
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+        const float *a = k_discord[i], *b = k_discord[j];
+        if ((a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) in = !in;
+    }
+    return in ? 3 : 2;
+}
+static void corner_draw(int on) {
+    static const float k[2][4][3] = {{{0}, {255, 255, 255}, {88, 101, 242}, {255, 255, 255}}, {{0}, {255, 206, 60}, {112, 124, 255}, {255, 255, 255}}};
+    memset(U, 0, UI_W * UI_H * 4);
+    for (int y = 0; y < CO_S; y++)
+        for (int x = 0; x < CO_S; x++) {
+            float c[3] = {0}, n = 0;
+            for (int q = 0; q < 16; q++) {
+                int w = corner_in(((float)x + (float)(q & 3) / 4 + .125f) * 2 / CO_S - 1, ((float)y + (float)(q >> 2) / 4 + .125f) * 2 / CO_S - 1);
+                if (w) { n++; for (int i = 0; i < 3; i++) c[i] += k[on][w][i]; }
+            }
+            if (n > 0) U[(CO_Y + y) * UI_W + CO_X + x] = (RGB(c[0] / n, c[1] / n, c[2] / n) & 0xFFFFFFu) | (uint32_t)(n * 255 / 16) << 24;
+        }
+#ifndef __ANDROID__
+    if (np_latest()[0]) {
+        box(NV_X, NV_Y, NV_W, NV_H, 12, RGB(255, 132, 48), C_FRAME, 255, C_WHITE, 2);
+        text(NV_X + NV_W / 2, NV_Y + NV_H / 2, fmt(T("New version: %s"), np_latest()), 18, C_WHITE, MID, NV_W - 24);
+    }
+#endif
+}
+static int corner_tick(void) {
+    if (s_co.go) {
+        s_co.go = 0;
+        open_url(DISCORD_URL);
+    }
+    const int now = ui_corner_on() ? 1 + (s_co.lit || s_co.over) + (np_latest()[0] ? 2 : 0) : 0;
+    if (now == s_co.drawn) return 0;
+    s_co.drawn = now;
+    if (!now) return 0;
+    corner_draw(!(now & 1));
+    return 1;
+}
+
 int ui_tick(void) {
     static uint32_t at;
     const uint32_t now = now_ms();
@@ -881,11 +1050,15 @@ int ui_tick(void) {
         snprintf(p, sizeof p, "%s/disc.iso", d && *d ? d : "data");
         panel_open_disc(p);
     }
-    if (!s_page) return 0;
+    if (!s_page) {
+        if (!corner_tick()) return 0;
+        goto whole;
+    }
+    s_co.drawn = s_co.over = 0;
     IN_LOCK;
     const int busy = s_in.moved || s_in.hit || s_in.wheel || s_in.n || s_in.text[0] || s_in.down;
     IN_UNLOCK;
-    if (!fresh && now - at < (busy ? 16u : 90u)) return 0;
+    if (!fresh && now - at < (busy ? 16u : s_page == UI_SHOP && s_tab ? 50u : s_page == UI_PROFILE && s_tab == 1 ? 33u : 90u)) return 0;      /* (the shop and the profile: their fighters turn) */
     at = now;
     events();
     hear();
@@ -894,6 +1067,7 @@ int ui_tick(void) {
         s_news = 0;
         if (s_page == UI_SHOP) shop();
         else if (s_page == UI_PROFILE) profile();
+        else if (s_page == UI_UPDATE) update();
         else settings();
         s_press = -1, s_side = s_turn = s_wheel = 0;
         memcpy(s_hot, s_new, sizeof s_hot), s_hots = s_news;
@@ -907,6 +1081,7 @@ int ui_tick(void) {
         else if (s_page == UI_PROFILE && s_tab == 1 && s_who[0] && !s_ask_who[0]) s_who[0] = 0, s_aim = 1;
         else ui_close();
     }
+whole:
     pthread_mutex_lock(&s_mx);
     s_show = U == s_buf[1];
     U = s_buf[!s_show];

@@ -8,7 +8,7 @@
 
 --kit: only what needs no disc, for every game (to build the port's own part of them: converter/kit.sh).
 IW_GEN: the folder for gen-GAME (this project's, by default)."""
-import os, re, struct, subprocess, sys
+import os, re, struct, subprocess, sys, time
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 OUT = os.environ.get('IW_GEN', ROOT)
 PY = [sys.executable] + (['--run'] if getattr(sys, 'frozen', False) else [])   # (--run: the converter, as Python)
@@ -53,6 +53,27 @@ def run(*cmd, **env):
     print('>', ' '.join(os.path.relpath(c, ROOT) if os.path.isabs(c) and c.startswith(ROOT) else c for c in cmd), flush=True)
     if subprocess.run(cmd, cwd=ROOT, env=dict(os.environ, **env), **QUIET).returncode:
         stop('the step above failed')
+
+def run_all(*jobs):
+    """steps that only read the executable, each with files of its own: all at once (a phone takes minutes in each). A step is told of when it ends"""
+    procs = []
+    try:
+        for cmd, env in jobs:
+            procs.append(subprocess.Popen(cmd, cwd=ROOT, env=dict(os.environ, **env), **QUIET))
+        left = set(range(len(jobs)))
+        while left:
+            for i in sorted(left):
+                if procs[i].poll() is None:
+                    continue
+                if procs[i].returncode:
+                    stop('a step failed: ' + jobs[i][0][len(PY)])
+                left.discard(i)
+                print('>', ' '.join(os.path.relpath(c, ROOT) if os.path.isabs(c) and c.startswith(ROOT) else c for c in jobs[i][0]), flush=True)
+            time.sleep(.1)
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
 
 def write_if_changed(path, text):
     if os.path.exists(path) and open(path, encoding='utf-8').read() == text:
@@ -153,11 +174,11 @@ def main():
             stop('the game\'s functions could not be found')
         write_if_changed(entries, read(os.path.join(ROOT, 'config', 'entries.txt')) + found.stdout)
         text_hi = '%x' % max(int(l.split(',')[2], 16) for l in read(funcs).splitlines()[1:])
-    run(*PY, 'tools/iwrecomp/emit.py', out, funcs, rec, '--hle', hle, '--files', '96', '--entries', entries, '--boot', boot,
-        '--text-end', text_hi, '--merge-tails', '--cs-elide', '--sp-names')
-    run(*PY, 'tools/vu/vurecomp.py', out, os.path.join(rec, 'vu1_rec.c'))
-    run(*PY, 'tools/vu/vunative.py', out, os.path.join(rec, 'vu1_native.c'), VUSPLIT='4')
-    run(*PY, 'tools/vu/vuwords.py', out, os.path.join(rec, 'vu1_words.c'))
+    run_all(([*PY, 'tools/iwrecomp/emit.py', out, funcs, rec, '--hle', hle, '--files', '96', '--entries', entries, '--boot', boot,
+              '--text-end', text_hi, '--merge-tails', '--cs-elide', '--sp-names'], {}),
+            ([*PY, 'tools/vu/vurecomp.py', out, os.path.join(rec, 'vu1_rec.c')], {}),
+            ([*PY, 'tools/vu/vunative.py', out, os.path.join(rec, 'vu1_native.c')], {'VUSPLIT': '4'}),
+            ([*PY, 'tools/vu/vuwords.py', out, os.path.join(rec, 'vu1_words.c')], {}))
     if read(os.path.join(rec, 'target.h')) != target_h(boot, game):
         stop('this version of ' + game['name'] + ' is not one we know')
     found, files = set(), [f for f in os.listdir(rec) if f.endswith(('.c', '.h'))]

@@ -33,7 +33,7 @@ class No(Exception):
 
 class Shop:
     def __init__(self, bank):
-        self.b = bank
+        self.b, self.control = bank, None                         # (control: os precos, os itens escondidos e o evento do dono)
         bank.db.executescript(SCHEMA)
 
     # ---- dias e semanas (do fuso do servidor; a semana comeca na segunda)
@@ -76,7 +76,7 @@ class Shop:
     # ---- as lutas
     def fight(self, mid, k, kind, pids, winner, steps, left):
         """O que uma luta paga aos dois. Nada para quem saiu nem por lutas curtas; contra o mesmo rival, cada vez menos no dia."""
-        c = self.b.cfg['moedas']
+        c, bonus = self.b.cfg['moedas'], self.control.bonus() if self.control else 1
         paid = [0, 0]
         if winner < -1 or steps < c['passos_min']:
             return paid
@@ -92,7 +92,7 @@ class Shop:
                 if kind == 'R':
                     base = base * c['ranqueada']
                 got = self.b.one("SELECT COALESCE(SUM(amount),0) FROM ledger WHERE player=? AND reason='FIGHT' AND at>=?", pid, since)[0]
-                paid[i] = self.give(pid, min(round(base * worth), c['dia_max'] - got), 'FIGHT', '%s:%d' % (mid, k))
+                paid[i] = self.give(pid, min(round(base * worth * bonus), round(c['dia_max'] * bonus) - got), 'FIGHT', '%s:%d' % (mid, k))
                 if winner == i:
                     paid[i] += self.give(pid, c['primeira_vitoria'], 'FIRSTWIN', str(self.today()))
         return paid
@@ -147,7 +147,9 @@ class Shop:
     # ---- a loja
     def items(self):
         now = self.b.now()
-        return [i for i in self.b.cfg['loja']['itens'] if i.get('de', 0) <= now < i.get('ate', 1 << 40)]
+        out = [i for i in self.b.cfg['loja']['itens'] if i.get('de', 0) <= now < i.get('ate', 1 << 40)]
+        c = self.control
+        return [{**i, 'preco': c.price(i), 'so_codigo': c.hidden(i)} for i in out] if c else out
 
     def has(self, pid, item):
         return bool(self.b.one('SELECT 1 FROM owned WHERE player=? AND item=?', pid, item))
@@ -216,14 +218,27 @@ class Shop:
         else:
             self.b.run('DELETE FROM worn WHERE player=? AND slot=?', pid, slot)
 
+    def number(self, pid, slot, letter):
+        """O numero que o jogo conhece do que a conta usa (o "icone" do item: S2, A6, M3); 0: nada."""
+        worn = self.worn(pid).get(slot)
+        i = next((i for i in self.b.cfg['loja']['itens'] if i['id'] == worn), None)
+        return int(i['icone'][1:]) & 15 if i and i.get('icone', '-')[0] == letter else 0
+
     def look(self, pid):
-        """(traje, aura) que a conta usa, em numeros que o jogo conhece (o "icone" do item: S2, A6); 0: nenhum."""
-        worn, out = self.worn(pid), [0, 0]
-        for n, (slot, letter) in enumerate((('SKINS', 'S'), ('AURAS', 'A'))):
-            i = next((i for i in self.b.cfg['loja']['itens'] if i['id'] == worn.get(slot)), None)
-            if i and i.get('icone', '-')[0] == letter:
-                out[n] = int(i['icone'][1:]) & 15
-        return tuple(out)
+        """(traje, aura) que a conta usa; 0: nenhum."""
+        return self.number(pid, 'SKINS', 'S'), self.number(pid, 'AURAS', 'A')
+
+    def magic(self, pid):
+        """A cor das magias que a conta usa; 0: a do jogo."""
+        return self.number(pid, 'MAGICS', 'M')
+
+    def skins(self, pid):
+        """Os trajes que a conta tem: o bit n e o do "icone" Sn."""
+        out = 0
+        for i in self.b.cfg['loja']['itens']:
+            if i['cat'] == 'SKINS' and i.get('icone', '-')[0] == 'S' and self.has(pid, i['id']):
+                out |= 1 << (int(i['icone'][1:]) & 15)
+        return out
 
     def worn(self, pid):
         return {r['slot']: r['item'] for r in self.b.all('SELECT * FROM worn WHERE player=?', pid)}
