@@ -3,7 +3,7 @@
 static void waistband(int buckle, int cloth, float down) {
     joint_(J_HIPS);
     s_shape.y = .82f;
-    ring((V3){0, 1.75f, .02f}, UP, 0, .42f, 1.92f, .2f, SK_DARK);
+    if (s_who != 29) ring((V3){0, 1.75f, .02f}, UP, 0, .42f, 1.92f, .2f, SK_DARK);      /* (the fat Buu has a belt, and trousers wider than any) */
     s_shape.y = 1;
     if (buckle) disc((V3){0, 1.96f, 1.48f}, AHEAD, .52f, .45f, .26f, SK_TRIM, buckle);
     if (down > 0) {
@@ -106,7 +106,7 @@ static void greaves(int color, int face, float fin) {
     for (int d = -1; d <= 1; d += 2) {
         side_(J_SHIN, d);
         shell((V3){0, .1f, .05f}, -1.35f, 1.35f, .35f, 1.02f, 1.12f, 3.2f, 1.22f, 1.25f, color, SK_TRIM);
-        ring((V3){0, 3.0f, .0f}, UP, 0, .3f, 1.24f, .2f, SK_SILVER);
+        shell((V3){0, 0, 0}, -1.4f, 1.4f, 3.0f, 1.41f, 1.43f, 3.3f, 1.41f, 1.43f, SK_SILVER, SK_SILVER);      /* (open behind: his knee folds there) */
         if (face) block((V3){0, 1.9f, 1.05f}, AHEAD, .38f, .5f, .22f, SK_ACCENT, face);
         if (fin > 0) horn(vx(d, 1.0f, 2.2f, -.2f), vx(d, .9f, .5f, -.6f), UP, fin, .5f, .08f, .4f, 4, P_BLADE);
         side_(J_KNEE, d);
@@ -114,11 +114,18 @@ static void greaves(int color, int face, float fin) {
         ring((V3){0, -.05f, s_knee}, AHEAD, .24f, .4f, .8f, .14f, SK_TRIM);
     }
 }
+/* a ring or worlds that would go round his body, for his arms and legs to go through as he fights: behind his back they go, upright */
+static void behind(V3 *o, V3 *ax, float *r) {
+    if (s_bone != JOINTED + J_CHEST || ax->y < .7f) return;
+    if (o->z > -2) *o = (V3){0, .7f, -2.6f}, *r *= .70f;
+    *ax = (V3){ax->x * .5f, .18f, 1};
+}
 /* a ring around o, whole, of radius r and w wide, flat as Saturn's */
 static void saturn(V3 o, V3 ax, float r, float w, int in_, int out) {
     const int was = s_seg;
     s_seg = SEG;
     s_wave = FLOAT;
+    behind(&o, &ax, &r);
     ax = unit(ax);
     band(o, ax, (float[]){.03f, r}, (float[]){.03f, r + w * .6f}, (float[]){1, 0}, (float[]){1, 0}, in_);
     band(o, ax, (float[]){.03f, r + w * .66f}, (float[]){.03f, r + w}, (float[]){1, 0}, (float[]){1, 0}, out);
@@ -129,6 +136,7 @@ static void saturn(V3 o, V3 ax, float r, float w, int in_, int out) {
 }
 /* small worlds, n of them, about him */
 static void worlds(V3 o, V3 ax, float r, int n, float size, int a, int b) {
+    behind(&o, &ax, &r);
     ax = unit(ax);
     const V3 u = unit(cross(fabsf(ax.y) > .9f ? AHEAD : UP, ax)), v = cross(ax, u);
     s_wave = FLOAT;

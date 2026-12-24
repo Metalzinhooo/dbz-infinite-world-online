@@ -7,14 +7,14 @@
 #define PER (2 * (SEG + 1))
 #define PI 3.14159265f
 typedef struct { V3 p[PER], n[PER]; float uv[PER][2]; int nv, color, bone, glass, wave; } Strip;   /* glass: how much of it shows, of 128; 0 solid. wave: it streams (uv's v: how far along), each with its own number */
-enum { SUIT_SPACE, SUIT_STATION, SUIT_TITAN, SUIT_SUN, SUIT_BEAST, SUIT_DRIVER, SUIT_POSTBOY, SUIT_RANGER, SUIT_MONK, SUIT_NOMAD, SUIT_COAT_GOKU, SUIT_COAT_VEGETA, SUIT_RANGER_SUPER, SUIT_NONE, SUIT_DEMONS, SUITS = SUIT_DEMONS + 6 * DEMONS * PACKS };
+enum { SUIT_SPACE, SUIT_STATION, SUIT_TITAN, SUIT_SUN, SUIT_BEAST, SUIT_DRIVER, SUIT_POSTBOY, SUIT_RANGER, SUIT_MONK, SUIT_NOMAD, SUIT_COAT_GOKU, SUIT_COAT_VEGETA, SUIT_RANGER_SUPER, SUIT_NONE, SUIT_GROWN, SUIT_DEMONS = SUIT_GROWN + 6 * 7, SUIT_SUPREME = SUIT_DEMONS + 6 * DEMONS * PACKS, SUITS = SUIT_SUPREME + 6 * DEMONS * PACKS };
 /* (a strip sewn: its places are those of his rest, and it goes with several joints: garment.h) */
-enum { SEWN = 1000, MAX_SEWN = 2600 };
-enum { STRIPS = 4800, PACK_STRIPS = 3000 };             /* (a fighter's of a pack are made when first worn, in a place of their own) */
+enum { SEWN = 1000, MAX_SEWN = 65536 };
+enum { STRIPS = 4800, PACK_STRIPS = 8000 };             /* (a fighter's of a pack are made when first worn, in a place of their own) */
 static Strip s_own[STRIPS], *s_strip = s_own, *s_packed[PACKS][DEMONS];
 static int s_most = STRIPS;
 static struct { const Strip *at; int n; } s_suit[SUITS];
-static int s_nstrip, s_bone, s_glass, s_wave, s_seg = SEG, s_shell = SK_MAIN;      /* (the helmet's colour) */
+static int s_who, s_nstrip, s_bone, s_glass, s_wave, s_seg = SEG, s_shell = SK_MAIN;      /* (the helmet's colour) */
 static struct { float x, y, pow; } s_shape = {1, 1, 1};   /* a band's section: its half sizes, 1 an ellipse, under 1 nearer a box */
 static float spow(float v, float e) { return v < 0 ? -powf(-v, e) : powf(v, e); }
 static void wind(Strip *s) {
@@ -654,7 +654,10 @@ static void suit_titan(void) {                   /* the fourth Super Saiyan's */
 #include "cyber.h"
 #include "druid.h"
 #include "basalt.h"
+#include "natal.h"
 #include "fiends.h"
+#include "grown.h"
+#include "supreme.h"
 /* the sleeves of the suits that go over Goku's own clothes, cut for them (garment.h) as his bare arms are not drawn: full at the
    shoulder, gathered at the elbow and into the cuff; slim under the rolls, the plates and the horns. The cloth's folds are of its
    shape, for the light to find, and drawn as the game draws those of his trousers: a shade and a line in it */
@@ -711,8 +714,8 @@ static void suit_sleeves(float slim, int color, int shade, int line) {
 }
 static void suits(void) {
     if (s_nstrip) return;
-    static void (*const make[SUIT_DEMONS])(void) = {suit_closed, suit_station, suit_titan, suit_sun, suit_beast, suit_driver, suit_postboy, suit_ranger, suit_monk, suit_nomad, suit_coat_goku, suit_coat_vegeta, suit_ranger_super, suit_none};
-    for (int i = 0; i < SUIT_DEMONS; i++) {
+    static void (*const make[SUIT_GROWN])(void) = {suit_closed, suit_station, suit_titan, suit_sun, suit_beast, suit_driver, suit_postboy, suit_ranger, suit_monk, suit_nomad, suit_coat_goku, suit_coat_vegeta, suit_ranger_super, suit_none};
+    for (int i = 0; i < SUIT_GROWN; i++) {
         const int first = s_nstrip;
         make[i]();
         if (i <= SUIT_BEAST) suit_sleeves(i == SUIT_SPACE ? 0 : .14f, i == SUIT_SUN ? SK_DARK : SK_MAIN, i == SUIT_SUN ? SK_MAIN : SK_SHADE, i == SUIT_SUN ? SK_MAIN : SK_FOLD);
@@ -732,10 +735,12 @@ static void pack_suits(int pack, int who) {
     for (int k = 0; k < n; k++) {
         first[k] = s_nstrip;
         s_knee = k_fit[k_fit_of[who][k]].knee;
+        s_hat = 0, s_who = who, s_form = k, s_round = pack == PACK_NATAL;
         k_make[pack][who](k);
+        if (pack == PACK_NATAL) s_hats[who][k] = (uint8_t)s_hat;
         s_wave = s_glass = 0;
     }
-    first[n] = s_nstrip, s_knee = .72f;
+    first[n] = s_nstrip, s_knee = .72f, s_round = 0;
     if (s_nstrip >= PACK_STRIPS) rt_log("skins: pack %d, fighter %d: too many strips", pack, who);
     Strip *const fit = realloc(to, (size_t)(s_nstrip + 1) * sizeof *to);
     if (fit) to = fit;

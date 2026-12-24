@@ -38,7 +38,8 @@ void skin_texture(uint64_t hash, uint32_t v, uint32_t *px, uint32_t w, uint32_t 
 uint32_t skin_variant(uint64_t hash, uint32_t v);
 uint64_t Gs_BytesHash(const uint8_t *p, uint32_t n);
 
-typedef struct { float p[3], n[3], u, v; } Vtx;
+typedef struct { float p[3], n[3], u, v; int loose; } Vtx;
+static int s_none_loose, *s_is_loose = &s_none_loose;       /* (skins3d.c's s_loose, once it is there) */
 typedef struct { uint32_t *px; int w, h; } Tex;
 enum { TONES = 32 };
 typedef struct { int first, n; uint8_t list, both; int16_t tex, glass; uint32_t tint; uint8_t dim[TONES][3]; } Run;     /* tex -1: the tint alone; glass: 0 to 128; dim: what each light, from the shade on, takes from the colour */
@@ -94,6 +95,7 @@ static void put(const float *v, int n, int per, int list) {
     m->nr++;
     for (int i = 0; i < n; i++, v += per) {
         Vtx *o = &m->v[m->nv++];
+        o->loose = *s_is_loose;
         memcpy(o->p, v, 12);
         if (per == 12) memcpy(o->n, v + 4, 12);
         else o->n[0] = o->n[1] = o->n[2] = 0;
@@ -194,7 +196,7 @@ static void meshes(uint8_t *d, uint32_t o, const Bone *b, const int *pic, const 
                         if (per == 12) { const V3 e = qrot(b->q, (V3){q[4], q[5], q[6]}); memcpy(q + 4, &e, 12); }
                     }
                     if (per == 4) s_tex = -1;
-                    if (per == 4 || !strip(&w[at], 1 + words, took)) put(v, (int)nv, (int)per, w[at + 1] == 0);
+                    if (per == 4 ? !natal_black(&w[at], 1 + words, took) : !strip(&w[at], 1 + words, took)) put(v, (int)nv, (int)per, w[at + 1] == 0);
                 }
             }
             i += words;
@@ -292,7 +294,7 @@ static int rig_load(Rig *r, int skin, int form, int moves) {
     static const uint16_t goku[6] = {373, 375, 377, 379, 381, 383};        /* USR/DATA_CMN.AFS: his first costume, each of his forms */
     static const uint16_t trunks[2] = {644, 646}, vegeta[4] = {701, 703, 707, 705};      /* (and as Super Saiyans) */
     /* (a pack's: the fighter * 16 + his form) */
-    const int who = moves || pack_of(skin) >= 0 ? form >> 4 : -1;
+    const int who = moves || pack_of(skin) >= 0 || skin_all(skin) ? form >> 4 : -1;
     if (who >= DEMONS) return 0;
     form &= 15;
     const int chr = who >= 0 ? who : skin ? skin_chr(skin) : CHR_GOKU, pic = chr == CHR_PICCOLO, other = chr != CHR_GOKU && !pic, file = who >= 0 ? k_fit[k_fit_of[who][form < 6 ? form : 5]].file : pic ? 573 : chr == CHR_TRUNKS ? trunks[form & 1] : chr == CHR_VEGETA ? vegeta[form & 3] : chr == CHR_KRILLIN ? 548 : goku[form];
@@ -305,7 +307,7 @@ static int rig_load(Rig *r, int skin, int form, int moves) {
     for (int i = 0; i < NODES; i++) r->chan[i] = -1;
     if (!d || !t || !m || n < 0x40 || memcmp(d, "#AMO", 4) || tn < 0x40 || memcmp(t, "#AMT", 4)) { free(t); return 0; }
     s_wears = skin;
-    r->look = s_skin_look = skin ? SK_LOOK(skin_look(skin, chr, form), form) : 0;
+    r->look = s_skin_look = skin ? sk_wear(skin, chr, form) : 0;
     nt = (int)w32(t + 16);
     if (nt > 32) nt = 32;
     for (int i = 0; i < nt; i++) {
@@ -343,6 +345,7 @@ static int rig_pose(Rig *r, float frame) {
     const uint32_t n = r->n;
     int ok = 0;
     if (r->raw) memcpy(d, r->raw, n);
+    s_is_loose = &s_loose;
     m->nv = m->nr = 0;
     s_m = m, s_file = d, s_size = n, s_palette = r->palette, s_wears = r->skin, s_skin_look = r->look;
     const uint32_t g = w32(d + (w32(d + 0x1c) & 0xFFFFFF));
@@ -456,7 +459,7 @@ static int rig_pose(Rig *r, float frame) {
         if (st) meshes(d, g + st, i ? &now[i] : NULL, tex, (const uint8_t (*)[TONES][3])r->ramp, nt);
     }
     m->foot = 99, m->top = -99;
-    for (int i = 0; i < m->nv; i++) m->foot = fminf(m->foot, m->v[i].p[1]), m->top = fmaxf(m->top, m->v[i].p[1]);
+    for (int i = 0; i < m->nv; i++) if (!m->v[i].loose) m->foot = fminf(m->foot, m->v[i].p[1]), m->top = fmaxf(m->top, m->v[i].p[1]);
     ok = m->nv > 1000;
 out:
     r->palette = s_palette;
@@ -591,12 +594,15 @@ static struct { uint32_t px[PREVIEW_W * PREVIEW_H]; uint32_t asked; int ready, f
 static const uint16_t k_turns[12] = {CHR_VEGETA << 4 | 3, 23 << 4 | 5, CHR_PICCOLO << 4 | 2, 26 << 4, CHR_BROLY << 4 | 1, 14 << 4, CHR_GOHAN << 4 | 3, 40 << 4, CHR_TRUNKS << 4 | 2, 29 << 4, CHR_CELL << 4 | 3, 18 << 4};
 static volatile int s_of = -1;                          /* the demon shown: one fighter's number and his forms, or each of them */
 void preview_of(int chr) { s_of = chr < 0 ? -1 : demon_of(chr); }
+/* the chests': one picture of each, made when first asked for */
+enum { THUMBS = 64 };
+static struct { uint32_t px[PREVIEW_W * PREVIEW_H]; uint32_t asked; int what, ready; } s_thumb[THUMBS];     /* what: the skin and the fighter, + 1; ready -1: it cannot be read */
 static Model *s_models[ITEMS][12]; static uint8_t s_bad[ITEMS][12];
 static pthread_mutex_t s_pv_mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_pv_cv = PTHREAD_COND_INITIALIZER;
 static int s_sleeps;
 static uint32_t ms_now(void) { return (uint32_t)(rt_now_us() / 1000u) | 1; }
-static int forms(int skin) { return skin == SKIN_BASALT ? 4 : pack_of(skin) >= 0 ? (s_of < 0 ? 12 : k_demon_forms[s_of]) : skin == SKIN_BLACK_GOLD || skin == SKIN_NOMAD || skin == SKIN_COAT_GOKU ? 6 : skin == SKIN_RANGER ? 2 : skin == SKIN_COAT_VEGETA ? 4 : 1; }
+static int forms(int skin) { return skin == SKIN_BASALT ? 4 : tier_of(skin) == 3 && s_of < 0 ? 3 : skin_all(skin) ? (s_of < 0 ? 12 : k_demon_forms[s_of]) : k_demon_forms[skin_chr(skin)]; }
 #define TURN_MS 5200u
 /* the profile's: one fighter, large, in his stance, going round. want: the fighter + 1, and his skin from bit 8 on */
 static struct { uint32_t px[FIGHTER_W * FIGHTER_H]; uint32_t asked; int want, have, bad; } s_shown;
@@ -617,7 +623,7 @@ static void big_draw(uint32_t t) {
             ok = rig_pose(&s_rig, (float)(s_rig.frames - 1) * (float)i / 8);
             const Model *m = s_rig.m;
             foot = i ? fminf(foot, m->foot) : m->foot, top = i ? fmaxf(top, m->top) : m->top;
-            for (int k = 0; k < m->nv; k++) wide = fmaxf(wide, m->v[k].p[0] * m->v[k].p[0] + m->v[k].p[2] * m->v[k].p[2]);
+            for (int k = 0; k < m->nv; k++) if (!m->v[k].loose) wide = fmaxf(wide, m->v[k].p[0] * m->v[k].p[0] + m->v[k].p[2] * m->v[k].p[2]);
         }
         wide = sqrtf(wide);
         if (!ok) {
@@ -653,7 +659,7 @@ static void *drawer(void *arg) {
         if (big) big_draw(t);
         static int was = -1;
         const int of = s_of;
-        if (of != was) { was = of; for (int i = 0; i < ITEMS; i++) for (int f = 0; pack_of(i) >= 0 && f < 12; f++) model_free(s_models[i][f]), s_models[i][f] = NULL, s_bad[i][f] = 0; }
+        if (of != was) { was = of; for (int i = 0; i < ITEMS; i++) for (int f = 0; skin_all(i) && f < 12; f++) model_free(s_models[i][f]), s_models[i][f] = NULL, s_bad[i][f] = 0; }
         for (int i = 0; i < ITEMS; i++) {
             pthread_mutex_lock(&s_pv_mx);
             const int look = s_item[i].asked && t - s_item[i].asked < 600, focus = s_item[i].focus;
@@ -662,7 +668,7 @@ static void *drawer(void *arg) {
             any = 1;
             const uint32_t c = t % (TURN_MS * 12), form = c / TURN_MS % (uint32_t)forms(i) % 12, in_ = c % TURN_MS;
             if (!s_models[i][form] && !s_bad[i][form]) {
-                s_models[i][form] = model(i, i == SKIN_BASALT ? (int)(CHR_SBUU << 4 | form) : pack_of(i) >= 0 ? (of < 0 ? k_turns[form] : (int)(of << 4 | form)) : (int)form);
+                s_models[i][form] = model(i, i == SKIN_BASALT ? (int)(CHR_SBUU << 4 | form) : skin_all(i) ? (of < 0 ? tier_of(i) == 3 ? k_legend[i - SKIN_SUPREME][form] << 4 : k_turns[form] : (int)(of << 4 | form)) : (int)form);
                 s_bad[i][form] = !s_models[i][form];
                 if (s_bad[i][form]) rt_log("preview: skin %d form %d: no model", i, (int)form);
             }
@@ -675,10 +681,31 @@ static void *drawer(void *arg) {
             s_item[i].ready = 1;
             pthread_mutex_unlock(&s_pv_mx);
         }
+        int left = 0;
+        for (int pass = 0; pass < 2; pass++) {                 /* the pictures that stand still: two a turn */
+            int at = -1, what = 0;
+            pthread_mutex_lock(&s_pv_mx);
+            for (int i = 0; i < THUMBS; i++) if (s_thumb[i].what && !s_thumb[i].ready && t - s_thumb[i].asked < 1500 && (at < 0 || (int)(s_thumb[i].asked - s_thumb[at].asked) > 0)) at = i, left++;
+            if (at >= 0) what = s_thumb[at].what;
+            pthread_mutex_unlock(&s_pv_mx);
+            if (at < 0) { left = 0; break; }
+            const int skin = (what - 1) >> 8, chr = (what - 1) & 255;
+            Model *m = model(skin, skin_all(skin) || skin == SKIN_BASALT ? chr << 4 : 0);
+            if (m) draw(m, .93f, .22f, 0, out);
+            pthread_mutex_lock(&s_pv_mx);
+            if (s_thumb[at].what == what) {
+                if (m) memcpy(s_thumb[at].px, out, sizeof out);
+                s_thumb[at].ready = m ? 1 : -1;
+            }
+            pthread_mutex_unlock(&s_pv_mx);
+            model_free(m);
+            any = 1;
+        }
         if (any) {
             last = ms_now();
             const uint32_t took_ = last - t;
-            if (big && took_ < 28) plat_sleep_us((33 - took_) * 1000);
+            if (left) plat_sleep_us(4000);
+            else if (big && took_ < 28) plat_sleep_us((33 - took_) * 1000);
             else plat_sleep_us(took_ < 55 && !big ? (60 - took_) * 1000 : 5000 + took_ * 300);     /* (a slow phone: never all of a core) */
         } else if (ms_now() - last < 15000) plat_sleep_us(60000);
         else {                                             /* nobody looks any more: all of it given back */
@@ -701,6 +728,25 @@ static void wake(void) {
     pthread_t th;
     on = pthread_create(&th, NULL, drawer, NULL) ? -1 : 1;
     if (on > 0) pthread_detach(th);
+}
+int preview_thumb(int skin, int chr, uint32_t *px) {
+    if (skin < 0 || skin > SKINS || demon_of(chr) < 0) return -1;
+    const int want = (skin << 8 | chr) + 1;
+    const uint32_t t = ms_now();
+    int at = -1, old = 0;
+    wake();
+    pthread_mutex_lock(&s_pv_mx);
+    for (int i = 0; i < THUMBS && at < 0; i++) {
+        if (s_thumb[i].what == want) at = i;
+        if (t - s_thumb[i].asked > t - s_thumb[old].asked) old = i;
+    }
+    if (at < 0) at = old, s_thumb[at].what = want, s_thumb[at].ready = 0;
+    s_thumb[at].asked = t;
+    const int ok = s_thumb[at].ready;
+    if (ok > 0) memcpy(px, s_thumb[at].px, sizeof s_thumb[at].px);
+    if (s_sleeps) s_sleeps = 0, pthread_cond_signal(&s_pv_cv);
+    pthread_mutex_unlock(&s_pv_mx);
+    return ok;
 }
 int preview_fighter(int chr, int skin, uint32_t *px) {
     if (demon_of(chr) < 0) return -1;
@@ -730,7 +776,7 @@ int preview_get(int skin, int focus, uint32_t *px) {
 int preview_stance(int chr, int skin, float at, float turn, uint32_t *px) {
     Rig r = {0};
     if (!rig_load(&r, skin_fits(skin, chr) ? skin : 0, chr << 4, 1) || !r.move || !rig_pose(&r, at * (float)(r.frames - 1))) { rig_free(&r); return 0; }
-    for (int k = 0; k < r.m->nv; k++) r.m->wide = fmaxf(r.m->wide, r.m->v[k].p[0] * r.m->v[k].p[0] + r.m->v[k].p[2] * r.m->v[k].p[2]);
+    for (int k = 0; k < r.m->nv; k++) if (!r.m->v[k].loose) r.m->wide = fmaxf(r.m->wide, r.m->v[k].p[0] * r.m->v[k].p[0] + r.m->v[k].p[2] * r.m->v[k].p[2]);
     r.m->wide = sqrtf(r.m->wide);
     s_wide = FIGHTER_W * 2, s_high = FIGHTER_H * 2;
     draw(r.m, turn, 0, 0, px);

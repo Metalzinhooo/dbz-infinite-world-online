@@ -80,6 +80,9 @@ class Match:
         self.looks = [server.bank.shop.look(p.pid) for p in players]   # (o traje e a aura de cada conta: daqui, nunca do que um jogo diz)
         self.magics = [server.bank.shop.magic(p.pid) for p in players]  # (a cor das magias de cada um)
         self.skins = [server.bank.shop.skins(p.pid) for p in players]  # (os trajes que cada conta tem: os dois jogos trocam por eles na escolha)
+        # (dos pacotes que so tem em parte, para quais lutadores)
+        self.some = ''.join('OWN %d %d %x\n' % (i, *x) for i, p in enumerate(players) for x in server.bank.shop.some(p.pid)) + ('LOOK %d %d\n' % (self.looks[0][0], self.looks[1][0]) if max(s for s, _ in self.looks) > 15 else '')
+        self.suits = ''.join('SUIT %d %s\n' % (i, s) for i, p in enumerate(players) for s in [server.bank.shop.suits_line(p.pid)] if s)     # (o de cada lutador)
         server.matches[self.mid] = self
         for p in players:
             p.match = self
@@ -99,7 +102,7 @@ class Match:
     def flags(self):
         # (8: este servidor passa PEER, o endereco de um jogo para o outro: os controles vao tambem direto, por UDP)
         # (dos bits 8 em diante, 4 para cada um: traje e aura do primeiro, traje e aura do segundo; jogos antigos nao olham)
-        (s0, a0), (s1, a1) = self.looks
+        (s0, a0), (s1, a1) = [(s if s < 16 else 0, a) for s, a in self.looks]      # (um traje depois do 15 nao cabe: LOOK o diz)
         # (16: o dono pode dizer HELLO de novo antes do comeco, com um atraso menor: o que mediu na ligacao direta)
         # (32: aceita PADS, varios controles numa mensagem; so os recebe quem ja mandou um, mesmo vazio)
         return self.one_fight | (self.kind == 'R') << 1 | self.votes << 2 | 8 | 16 | 32 | (s0 | a0 << 4 | s1 << 8 | a1 << 12) << 8
@@ -127,7 +130,7 @@ class Match:
         elif self.away[side]:
             self.back(side)
         self.heard[side] = time.monotonic()
-        conn.write(b'SKINS %d %d\nMAGIC %d %d\nSTART\n' % (*self.skins, *self.magics))
+        conn.write(b'SKINS %d %d\nMAGIC %d %d\n%bSTART\n' % (*self.skins, *self.magics, (self.some + self.suits).encode()))
         if self.decided:                                          # (pode nao ter chegado)
             conn.write(self.decided)
         await conn.drain()
@@ -159,6 +162,8 @@ class Match:
                         out += self.take_packed(side, buf[at:at + 4 + n])
                     elif self.see(side, kind, buf[at + 4:at + 4 + n]):
                         out += buf[at:at + 4 + n]
+                        if kind == HELLO and side == 1 and n >= 12 and out[-n + 8] & 0xB0 == 0x30:
+                            out[-n + 8] &= 0x4F                   # (as regras 3, da 1.8, tiravam as transformacoes: sem elas, os dois jogos usam as do disco)
                     at += 4 + n
                     if self.over:
                         break

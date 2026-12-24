@@ -5,8 +5,8 @@
 #include <stdint.h>
 
 /* the answers of several lines, the last one of each kept */
-enum { SES_PROF, SES_LAST, SES_TOP, SES_SEASON, SES_FRIENDS, SES_ROOMS, SES_MATCHES, SES_LOBBIES, SES_THRONES, SES_LOBBY, SES_CARD, SES_FOUND, SES_SHOP, SES_GOALS, SES_N };
-typedef struct { uint32_t serial; int n; char head[320]; char line[100][128]; } SesBlock;   /* serial 0: none came yet */
+enum { SES_PROF, SES_LAST, SES_TOP, SES_SEASON, SES_FRIENDS, SES_ROOMS, SES_MATCHES, SES_LOBBIES, SES_THRONES, SES_LOBBY, SES_CARD, SES_FOUND, SES_SHOP, SES_GOALS, SES_CHESTS, SES_N };
+typedef struct { uint32_t serial; int n; char head[320]; char line[200][128]; } SesBlock;   /* serial 0: none came yet */
 
 void ses_on(int on);
 int ses_state(void);                        /* 0 off, 1 connecting, 2 on, -1 it failed (tried again by itself) */

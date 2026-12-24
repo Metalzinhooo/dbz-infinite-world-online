@@ -50,6 +50,7 @@ static struct {
     float y[2], flash[2];
     int was_ok[2], flow;
     char text[96];                      /* what was decided, in words */
+    int chest;                          /* the winner's chest has been opened, and its sound made */
 } s_rm;
 
 int rematch_up(void) { return s_rm.state == OPEN && np_votes(); }
@@ -155,7 +156,11 @@ void __wrap_F_0024f890(CPU *restrict c, uint8_t *restrict m) {
             if (++s_rm.gone > 150u) carry_out(win, NV_LOBBY, s_rm.ok ? s_rm.row : NV_NONE);
         } else {
             if (v.side >= 0) {
-                snd = arrow_step(&v);
+                if (!ui_win_hold()) snd = arrow_step(&v);
+                else {                  /* (the winner's chest first) */
+                    s_rm.steps = GUARD / 2, s_rm.released = 0;
+                    if (ui_win_opened() && !s_rm.chest) s_rm.chest = 1, snd = SND_OK;
+                }
                 np_vote_set(s_rm.row, s_rm.ok);
             }
             int other = v.side == 0;
@@ -208,6 +213,7 @@ static void draw(CPU *restrict c, uint8_t *restrict m) {
     NpVote v;
     np_vote(&v);
     og_draws++;
+    if (ui_win_hold() && !ui_win_up()) return;      /* (behind the chest it is drawn, and so ready when it goes) */
     uint32_t at = og_block + OFF_SPR;
     c->r[4].d[0] = 0;
     F_001b44d0(c, m);

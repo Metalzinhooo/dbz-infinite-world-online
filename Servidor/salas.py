@@ -41,11 +41,13 @@ from comandos import Watch
 from controle import Control
 from correio import Mail
 from decisao import MAIN
+from esferas import Spheres
 from legado import Legacy
 from lobby import Lobby
 from painel import Panel, copy
 from partida import Match
 from rede import CHUNK, line, local, websocket
+from robo import Robot
 from sessao import PASSWORD, QUIET_S, TITLE, Session, good_name
 from versao import Release
 
@@ -133,6 +135,8 @@ class Server:
         for i, name in enumerate(cfg['lobby']['fixos']):
             Lobby(self, name, fixed=True, code='Z%04d' % (i + 1))
         self.panel = Panel(self, path)
+        self.spheres = Spheres(self, os.path.join(os.path.dirname(path) or '.', 'esferas'))
+        self.robot = Robot(self, os.path.join(os.path.dirname(path) or '.', 'bot'))
 
     async def client(self, r, w):
         ip = (w.get_extra_info('peername') or ('?',))[0]
@@ -642,6 +646,9 @@ class Server:
                     self.release.beat()
                 if n % 40 == 0:
                     self.sweep(now)
+                if n % 20 == 0:
+                    self.spheres.step()
+                    self.robot.step()
                 if n % 240 == 0:
                     self.panel.sample()
                 if n % 2400 == 0 and not any(m.kind == 'R' and not m.over for m in self.matches.values()):

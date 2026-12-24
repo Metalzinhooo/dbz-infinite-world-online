@@ -21,6 +21,7 @@ import comandos
 from types import SimpleNamespace
 import controle
 import decisao
+import loja
 import painel
 import partida
 import ranque
@@ -43,6 +44,7 @@ class Clock:
 class Base(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         c = self.cfg = copy.deepcopy(CFG)
+        self.chests, c['loja']['baus'] = c['loja']['baus'], []        # (Baus as poe de volta: sem elas a loja vende solto)
         c['busca'].update(mesmo_ip_ranqueada=True, repetir_rival_s=0, janela_mmr=9999)
         c['partida'].update(reconectar_s=1.5, preparar_s=2)
         c['espectadores']['atraso_ranqueada_s'] = 1
@@ -261,6 +263,19 @@ class Salas(Base):
             kinds.append((await other.recv())[0])
         self.assertNotIn(partida.HELLO, kinds)
         self.assertEqual((m.delay, m.got[host.side]), (3, 16))
+
+    async def test_transformacoes_na_1_8(self):
+        """As regras 3 (1.8) tiravam as transformacoes: o convidado que as diz chega ao dono sem elas; o resto passa igual."""
+        x, y = await self.queue(self.who('A'), self.who('B'), 'C')
+        host, other = (x, y) if x.side == 0 else (y, x)
+
+        def hello(d):
+            return struct.pack('<III12s', 0x4f4e4944, 6, d, b'A')
+        for said, heard in ((0x80010F73, 0x80010F43), (0x33, 3), (0xC3, 0xC3), (0x43, 0x43), (3, 3)):
+            other.send(partida.HELLO, hello(said))
+            self.assertEqual(await host.recv(), (partida.HELLO, hello(heard)))
+        host.send(partida.HELLO, hello(0x73))                     # (so o convidado as diz)
+        self.assertEqual(await other.recv(), (partida.HELLO, hello(0x73)))
 
     async def test_controles_juntos_ou_partidos(self):
         """O mesmo chega ao rival e a plateia, venham os controles um a um, varios juntos ou cortados ao meio."""
@@ -1163,6 +1178,16 @@ class Lobbies(Base):
         self.assertNotIn('BLOQUEADO', str(mc.pushed))
         self.assertEqual(await mb.ask('CHAL ' + c.pid), 'NO GONE')
 
+    async def test_ping_na_lista(self):
+        (a, ma), (b, mb) = await self.people(2)
+        row = lambda l: next((x.split('|') for x in l if x.startswith('U ' + a.pid)), None)
+        ma.say('MS 47')
+        await mb.see(lambda l: row(l) and row(l)[6] == '47')
+        self.assertEqual(next(x for x in mb.lobby if x.startswith('LB ')).split('|')[7], '1')
+        ma.say('MS 999999')
+        await mb.see(lambda l: row(l) and row(l)[6] == '9999')
+        self.assertEqual(await ma.ask('MS abc'), 'NO BAD')
+
     async def test_volta_ao_lobby(self):
         self.cfg['lobby']['volta_s'] = 1
         (a, ma), (b, mb) = await self.people(2)
@@ -1352,7 +1377,7 @@ class Economia(Base):
         self.assertEqual((len(set(ids)), len(set(icons))), (len(ids), len(ids)))
         for i in self.s.cfg['loja']['itens']:
             self.assertIn(i['cat'], self.s.cfg['loja']['categorias'])
-            self.assertTrue(len(i['id']) <= 11 and len(i['nome']) <= 31 and i['preco'] > 0 and 0 < int(i['icone'][1:]) < 16)
+            self.assertTrue(len(i['id']) <= 11 and len(i['nome']) <= 31 and i['preco'] > 0 and 0 < int(i['icone'][1:]) < 64)
 
     async def test_traje_e_aura_vao_para_a_luta(self):
         """Cada lado sabe, pelo servidor, o que os dois usam: so o que a conta comprou."""
@@ -1416,6 +1441,319 @@ class Economia(Base):
         self.assertEqual((a.magics, b.magics), ('MAGIC 1 0' if x.side == 0 else 'MAGIC 0 1',) * 2)
 
 
+class Baus(Base):
+    """Os baus: tudo o que sai e o que custa e do servidor."""
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.chests = [{**c, 'preco': c.get('valor', c['preco'])} for c in self.chests]      # (com preco e chave, para testar os dois)
+        self.cfg['loja']['baus'] = self.chests
+        self.cfg['loja']['sorteio']['por_dia'] = 200
+        self.shop = self.s.bank.shop
+        self.a, self.b = self.who('ANA'), self.who('BIA')
+        self.ma, self.mb = await self.a.session(), await self.b.session()
+        self.keys(self.a, 999)
+
+    def keys(self, who, n):
+        for c in self.chests:
+            if 'chave' in c:
+                self.shop.give_key(who.pid, c['chave'], 'TEST', c['id'], n)
+
+    def test_config(self):
+        l, ids = self.cfg['loja'], {i['id']: i for i in self.cfg['loja']['itens']}
+        free, coin, dragon, win = *l['baus'][:3], l['baus'][-1]                                                  # (o gratis e o de moedas: Zeni, chaves e o mais simples dos outros)
+        self.assertEqual((free['id'], free['preco'], coin['id'], coin['preco'], 'chave' in coin), ('XFREE', 0, 'XCOIN', 2000, False))
+        self.assertEqual((win['id'], win['preco'], 'chave' in win, dragon['id'], dragon['preco'], dragon['chave']), ('XWIN', 0, False, 'XDRAGON', 0, 'KDRAGON'))
+        self.assertTrue(all(k[0] == 'Z' and 0 < int(k[1:]) <= 65535 for k, _ in self.shop.prizes(win)) and sum(win['chances']) == 1000)      # (so moedas)
+        self.assertEqual({r for _, r in self.shop.prizes(win)}, {0, 1, 2, 3})
+        self.assertTrue(all(self.shop.key(k) and not self.shop.key(k).get('evento') and k != 'KDRAGON' for k, _ in self.shop.prizes(dragon)))      # (so chaves)
+        self.assertEqual(({r for _, r in self.shop.prizes(dragon)}, sum(dragon['chances'])), ({1, 2}, 1000))
+        self.assertLess(free['chances'][2], coin['chances'][2])                     # (a chave sai um pouco mais no de moedas)
+        for c in (free, coin):
+            self.assertEqual((sum(c['chances']), {r for _, r in self.shop.prizes(c)}), (1000, {0, 1, 2, 3}))
+            for k, r in self.shop.prizes(c):
+                self.assertTrue(k in ids and r == 1 or k[0] == 'Z' and k[1:].isdigit() or self.shop.key(k) and r == 2, k)
+                self.assertFalse((self.shop.key(k) or {}).get('evento') or k == 'KDRAGON')
+        l = {**l, 'baus': l['baus'][3:-1]}
+        self.assertTrue(all(c['preco'] == 0 and c['valor'] > 0 and c['chave'] for c in CFG['loja']['baus'][3:-1]))      # (os outros: so com a chave)
+        odds, by = coin['chances'], [[int(k[1:]) if k[0] == 'Z' else coin['repetida'] if k in ids else 0 for k, r in self.shop.prizes(coin) if r == q] for q in range(4)]
+        self.assertLess(sum(o * sum(x) / len(x) for o, x in zip(odds, by)) / 1000, coin['preco'] * .6)      # (nem o de moedas da lucro)
+        inside = [k for c in l['baus'] for k in c.get('pacotes', []) + list(c.get('itens', []))]
+        self.assertEqual(sorted(inside), sorted(ids))                              # (cada item da loja esta num bau, e so num)
+        self.assertEqual(sum(l['sorteio']['chances']), 1000)
+        for c in l['baus']:
+            prizes = self.shop.prizes(c)
+            self.assertTrue(len(c['id']) <= 11 and len(c['nome']) <= 31 and c['id'] not in ids)
+            self.assertEqual({r for _, r in prizes}, {0, 1, 2, 3})
+            self.assertEqual(sum(r == 3 for _, r in prizes), 3)
+            self.assertTrue(all(ids[k.partition(':')[0]]['cat'] == c['cat'] for k, _ in prizes))
+        s = l['sorteio']                                                            # (abrir nunca da lucro, nem com tudo repetido)
+        self.assertLess(sum(a * b for a, b in zip(s['chances'], s['repetida'])) / 1000 + s['repetida'][2] / s['garantia'][0] + s['repetida'][3] / s['garantia'][1], 100)
+
+    async def test_abrir(self):
+        a, shop = self.a, self.shop
+        self.assertEqual(await self.ma.ask('OPEN XSPACE|2500'), 'NO COINS')
+        shop.adjust(a.pid, 6000, 'x')
+        for bad, no in (('XSPACE|1', 'PRICE'), ('XSPACE|-2500', 'PRICE'), ('NADA|1500', 'GONE'), ('ASTRONAUT|15000', 'GONE')):
+            self.assertEqual(await self.ma.ask('OPEN ' + bad), 'NO ' + no)
+        self.assertEqual(await self.ma.ask('BUY ASTRONAUT|15000'), 'NO GONE')
+        self.assertEqual(await self.ma.ask('WEAR SKINS|ASTRONAUT'), 'NO NOTYOURS')
+        shop.draw = lambda *x: 2 * 42 + 3 + 7
+        self.assertEqual(await self.ma.ask('OPEN XSPACE|2500'), 'OK OPEN XSPACE|94|2|1|0')
+        self.assertEqual(shop.wallet(a.pid)['coins'], 3500)
+        self.assertIn('H 2|80', await self.ma.block('SHOP', 'SHOP'))
+        self.assertIn('I ASTRONAUT|SKINS|15000|0|0|S2|Stellar Odyssey', await self.ma.block('SHOP', 'SHOP'))
+        self.assertEqual(await self.ma.ask('WEAR SKINS|ASTRONAUT'), 'OK WEAR ASTRONAUT')
+        self.assertEqual((shop.look_on(a.pid, 7), shop.look_on(a.pid, 0), shop.look_on(a.pid, -1)), (2, 0, 0))
+        self.assertEqual(await self.ma.ask('OPEN XSPACE|2500'), 'OK OPEN XSPACE|94|2|0|2500')      # (repetido: volta Zeni)
+        self.assertEqual(shop.wallet(a.pid)['coins'], 3500)
+        got = await self.ma.block('CHESTS', 'CHESTS')
+        self.assertEqual(got[:2], ['CHESTS 3500', 'O 719|210|70|1|20|40|100|250|15|500|200|2|%d' % (shop.day_start(shop.today() + 1) - self.s.bank.now())])
+        self.assertIn('C XSPACE|SKINS|2500|Stellar Odyssey|2|0|2|KSPACE|997|-1|0|0', got)
+        self.assertIn('P XSPACE|S16*|%s|0' % ('0' * 42), got)
+        self.assertIn('P XSPACE|S30:7,23,34|333|0', got)
+        self.assertIn('P XSPACE|S2*|%s|80' % ('2' * 42), got)
+        self.assertTrue(any(x.startswith('P XCLASSIC|S4,S5,S7,') for x in got))
+        self.assertTrue(all(len(x) < 126 for x in got))
+        shop.draw = lambda *x: 14
+        self.assertEqual(await self.ma.ask('OPEN XAURA|3500'), 'OK OPEN XAURA|14|3|1|0')
+        self.assertEqual(await self.ma.ask('WEAR AURAS|RAINBOW'), 'OK WEAR RAINBOW')
+
+    async def test_juntar_todos(self):
+        a, shop = self.a, self.shop
+        shop.adjust(a.pid, 200000, 'x')
+        shop.adjust(a.pid, 200000, 'x')
+        shop.adjust(a.pid, 200000, 'x')
+        for k in range(129):
+            shop.draw = lambda *x: k
+            shop.open(a.pid, 'XDEMON', 2500)
+        self.assertTrue(shop.has(a.pid, 'DEMON') and shop.has(a.pid, 'SDEMON'))
+        self.assertEqual((shop.skins(a.pid), shop.some(a.pid)), (8, [(17, (1 << 42) - 1), (24, (1 << 42) - 1), (31, 1 | 1 << 35 | 1 << 40)]))
+        had = shop.wallet(a.pid)['coins']
+        self.assertEqual(await self.ma.ask('OPEN XDEMON|2500'), 'NO OWNED')
+        self.assertEqual(shop.wallet(a.pid)['coins'], had)
+
+    async def test_chances_e_garantia(self):
+        shop, chest = self.shop, next(c for c in self.chests if c['id'] == 'XSPACE')
+        prizes, n = shop.prizes(chest), [0] * 4
+        for _ in range(20000):
+            n[prizes[shop.draw(prizes, 0, 0)][1]] += 1
+        for got, want in zip(n, (14380, 4200, 1400, 20)):
+            self.assertLess(abs(got - want), 5 * want ** .5)
+        self.assertTrue(all(prizes[shop.draw(prizes, 14, 0)][1] >= 2 for _ in range(300)))
+        self.assertTrue(all(prizes[shop.draw(prizes, 0, 499)][1] == 3 for _ in range(300)))
+        epic = legend = worst_e = worst_l = 0
+        self.shop.adjust(self.a.pid, 900000, 'x')
+        self.cfg['loja']['sorteio']['por_dia'] = 0
+        for _ in range(250):
+            try:
+                _, r, _, _ = shop.open(self.a.pid, 'XSPACE', 2500)
+            except loja.No:
+                break
+            epic, legend = 0 if r >= 2 else epic + 1, 0 if r == 3 else legend + 1
+            worst_e, worst_l = max(worst_e, epic), max(worst_l, legend)
+        self.assertTrue(worst_e < 15 and worst_l < 500)
+        rows = self.s.bank.all('SELECT reason, amount FROM ledger WHERE player=?', self.a.pid)
+        self.assertEqual(sum(r['amount'] for r in rows), shop.wallet(self.a.pid)['coins'])
+
+    async def test_limite_do_dia(self):
+        a, shop = self.a, self.shop
+        self.cfg['loja']['sorteio']['por_dia'] = 3
+        shop.adjust(a.pid, 50000, 'x')
+        for cid, price in (('XSPACE', 2500), ('XDEMON', 2500), ('XAURA', 3500)):
+            self.assertTrue((await self.ma.ask('OPEN %s|%d' % (cid, price))).startswith('OK OPEN'))
+        had, keys = shop.wallet(a.pid)['coins'], shop.keys(a.pid)
+        for cid, price in (('XSPACE', 2500), ('XCYBER', 2500)):
+            self.assertEqual(await self.ma.ask('OPEN %s|%d' % (cid, price)), 'NO LIMIT')
+        self.assertEqual((shop.wallet(a.pid)['coins'], shop.keys(a.pid)), (had, keys))     # (nada e cobrado)
+        self.assertEqual(shop.today_opened(a.pid), (3, 3))
+        self.assertEqual(shop.today_opened(self.b.pid), (0, 3))
+        self.s.bank.run("UPDATE ledger SET at=? WHERE reason='CHEST'", shop.day_start(shop.today()) - 1)     # (no dia seguinte, de novo)
+        self.assertTrue((await self.ma.ask('OPEN XSPACE|2500')).startswith('OK OPEN'))
+
+    async def test_parte_de_um_pacote_vai_para_a_luta(self):
+        a, b, shop = self.a, self.b, self.shop
+        shop.adjust(a.pid, 9000, 'x')
+        for k in (87, 127, 3):
+            shop.draw = lambda *x: k
+            shop.open(a.pid, 'XCYBER', 2500)
+        await self.ma.ask('WEAR SKINS|SCYBER')
+        x, y = await self.queue(a, b, 'C')
+        self.assertEqual((a.skins, b.skins), ('SKINS 0 0',) * 2)
+        self.assertEqual(x.flags >> 8, 0)
+        m = next(iter(self.s.matches.values()))
+        self.assertEqual(m.some, 'OWN %d 12 %x\nOWN %d 19 8\nLOOK %s\n' % (x.side, 1 | 1 << 40, x.side, '0 19' if x.side else '19 0'))
+
+    async def test_cada_lutador_com_o_seu(self):
+        a, b, shop = self.a, self.b, self.shop
+        shop.adjust(a.pid, 9000, 'x')
+        for k in (87, 127, 3):                                     # (Goku e Janemba com o do bau; Gohan jovem com o comum)
+            shop.draw = lambda *x: k
+            shop.open(a.pid, 'XCYBER', 2500)
+        self.assertEqual(await self.ma.ask('WEAR SKINS|CYBERPUNK|0'), 'OK WEAR CYBERPUNK')
+        self.assertEqual(await self.ma.ask('WEAR SKINS|SCYBER|3'), 'OK WEAR SCYBER')
+        for bad, no in (('CYBERPUNK|3', 'NOTYOURS'), ('SCYBER|0', 'NOTYOURS'), ('CYBERPUNK|42', 'GONE'), ('CYBERPUNK|-1', 'GONE')):
+            self.assertEqual(await self.ma.ask('WEAR SKINS|' + bad), 'NO ' + no)
+        want = [12, 0, 0, 19] + [0] * 38
+        self.assertEqual(shop.suits(a.pid), want)
+        self.assertEqual((shop.look_on(a.pid, 0), shop.look_on(a.pid, 3), shop.look_on(a.pid, 40)), (12, 19, 0))
+        line = ''.join('%02x' % n for n in want)
+        self.assertIn('W ' + line, await self.ma.block('SHOP', 'SHOP'))
+        self.assertIn('W 0', await self.mb.block('SHOP', 'SHOP'))
+        x, _ = await self.queue(a, b, 'C')
+        m = next(iter(self.s.matches.values()))
+        self.assertEqual(m.suits, 'SUIT %d %s\n' % (x.side, line))
+        await self.ma.ask('WEAR SKINS|CYBERPUNK')                      # (sem dizer quem: todos os que o tem)
+        self.assertEqual(shop.suits(a.pid), [12] + [0] * 39 + [12, 0])
+        self.assertEqual(await self.ma.ask('WEAR SKINS||0'), 'OK WEAR ')
+        self.assertEqual(shop.suits(a.pid), [0] * 40 + [12, 0])
+        await self.ma.ask('WEAR SKINS|')
+        self.assertEqual(shop.suits_line(a.pid), '')
+
+    async def test_chaves(self):
+        a, b, shop, l = self.a, self.b, self.shop, self.cfg['loja']
+        ids = [k['id'] for k in l['chaves']]
+        self.assertEqual(sorted(c['chave'] for c in l['baus'] if 'chave' in c), sorted(ids))        # (cada bau tem a sua, e so a sua)
+        self.assertFalse(any('preco' in k for k in l['chaves']))                    # (nenhuma se compra; o dono pode por a venda)
+        self.assertEqual(await self.mb.ask('BUYKEY KSPACE|0'), 'NO GONE')
+        for k in l['chaves']:
+            if k['id'] in ('KSPACE', 'KDEMON'):
+                k['preco'] = 1000
+        shop.adjust(b.pid, 10000, 'x')
+        self.assertEqual(await self.mb.ask('OPEN XSPACE|2500'), 'NO KEY')
+        self.assertEqual(shop.wallet(b.pid)['coins'], 10000)                       # (sem chave, nada e cobrado)
+        for bad, no in (('KSPACE|1', 'PRICE'), ('KSPACE|-1000', 'PRICE'), ('KNATAL|0', 'GONE'), ('KNATAL|1000', 'GONE'), ('NADA|1', 'GONE')):
+            self.assertEqual(await self.mb.ask('BUYKEY ' + bad), 'NO ' + no)
+        self.assertEqual(await self.mb.ask('BUYKEY KSPACE|1000'), 'OK KEY KSPACE|1')
+        self.assertIn('Y KSPACE|1|Star Compass Key', await self.mb.block('SHOP', 'SHOP'))
+        self.assertTrue((await self.mb.ask('OPEN XSPACE|2500')).startswith('OK OPEN XSPACE|'))
+        self.assertEqual(shop.keys(b.pid), {})
+        self.assertEqual(await self.mb.ask('OPEN XSPACE|2500'), 'NO KEY')
+        await self.mb.ask('BUYKEY KDEMON|1000')
+        self.assertEqual(await self.mb.ask('OPEN XSPACE|2500'), 'NO KEY')          # (a de outro bau nao serve)
+        shop.adjust(b.pid, -99999, 'x')
+        self.assertEqual(await self.mb.ask('OPEN XDEMON|2500'), 'NO COINS')
+        self.assertEqual(shop.keys(b.pid), {'KDEMON': 1})                          # (sem Zeni, a chave fica)
+        for r in self.s.bank.all('SELECT player, item, SUM(amount) n FROM chest_keylog GROUP BY player, item'):
+            self.assertEqual(r['n'], shop.keys(r['player']).get(r['item'], 0))
+        code = shop.make_code('KNATAL', 1, 5)
+        self.assertEqual(await self.mb.ask('CODE ' + code), 'OK CODE 0|Polar Star Key')
+        self.assertEqual(shop.keys(b.pid)['KNATAL'], 1)
+
+    async def test_bau_gratis_e_de_moedas(self):
+        a, b, shop, ma, now = self.a, self.b, self.shop, self.ma, self.s.bank.now
+        self.s.bank.run('DELETE FROM chest_keys'), self.s.bank.run('DELETE FROM chest_keylog')
+        async def line(m, cid):
+            return next(x for x in await m.block('CHESTS', 'CHESTS') if x.startswith('C ' + cid))
+        self.assertEqual(await line(ma, 'XFREE'), 'C XFREE|EXTRAS|0|Free Chest|0|0|0|-|0|0|0|0|834|160|5|1|0|7200')
+        self.assertEqual(await line(ma, 'XCOIN'), 'C XCOIN|EXTRAS|2000|Key Chest|0|0|0|-|0|0|0|0|809|180|10|1')
+        names = [k for k, _ in shop.prizes(self.chests[0])]
+        shop.draw = lambda *x: names.index('KSPACE')
+        self.assertEqual(await ma.ask('OPEN XFREE|0'), 'OK OPEN XFREE|%d|2|1|0' % names.index('KSPACE'))
+        self.assertEqual((await ma.ask('OPEN XFREE|0'), shop.keys(a.pid)), ('NO WAIT', {'KSPACE': 1}))
+        self.assertTrue((await self.mb.ask('OPEN XFREE|0')).startswith('OK OPEN'))        # (cada conta tem a sua hora)
+        self.clock.t += 7190
+        self.assertEqual(await ma.ask('OPEN XFREE|0'), 'NO WAIT')
+        self.assertTrue(0 < shop.free_in(a.pid, self.chests[0]) <= 10)
+        self.clock.t += 11
+        self.assertTrue((await ma.ask('OPEN XFREE|0')).startswith('OK OPEN'))
+        self.assertEqual(await ma.ask('OPEN XFREE|0'), 'NO WAIT')
+        self.cfg['loja']['sorteio']['gratis'] = 5                                         # (o dono mudou: vale na hora)
+        self.clock.t += 301
+        self.assertTrue((await ma.ask('OPEN XFREE|0')).startswith('OK OPEN'))
+        next(c for c in self.chests if c['id'] == 'XSPACE')['preco'] = 0                  # (os outros: so a chave)
+        shop.draw = lambda *x: 0
+        self.assertEqual((await ma.ask('OPEN XSPACE|0'), await ma.ask('OPEN XSPACE|0'), await ma.ask('OPEN XDEMON|2500')), ('OK OPEN XSPACE|0|0|1|0', 'OK OPEN XSPACE|0|0|0|500', 'NO KEY'))
+        self.assertEqual((shop.keys(a.pid), shop.wallet(a.pid)['coins']), ({'KSPACE': 1}, 500))
+        self.assertEqual(await ma.ask('OPEN XCOIN|2000'), 'NO COINS')
+        shop.adjust(a.pid, 1500, 'x')
+        self.assertEqual(await ma.ask('OPEN XCOIN|2000'), 'OK OPEN XCOIN|0|0|1|0')
+        self.assertEqual(shop.wallet(a.pid)['coins'], 300)
+
+    async def test_chave_da_vitoria(self):
+        a, b, shop = self.a, self.b, self.shop
+        self.s.bank.run('DELETE FROM chest_keys'), self.s.bank.run('DELETE FROM chest_keylog')
+        steps, bank = self.cfg['moedas']['passos_min'], self.s.bank
+        def fight(k, winner, steps=steps, left=None):
+            bank.casual('M%d' % k, 0, 'C', [a.pid, b.pid], [0, 1], winner, '', 60, steps)
+            shop.fight('M%d' % k, 0, 'C', [a.pid, b.pid], winner, steps, left)
+        fight(1, 0), fight(2, 1), fight(3, -1), fight(4, 0, steps - 1)
+        def won(p):
+            return [(r['ref'], r['amount']) for r in bank.all("SELECT * FROM ledger WHERE player=? AND reason='WINCHEST' ORDER BY id", p.pid)]
+        self.assertEqual(([x for x, _ in won(a)], [x for x, _ in won(b)], shop.keys(a.pid)), (['M1:0'], ['M2:0'], {}))       # (quem vence, uma vez; nada de chaves)
+        prizes = dict(shop.prizes(next(c for c in self.chests if c['id'] == 'XWIN')))
+        coins = won(b)[0][1]
+        line = 'Q M2:0|%d|%d' % (coins, prizes['Z%d' % coins])
+        self.assertIn(line, await self.mb.block('SHOP', 'SHOP'))
+        self.assertEqual(shop.wallet(b.pid)['coins'], bank.one('SELECT SUM(amount) FROM ledger WHERE player=?', b.pid)[0])
+        shop.fight('M2', 0, 'C', [a.pid, b.pid], 1, steps, None)                              # (a mesma luta nunca paga de novo)
+        self.assertEqual(len(won(b)), 1)
+        self.clock.t += 100
+        self.assertFalse(any(x.startswith('Q ') for x in await self.mb.block('SHOP', 'SHOP')))
+        for k in range(5, 20):
+            fight(k, 0)
+        self.assertLessEqual(len(won(a)), self.cfg['moedas']['par_cheio'])                    # (contra o mesmo rival nao se junta sem fim)
+        got = await self.mb.block('CHESTS', 'CHESTS')
+        self.assertTrue(all(len(x) < 126 for x in got) and not any('XWIN' in x for x in got))  # (nao esta na loja)
+        self.assertEqual(await self.mb.ask('OPEN XWIN|0'), 'NO GONE')
+        n = len(won(b))
+        self.cfg['loja']['chaves_ganhas']['vitoria'] = False
+        self.clock.t += 86400
+        fight(30, 1)
+        self.assertEqual(len(won(b)), n)
+        prizes, n = shop.prizes(next(c for c in self.chests if c['id'] == 'XFREE')), [0] * 4
+        for _ in range(20000):
+            n[prizes[shop.draw(prizes, 999, 9999, [834, 160, 5, 1])][1]] += 1            # (sem garantia: as chances dele, e so)
+        for x, want in zip(n, (16680, 3200, 100, 20)):
+            self.assertLess(abs(x - want), 5 * want ** .5)
+
+    async def test_esferas_do_dragao(self):
+        b, shop, bank = self.b, self.shop, self.s.bank
+        bank.run('DELETE FROM chest_keys'), bank.run('DELETE FROM chest_keylog')
+        with tempfile.TemporaryDirectory() as folder:
+            s = self.s.spheres
+            s.folder = os.path.join(folder, 'esferas')
+            self.assertEqual(s.step(), 0)                                                     # (sem a pasta, nada)
+            os.mkdir(s.folder)
+            def ask(name, q):
+                with open(os.path.join(s.folder, name + '.json'), 'w', encoding='utf-8') as f:
+                    f.write(q if isinstance(q, str) else json.dumps(q))
+            ask('111-1', {'id': '111-1', 'conta': b.pid})
+            ask('bad', '{'), ask('bad2', {'id': 'outro', 'conta': b.pid}), ask('bad3', {'id': 'bad3', 'conta': 'NADA'}), ask('bad4', '[]'), ask('bad5', {'id': 'bad5', 'conta': ['x']})
+            self.assertEqual((s.step(), shop.keys(b.pid)), (1, {'KDRAGON': 1}))
+            self.assertEqual(sorted(os.listdir(s.folder)), ['bad%s.json.ruim' % k for k in ('', '2', '3', '4', '5')])
+            ask('111-1', {'id': '111-1', 'conta': b.pid})
+            self.assertEqual((s.step(), shop.keys(b.pid)), (0, {'KDRAGON': 1}))               # (o mesmo pedido nunca paga de novo)
+        self.assertIn('Y KDRAGON|1|Shenlong Key', await self.mb.block('SHOP', 'SHOP'))
+        got = await self.mb.block('CHESTS', 'CHESTS')
+        self.assertTrue(any(x == 'C XDRAGON|EXTRAS|0|Dragon Ball Chest|0|0|0|KDRAGON|1|-1|0|2|0|550|450|0' for x in got))
+        self.assertTrue(any(x == 'P XDRAGON|Y6,Y7,Y8,Y0,Y1,Y2,Y3,Y4|11122222|0' for x in got))
+        coins = shop.wallet(b.pid)['coins']
+        self.assertTrue((await self.mb.ask('OPEN XDRAGON|0')).startswith('OK OPEN XDRAGON|'))
+        self.assertEqual((sum(shop.keys(b.pid).values()), 'KDRAGON' in shop.keys(b.pid), shop.wallet(b.pid)['coins']), (1, False, coins))
+        self.assertEqual(await self.mb.ask('OPEN XDRAGON|0'), 'NO KEY')
+
+    async def test_evento_de_natal(self):
+        b, shop, l = self.b, self.shop, self.cfg['loja']
+        l['eventos'] = [dict(l['eventos'][0], de=self.s.bank.now() - 5, ate=self.s.bank.now() + 2 * 86400)]
+        self.assertTrue(any(x.startswith('V KNATAL|Night of the Polar Star|') for x in await self.mb.block('GOALS', 'GOALS')))
+        self.assertTrue(any(x.startswith('C XNATAL|SKINS|4000|') and '|KNATAL|0|-1|172' in x for x in await self.mb.block('CHESTS', 'CHESTS')))
+        self.assertEqual(await self.mb.ask('DAILY'), 'OK DAILY 50|KNATAL')
+        self.assertEqual(await self.mb.ask('DAILY'), 'NO TAKENTODAY')
+        self.assertEqual(shop.keys(b.pid), {'KNATAL': 1})
+        l['chaves_ganhas'] = {'diario': [], 'objetivos_do_dia': True, 'objetivos_da_semana': True}
+        real, shop.goals = shop.goals, lambda p: [(*g[:4], g[3], *g[5:]) for g in type(shop).goals(shop, p)]
+        self.assertEqual(await self.mb.ask('CLAIM D1'), 'OK CLAIM 80')
+        self.assertEqual(await self.mb.ask('CLAIM D2'), 'OK CLAIM 120')
+        coins, keys = shop.claim(b.pid, 'D3')                                      # (os tres: uma ao acaso, que nunca e a do evento, e a do evento)
+        self.assertTrue(coins == 60 and len(keys) == 2 and keys[0] != 'KNATAL' and keys[1] == 'KNATAL')
+        self.assertEqual(await self.mb.ask('CLAIM D3'), 'NO CLAIMED')
+        self.assertEqual([len(shop.claim(b.pid, g)[1]) for g in ('W1', 'W3', 'W2')], [0, 0, 1])      # (os tres da semana: uma)
+        self.assertEqual(shop.keys(b.pid)['KNATAL'], 2)
+        self.clock.t += 3 * 86400                                                  # (acabou: nem o presente do dia da mais)
+        self.assertEqual(await self.mb.ask('DAILY'), 'OK DAILY 50')
+        self.assertEqual(shop.keys(b.pid)['KNATAL'], 2)
+
+
 class Painel(Base):
     """O app do dono do servidor (painel.py)."""
     async def asyncSetUp(self):
@@ -1444,6 +1782,178 @@ class Painel(Base):
         got = await self.ask(q, **k)
         self.assertIn('ok', got, got)
         return got['ok']
+
+    async def test_baus(self):
+        """O limite, as chances, as chaves e os eventos dos baus: na hora, e de novo quando o servidor liga."""
+        a, shop, l = self.who('ANA'), self.s.bank.shop, self.cfg['loja']
+        l['baus'] = self.chests
+        await a.session()
+        await self.pair()
+        d = await self.ok('chests')
+        self.assertEqual((d['odds'], len(d['chests']), len(d['keys']), d['days'], d['today']), ([719, 210, 70, 1], 13, 10, [], [0, 0, 0]))
+        self.assertIn('no', await self.ask('setodds', chest='XSPACE', odds=[700, 200, 95, 5]))
+        await self.ok('setodds', chest='XFREE', odds=[800, 150, 49, 1])
+        self.assertEqual(next(c for c in (await self.ok('chests'))['chests'] if c['id'] == 'XFREE')['odds'], [800, 150, 49, 1])
+        self.assertEqual(l['sorteio']['chances'], [719, 210, 70, 1])
+        await self.ok('setodds', chest='XFREE', odds=None)
+        await self.ok('setodds', chest='XDRAGON', odds=[0, 700, 300, 0])
+        for bad in ([1, 700, 299, 0], [0, 1000, 0, 0], [0, 700, 299, 1]):
+            self.assertIn('no', await self.ask('setodds', chest='XDRAGON', odds=bad), bad)
+        await self.ok('setodds', chest='XDRAGON', odds=None)
+        self.assertEqual([g['name'] for g in d['groups']], ['Limites e garantia', 'Zeni de volta por repetida', 'Chaves de graça'])
+        await self.ok('knob', id='loja.sorteio.por_dia', value=2)
+        await self.ok('factory')                                   # (nao mexe nos baus)
+        self.assertEqual(shop.today_opened(a.pid), (0, 2))
+        self.assertEqual((await self.ok('control'))['changed'], 0)
+        for bad in ([700, 210, 70, 1], [1000, 0, 0, 0], [997, 1, 1, True], [500, 500], 'x', [719.0, 210, 70, 1]):
+            self.assertIn('no', await self.ask('setodds', odds=bad), bad)
+        await self.ok('setodds', odds=[700, 200, 95, 5])
+        await self.ok('setkey', key='KSPACE', price=300)
+        await self.ok('setkey', key='KDEMON', price=-1)
+        await self.ok('setkey', key='KNATAL', price=5000)
+        self.assertIn('no', await self.ask('setkey', key='NADA', price=1))
+        await self.ok('setgiftdays', days=[7, 1])
+        self.assertIn('no', await self.ask('setgiftdays', days=[8]))
+        now = self.s.bank.now()
+        e = {'name': 'CARNIVAL', 'key': 'KCYBER', 'from': now - 10, 'until': now + 1000}
+        for x in list((await self.ok('chests'))['events']):
+            await self.ok('dropchestevent', id=x['id'])
+        self.assertIsNone(shop.season_event())
+        await self.ok('setchestevent', **e)
+        self.assertEqual(shop.season_event()['chave'], 'KCYBER')
+        for bad in ({'until': now - 20}, {'key': 'NADA'}, {'name': 'A|B'}, {'name': ''}, {}, {'id': 'NADA'}):      # ({}: duas ao mesmo tempo)
+            self.assertIn('no', await self.ask('setchestevent', **{**e, **bad}), bad)
+        mine = shop.season_event()['id']
+        await self.ok('setchestevent', **{**e, 'id': mine, 'until': now + 5000})
+        self.assertEqual((shop.season_event()['id'], shop.season_event()['ate']), (mine, now + 5000))
+        want = [json.dumps(l[k]) for k in ('sorteio', 'chaves', 'chaves_ganhas', 'eventos')]
+        self.assertEqual((l['sorteio']['chances'], shop.key('KSPACE')['preco'], shop.key('KNATAL')['preco'], 'preco' in shop.key('KDEMON'), l['chaves_ganhas']['diario']),
+                         ([700, 200, 95, 5], 300, 5000, False, [1, 7]))
+        fresh = json.loads(json.dumps(CFG))
+        self.s.cfg['loja'].update({k: fresh['loja'][k] for k in ('sorteio', 'chaves', 'chaves_ganhas', 'eventos')})
+        controle.Control(self.s)                                   # (ligou de novo)
+        self.assertEqual([json.dumps(l[k]) for k in ('sorteio', 'chaves', 'chaves_ganhas', 'eventos')], want)
+        self.s.control = self.s.bank.shop.control
+        await self.ok('setodds', odds=None)
+        await self.ok('setkey', key='KNATAL', price=None)
+        self.assertEqual((l['sorteio']['chances'], 'preco' in shop.key('KNATAL')), ([719, 210, 70, 1], False))
+        await self.ok('give', id=a.pid, item='KNATAL', count=3)        # (chaves de presente, por codigo e para todos)
+        await self.ok('take', id=a.pid, item='KNATAL')
+        self.assertEqual(shop.keys(a.pid), {'KNATAL': 2})
+        await self.ok('giftall', who='all', item='KAURA', ref='abcdefgh1')
+        self.assertEqual((await self.ok('giftall', who='all', item='KAURA', ref='abcdefgh1'))['people'], 0)
+        await self.ok('letter', id=a.pid, text='OI', item='KMAGIC', ref='abcdefgh2')
+        await self.ok('newcode', item='KSPACE', uses=1, days=1)
+        for q, k in (('give', {'id': a.pid}), ('giftall', {'who': 'all', 'ref': 'abcdefgh3'}), ('newcode', {'uses': 1, 'days': 1})):
+            self.assertIn('no', await self.ask(q, item='XSPACE', **k))
+        d = await self.ok('account', id=a.pid)
+        self.assertEqual({k['id']: k['n'] for k in d['keys']}, {'KNATAL': 2, 'KAURA': 1, 'KMAGIC': 1})
+        self.assertEqual(d['opened'], [0, 2])
+        self.s.bank.run('INSERT INTO owned VALUES(?,?,?)', a.pid, 'ASTRONAUT:7', now)
+        self.assertEqual([(i['name'], i['chr']) for i in (await self.ok('account', id=a.pid))['items']], [('Stellar Odyssey', 7)])
+
+    async def test_bot(self):
+        """O bot do Discord: as ordens saem, cada premio chega uma vez so na conta e aparece no perfil dela."""
+        a, b, bank, r = self.who('ANA'), self.who('BIA'), self.s.bank, self.s.robot
+        await a.session(), await b.session()
+        await self.pair()
+        with tempfile.TemporaryDirectory() as d:
+            r.folder = os.path.join(d, 'bot')
+            self.assertEqual((r.step(), (await self.ok('bot'))['age'], (await self.ok('account', id=a.pid))['discord']), (0, None, {'who': None, 'known': False, 'won': []}))
+            self.assertIn('no', await self.ask('botsay', channel='11', text='oi', ref='abcdefg0'))      # (sem bot, nada fica na fila)
+            os.makedirs(os.path.join(r.folder, 'premios'))
+            def tell(**k):
+                with open(os.path.join(r.folder, 'estado.json'), 'w', encoding='utf-8') as f:
+                    json.dump({'canais': [{'id': '11', 'nome': 'bate-papo', 'grupo': 'CHAT'}], 'vinculos': {'5' * 18: a.pid}, 'nomes': {'5' * 18: 'Aninha'}, 'esferas': {'5' * 18: 3},
+                               'ajustes': {'esferas': True, 'esfera_min': 1, 'esfera_canal': '11'}, 'falas': [{'msg': 'm1', 'titulo': 'x'}], 'respostas': [], **k}, f)
+            def orders():
+                p = os.path.join(r.folder, 'ordens')
+                out = []
+                for n in sorted(os.listdir(p)) if os.path.isdir(p) else []:
+                    with open(os.path.join(p, n), encoding='utf-8') as f:
+                        out.append(json.load(f))
+                    os.remove(os.path.join(p, n))
+                return out
+            def claim(drop, who, user, name=None):
+                name = name or '%s-%s' % (drop, user)
+                with open(os.path.join(r.folder, 'premios', name + '.json'), 'w', encoding='utf-8') as f:
+                    json.dump({'id': name, 'solto': drop, 'conta': who, 'discord': user, 'quem': 'x'}, f)
+            tell()
+            got = await self.ok('bot')
+            self.assertEqual((got['alive'], got['people'][0]['name'], got['people'][0]['spheres'], got['drops']), (True, 'ANA', 3, []))
+            q = {'channel': '11', 'item': 'KSPACE', 'count': 2, 'name': 'Chave da Bússola', 'people': 1, 'minutes': 60, 'text': 'Corre! é já', 'ref': 'abcdefg1'}
+            for bad in ({'channel': '99'}, {'item': 'NADA'}, {'item': 'XSPACE'}, {'people': 0}, {'minutes': 0}, {'count': 99}, {'item': 'LSPACE:0'}, {'item': 'GOD:1'}, {'ref': 'x'}, {'text': 'x' * 501}):
+                self.assertIn('no', await self.ask('botdrop', **{**q, **bad}), bad)
+            self.assertEqual(orders(), [])
+            one = (await self.ok('botdrop', **q))['id']
+            self.assertEqual(await self.ok('botdrop', **q), {})                               # (o mesmo toque de novo)
+            o, = orders()
+            self.assertEqual((o['faz'], o['solto'], o['premio'], o['foto'], o['pessoas']), ('solta', one, '2x Chave da Bússola', 'k0', 1))
+            claim('nada', a.pid, '5'), claim(one, 'NADA', '6'), claim(one, a.pid, '7', 'errado|')if os.name != 'nt' else None
+            self.assertEqual(r.step(), 0)
+            claim(one, a.pid, '5')
+            self.assertEqual((r.step(), bank.shop.keys(a.pid)), (1, {'KSPACE': 2}))
+            claim(one, a.pid, '5'), claim(one, b.pid, '6')                                    # (de novo, e depois do ultimo)
+            self.assertEqual((r.step(), bank.shop.keys(a.pid), bank.shop.keys(b.pid)), (0, {'KSPACE': 2}, {}))
+            coins = bank.shop.wallet(b.pid)['coins']
+            two = (await self.ok('botdrop', channel='11', coins=1500, people=5, minutes=10, ref='abcdefg2'))['id']
+            three = (await self.ok('botdrop', channel='11', item='LSPACE:7', people=5, minutes=10, ref='abcdefg3'))['id']
+            self.assertEqual([(o['premio'], o['foto']) for o in orders()], [('1.500 Zeni', ''), ('Galaxy Sovereign', '30-7')])
+            claim(two, b.pid, '6'), claim(three, b.pid, '6')
+            self.assertEqual((r.step(), bank.shop.wallet(b.pid)['coins'], bank.shop.parts(b.pid, 'LSPACE')), (2, coins + 1500, 1 << 7))
+            claim(two, a.pid, '6')                                                            # (a mesma pessoa do Discord, com outra conta)
+            self.clock.t += 3600
+            claim(three, a.pid, '5')                                                          # (muito depois do fim)
+            self.assertEqual(r.step(), 0)
+            await self.ok('botstop', id=two)
+            self.assertIn('no', await self.ask('botstop', id=two))
+            self.assertEqual(orders()[0]['faz'], 'encerra')
+            p = (await self.ok('account', id=a.pid))['discord']
+            self.assertEqual((p['who'], [(w['item'], w['n']) for w in p['won']]), ({'user': '5' * 18, 'name': 'Aninha', 'spheres': 3}, [('KSPACE', 2)]))
+            self.assertEqual(sum(len(x['claims']) for x in (await self.ok('bot'))['drops']), 3)
+            # o que se repete sozinho
+            await self.ok('botauto', channel='11', item='KAURA', people=3, minutes=30, every=5)
+            rule = (await self.ok('bot'))['auto'][0]
+            r.auto()
+            self.assertEqual(orders(), [])
+            t = time.localtime(self.clock.t)
+            self.clock.t += 86400 + (12 - t.tm_hour) * 3600
+            r.auto(), r.auto()
+            self.assertEqual([o['faz'] for o in orders()], ['solta'])
+            await self.ok('botauto', id=rule['id'], on=False)
+            self.clock.t += 86400
+            r.auto()
+            self.assertEqual(orders(), [])
+            await self.ok('botauto', id=rule['id'], drop=True)
+            self.assertEqual((await self.ok('bot'))['auto'], [])
+            # o resto
+            await self.ok('botsay', channel='11', title='Olá', text='Torneio às 20h 🔥', ping=True, ref='abcdefg4')
+            await self.ok('botsay', channel='11', title='Quem vence?', options=['Goku', 'Vegeta'], hours=24, ref='abcdefg5')
+            self.assertIn('no', await self.ask('botsay', channel='11', title='Quem vence?', options=['Goku'], hours=24, ref='abcdefg6'))
+            await self.ok('botunsay', msg='m1'), await self.ok('botsphere'), await self.ok('botsphere', user='5' * 18, have=6)
+            await self.ok('botset', name='esferas', value=False), await self.ok('botset', name='esfera_min', value=2)
+            for bad in (('nada', True), ('esfera_min', 0), ('esfera_min', True), ('esferas', 3), ('esfera_canal', '99')):
+                self.assertIn('no', await self.ask('botset', name=bad[0], value=bad[1]), bad)
+            await self.ok('botlink', user='6' * 18, id=b.pid), await self.ok('botlink', user='5' * 18)
+            for bad in ({'user': '6' * 18, 'id': a.pid}, {'user': 'x', 'id': b.pid}, {'user': '7' * 18}):
+                self.assertIn('no', await self.ask('botlink', **bad), bad)
+            await self.ok('botanswer', topic='Torneio', keys=['torneio'], text='Sábado!')
+            self.assertIn('no', await self.ask('botanswer', topic='Outro'))
+            self.assertEqual([o['faz'] for o in orders()], ['fala', 'enquete', 'apaga', 'esfera', 'esferas_de', 'ajuste', 'ajuste', 'vincula', 'vincula', 'resposta'])
+            # o sorteio
+            had = {p.pid: bank.shop.wallet(p.pid)['coins'] for p in (a, b)}
+            got = await self.ok('raffle', who='all', winners=1, coins=700, ref='abcdefg7')
+            self.assertEqual((got['among'], sum(bank.shop.wallet(k)['coins'] - v for k, v in had.items())), (2, 700))
+            for bad in ({'ref': 'abcdefg7'}, {'fights': 5}, {'winners': 0}, {'coins': 0}):
+                self.assertIn('no', await self.ask('raffle', **{'who': 'all', 'winners': 1, 'coins': 700, 'ref': 'abcdefg8', **bad}), bad)
+            # o perfil inteiro, e uma skin de um lutador so
+            await self.ok('give', id=a.pid, item='RSPACE:3')
+            self.assertIn('no', await self.ask('give', id=a.pid, item='RSPACE:3'))
+            self.assertIn('no', await self.ask('give', id=a.pid, item='RSPACE:42'))
+            self.assertIn('no', await self.ask('newcode', item='RSPACE:3', uses=1, days=1))
+            bank.shop.wear(a.pid, 'SKINS', 'RSPACE', 3)
+            p = await self.ok('account', id=a.pid)
+            self.assertEqual((p['suits'][3], sum(p['suits']), p['chars'], p['chests']), (23, 23, [], []))
 
     async def test_entrada(self):
         code = painel.pair_code(self.s.bank)

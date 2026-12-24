@@ -14,7 +14,7 @@
      each fixed to a bone, coloured by a picture of their own;
    - under the closed helmet the hair is gathered at one point, so nothing of it shows; his arms too, in sleeves of their own;
    - the visor's glass goes last, over what is behind it;
-   - and where he stands an aura can be put (aura.h).
+   - and where he stands the small lightning of an aura can be put (aura.h).
    Only the picture changes. Nothing here runs when neither wears anything. */
 #include <math.h>
 #include <stdint.h>
@@ -45,7 +45,7 @@ enum { J_HIPS, J_SPINE, J_CHEST, J_BLADE, J_SHOULDER, J_ARM, J_ELBOW, J_WRIST, J
 #define POSES 64      /* (a slow picture may be many steps behind the game) */
 typedef struct {
     uint32_t seq;                       /* (odd while being written) */
-    int side, chr, costume, form, whole;
+    int side, chr, costume, form, whole, act;      /* (act: the number of the blow under way; 0: none) */
     V3 root, mid;                       /* where he stands; his hips from there */
     Place bone[BONES], joint[JOINTS], skull;
     V3 part[NODES]; int parts;          /* where each bone is: his hands and his face, not of the skin, are drawn from there */
@@ -58,7 +58,9 @@ static Pose s_pose[POSES];
 static uint32_t s_posed;
 static struct { float m[NODES][16]; int up[NODES], n, nout; uint32_t out[384]; } s_now;   /* the one being made */
 
-static int wants(int side) { return skin_worn(side) || aura_worn(side); }
+static int worn(int side) { return skin_base(skin_worn(side)); }      /* (what a supreme one is made of) */
+static int sparks(int side) { return k_aura[aura_worn(side)].bolts > 0; }
+static int wants(int side) { return worn(side) || sparks(side); }
 static uint32_t rd32(const uint8_t *m, uint32_t a) { uint32_t v; memcpy(&v, m + (a & (IW_RAM_SIZE - 4u)), 4); return v; }
 static uint32_t place_hash(const void *p) {
     uint32_t v[3];
@@ -88,7 +90,7 @@ static int basalt_stage(int side, const uint8_t *m) {
     return stage;
 }
 int pose_begin(const uint8_t *m, uint32_t gp, uint32_t who) {
-    for (int i = 0; i < 2; i++) skin_wear(i, np_look(i) & 15, np_look(i) >> 4), magic_wear(i, np_magic(i));
+    for (int i = 0; i < 2; i++) skin_wear(i, np_look(i) & 255, np_look(i) >> 8), magic_wear(i, np_magic(i));
     const uint32_t b = rd32(m, gp - 0x7380u) + 0x800u;
     if ((who != b && who != b + 0x20d0u) || !wants(who != b)) return 0;
     Pose *p = &s_pose[s_posed % POSES];
@@ -97,7 +99,9 @@ int pose_begin(const uint8_t *m, uint32_t gp, uint32_t who) {
     p->chr = m[0x5d7f84 + 2 * p->side];
     p->costume = (int)rd32(m, who + 0xb90);
     p->form = (int)rd32(m, who + 0xb94);
-    if (skin_worn(p->side) == SKIN_BASALT && p->chr == CHR_SBUU) p->form = basalt_stage(p->side, m);
+    const uint32_t step = rd32(m, who + 0x1830);
+    p->act = step >= 0x100000u && step < IW_RAM_SIZE ? (int)(rd32(m, step + 24) & 0xffff) : 0;
+    if (worn(p->side) == SKIN_BASALT && p->chr == CHR_SBUU) p->form = basalt_stage(p->side, m);
 #ifdef IW_PC_DEBUG
     if (getenv("IW_FORM")) p->form = atoi(getenv("IW_FORM"));      /* (to look at one without the ki for it) */
 #endif
@@ -116,11 +120,11 @@ int pose_begin_wheel(const uint8_t *m, uint32_t shown) {
     const uint32_t now = rd32(m, shown + 0xb4) ^ (uint32_t)side << 31 ^ (uint32_t)np_look(side) << 20;
     if (getenv("IW_WHEEL_LOG") && now != last) last = now, rt_log("wheel: side %d model %d costume %d fighter %d look %d", side, r[0xb4] | r[0xb5] << 8, r[0xb6] | r[0xb7] << 8, m[0x5d7f84 + 2 * side], np_look(side));
 #endif
-    for (int i = 0; i < 2; i++) skin_wear(i, np_look(i) & 15, np_look(i) >> 4), magic_wear(i, np_magic(i));
-    if (!skin_worn(side)) return 0;
+    for (int i = 0; i < 2; i++) skin_wear(i, np_look(i) & 255, np_look(i) >> 8), magic_wear(i, np_magic(i));
+    if (!worn(side)) return 0;
     Pose *p = &s_pose[s_posed % POSES];
     __atomic_store_n(&p->seq, 2 * s_posed + 1, __ATOMIC_RELEASE);
-    p->side = side, p->chr = m[0x5d7f84 + 2 * side], p->costume = r[0xb6] | r[0xb7] << 8, p->form = 0;
+    p->side = side, p->chr = m[0x5d7f84 + 2 * side], p->costume = r[0xb6] | r[0xb7] << 8, p->form = 0, p->act = 0;
     float at[4];                           /* (how far it has still to slide in; where it stands, in a world seen from behind) */
     memcpy(at, r + 0xb8, 4), memcpy(at + 1, r + 0xc0, 12);
     p->root = (V3){-(at[1] + (side ? at[0] : -at[0])), at[2], -at[3]};
@@ -223,9 +227,11 @@ static V3 fitted(int chr, int joint, V3 v) {
     if (joint >= J_ARM && joint <= J_WRIST) return (V3){v.x * .73f, v.y * .80f, v.z * .80f};
     return (V3){v.x * .80f, v.y * .79f, v.z * .87f};
 }
-/* a place on whole clothes, and its normal, now */
+static V3 scaled(V3 v, V3 k) { return (V3){v.x * k.x, v.y * k.y, v.z * k.z}; }
+/* a place on whole clothes, and its normal, now (form: a pack's, cut to each fighter's measure; -1: Goku's and a few others') */
 static V3 turn(const Place *w, V3 v);
-static void sewn(const Place *j, int chr, const uint8_t b[4], const float w[4], V3 p, V3 n, V3 *at, V3 *out) {
+static V3 demon_size(int who, int form, int bone);
+static void sewn(const Place *j, int chr, int form, const uint8_t b[4], const float w[4], V3 p, V3 n, V3 *at, V3 *out) {
     static const uint8_t of[J_END - J_SHOULDER_HALF] = {J_SHOULDER, J_ELBOW, J_WRIST, J_THIGH, J_KNEE};
     *at = *out = (V3){0, 0, 0};
     for (int i = 0; i < 4 && w[i] > .001f; i++) {
@@ -233,7 +239,7 @@ static void sewn(const Place *j, int chr, const uint8_t b[4], const float w[4], 
         const int base = one >= J_SHOULDER_HALF ? of[one - J_SHOULDER_HALF] : one;
         V3 o = k_joint[base];
         if (one >= J_BLADE && !left) o.x = -o.x;
-        *at = add(*at, mul(add(j[b[i]].o, turn(&j[b[i]], fitted(chr, base, sub(p, o)))), w[i]));
+        *at = add(*at, mul(add(j[b[i]].o, turn(&j[b[i]], form < 0 ? fitted(chr, base, sub(p, o)) : scaled(sub(p, o), demon_size(demon_of(chr), form, 200 + base)))), w[i]));
         *out = add(*out, mul(turn(&j[b[i]], n), w[i]));
     }
 }
@@ -412,9 +418,8 @@ static int take(uint32_t i) {
 /* the aura of one whose meshes are going by: put once a picture, when the first pass of them is over, so that what it covers
    is there already */
 static struct { int on, done; unsigned frame; uint32_t pose; float w[4][4], m[4][4]; } s_due[2];
-static void aura_put(int side, Emit emit) {
+static void aura_shot(int side, int kind, float far, float seed, Emit emit) {
     static uint32_t n;
-    s_due[side].on = 0;
     AuraShot *a = &g_aura_shot[n & 31];
     const float (*m)[4] = (const float (*)[4])s_due[side].m;
     const Pose *p = &s_at;
@@ -423,7 +428,7 @@ static void aura_put(int side, Emit emit) {
     V3 r = unit(cross((V3){0, 1, 0}, (V3){m[0][3], m[1][3], m[2][3]})), back = unit((V3){m[0][3], 0, m[2][3]});
     const V3 h = p->mid, at = {h.x * w[0][0] + h.y * w[1][0] + h.z * w[2][0] + w[3][0], h.x * w[0][1] + h.y * w[1][1] + h.z * w[2][1] + w[3][1],
                                h.x * w[0][2] + h.y * w[1][2] + h.z * w[2][2] + w[3][2]};
-    const V3 c = add(at, mul(back, 1.2f));
+    const V3 c = add(at, mul(back, far));
     const float low = h.y < 7.2f ? -h.y - .2f : -7.4f;      /* (from his feet, not from under the floor) */
     for (int k = 0; k < 4; k++) {
         const V3 q = add(add(c, mul(r, k & 1 ? 12.5f : -12.5f)), (V3){0, k & 2 ? low + 27.5f : low, 0});
@@ -431,12 +436,16 @@ static void aura_put(int side, Emit emit) {
     }
     static uint64_t t0;
     if (!t0) t0 = rt_now_us();
-    a->kind = aura_worn(side);
+    a->kind = kind;
     a->time = (float)((rt_now_us() - t0) % 600000000ull) * 1e-6f;
-    a->seed = side ? 37.f : 11.f;
+    a->seed = seed;
     a->power = 1.1f + .06f * (float)(p->form > 5 ? 5 : p->form < 0 ? 0 : p->form);
     __atomic_thread_fence(__ATOMIC_RELEASE);
     reg(0x7C, n++ & 31, emit);
+}
+static void aura_put(int side, Emit emit) {
+    s_due[side].on = 0;
+    if (k_aura[aura_worn(side)].bolts > 0) aura_shot(side, aura_worn(side), 1.2f, side ? 37.f : 11.f, emit);
 }
 
 static void aura_near(int side, Emit emit) {
@@ -448,7 +457,7 @@ static void aura_near(int side, Emit emit) {
             s_due[i].on = 0;
             s_at = keep;
         }
-    if (side < 0 || !aura_worn(side)) return;
+    if (side < 0 || !sparks(side)) return;
     /* (once a picture. The count of them may go up in the middle of one, so his shadow, whose picture is a small one, tells
        that he has been drawn; where there is none, his turn again after the
        other's does, or another pose) */
@@ -473,7 +482,7 @@ static uint32_t part_look(V3 at, uint32_t last) {
     float least = 144;
     uint32_t v = 0;
     int chr[2] = {-1, -1}, whom = -1;
-    if (!skin_worn(0) && !skin_worn(1)) return 0;
+    if (!worn(0) && !worn(1)) return 0;
     for (uint32_t i = last; i-- && last - i <= 4;) {
         const Pose *p = &s_pose[i % POSES];
         const uint32_t q = __atomic_load_n(&p->seq, __ATOMIC_ACQUIRE);
@@ -484,9 +493,9 @@ static uint32_t part_look(V3 at, uint32_t last) {
         const int look = skin_look(skin_worn(p->side), p->chr, p->form), form = p->form, side = p->side & 1, his = p->chr;
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (__atomic_load_n(&p->seq, __ATOMIC_RELAXED) != q) continue;
-        if (chr[side] < 0) chr[side] = his, skin_side_look[side] = look >= SK_DEMONS ? SK_LOOK(look, form) : 0;
+        if (chr[side] < 0) chr[side] = his, skin_side_look[side] = look >= SK_DEMONS ? sk_wear(skin_worn(side), his, form) : 0;
         if (near_ >= least) continue;
-        least = near_, whom = side, v = look >= SK_DEMONS ? SK_LOOK(look, form) : 0;
+        least = near_, whom = side, v = look >= SK_DEMONS ? sk_wear(skin_worn(side), his, form) : 0;
     }
     const int both = chr[0] >= 0 && chr[1] >= 0;
     if (whom < 0) {                                          /* (near nobody, as a cape's before it has moved: the picture tells) */
@@ -497,6 +506,7 @@ static uint32_t part_look(V3 at, uint32_t last) {
     if (both && chr[!whom] != chr[whom] && skin_side_look[!whom]) v |= SK_GUESS | (whom ? 0 : SK_GUESS_1);
     return v;
 }
+static uint32_t s_part;                                 /* the look of a mesh that is a part of somebody: his cape, his armour's plates */
 /* the constants of a mesh have gone by: whose is it, which of his poses, the latest until the vertices tell */
 static void whose(Emit emit) {
     const uint32_t last = __atomic_load_n(&s_posed, __ATOMIC_ACQUIRE);
@@ -515,7 +525,8 @@ static void whose(Emit emit) {
     s_side = side;
     const int skin = side >= 0 ? skin_worn(side) : 0;
     const int look = skin ? skin_look(skin, s_at.chr, s_at.form) : 0;
-    look_at(look ? SK_LOOK(look, s_at.form) : side < 0 && s_con[3][3] == 1 ? part_look(at, last) : 0, emit);
+    s_part = side < 0 && s_con[3][3] == 1 ? part_look(at, last) : 0;
+    look_at(look ? sk_wear(skin, s_at.chr, s_at.form) : s_part, emit);
     aura_near(side, emit);
     s_p = &s_passes[prim(&s_set) >> 24 & 1];
 }
@@ -532,11 +543,13 @@ static void match(const uint32_t *d, uint32_t n) {
     }
 }
 /* he wears one with pieces */
-static int pieces(void) { const int k = s_side >= 0 ? skin_worn(s_side) : 0; return k >= SKIN_ASTRONAUT && s_at.whole && skin_fits(k, s_at.chr); }
+static int pieces(void) { const int k = s_side >= 0 ? worn(s_side) : 0; return k && !dyed(k) && s_at.whole && skin_fits(skin_worn(s_side), s_at.chr); }
 static int look_now(void) { return skin_look(skin_worn(s_side), s_at.chr, s_at.form); }
+static int legend(void) { return pieces() && (tier_of(skin_worn(s_side)) == 3 || skin_worn(s_side) == SKIN_BLACK_GOLD); }
+static int clad(void) { return pieces() && (worn(s_side) == SKIN_NATAL || legend()); }      /* (whole clothes: nothing of his own under them) */
 static int fiend(void) { return pieces() && look_now() >= SK_DEMONS; }
-static int casual(void) { return pieces() && !fiend() && skin_worn(s_side) >= SKIN_DRIVER; }
-static int astronaut(void) { return pieces() && skin_worn(s_side) <= SKIN_DEMON && !fiend(); }
+static int casual(void) { return pieces() && !fiend() && worn(s_side) >= SKIN_DRIVER; }
+static int astronaut(void) { return pieces() && worn(s_side) >= SKIN_ASTRONAUT && worn(s_side) <= SKIN_DEMON && !fiend(); }
 
 /* (declared above, for the clothes) */
 static V3 turn(const Place *w, V3 v) { return add(add(mul(w->x, v.x), mul(w->y, v.y)), mul(w->z, v.z)); }
@@ -565,6 +578,7 @@ static void material(int glass, Emit emit) {
     }
     emit(b, n);
 }
+static int s_loose;                                         /* (the strip now is one of what drifts about him: preview.c does not measure him by it) */
 static void strips(int set, int glass, Emit emit) {
     static uint32_t b[4 + 4 + 12 * PER + 4] __attribute__((aligned(64)));
     uint32_t sent = 0;
@@ -587,16 +601,19 @@ static void strips(int set, int glass, Emit emit) {
         b[4] = 1; b[5] = nv; b[6] = b[7] = 0;
         for (uint32_t v = 0; v < nv; v++) {
             const uint32_t i = v ^ (s->bone == PAD_R);      /* (his right shoulder's space is the left one's in a mirror) */
-            V3 at = s->p[i];
-            if (joint) { if (s->wave) at = demon_move(s->wave, at, now); at = (V3){at.x * size.x, at.y * size.y, at.z * size.z}; }
-            else if (s->wave) {                                  /* (a flame streams: the further along, the more) */
+            V3 at = s->p[i], face = s->n[i];
+            if (joint && s->wave == DRIFT) face = drift(s->uv, face, now, 1);
+            else if (joint && s->wave >= SPIN && s->wave < STREAM) face = spin(s->wave, face, now, 1);
+            if (s->wave >= STREAM) at = stream_move(s->wave, at, s->uv[i][1], now);
+            if (joint) { if (s->wave == DRIFT) at = drift(s->uv, at, now, 0); else if (s->wave && s->wave < STREAM) at = demon_move(s->wave, at, now); at = (V3){at.x * size.x, at.y * size.y, at.z * size.z}; }
+            else if (s->wave && s->wave < STREAM) {                                  /* (a flame streams: the further along, the more) */
                 const float l = s->uv[i][1], k = l * (.25f + .75f * l), g = (float)s->wave * 2.1f;
                 at.x += k * (.85f * sinf(9 * l - now * 8 + g) + .22f * sinf(21 * l - now * 17 + g));
                 at.y += k * (.95f * sinf(8 * l - now * 7 + g * 1.7f) + .32f * sinf(19 * l - now * 15));
             }
             V3 p, q;
-            if (s->bone >= SEWN) sewn(s_at.joint, s_at.chr, s_sewn[s->bone - SEWN].b[i], s_sewn[s->bone - SEWN].w[i], at, s->n[i], &p, &q);
-            else p = add(w->o, turn(w, at)), q = turn(w, s->n[i]);
+            if (s->bone >= SEWN) sewn(s_at.joint, s_at.chr, set >= SUIT_DEMONS ? s_at.form < 0 ? 0 : s_at.form : -1, SEWN_AT(s->bone - SEWN)->b[i], SEWN_AT(s->bone - SEWN)->w[i], at, face, &p, &q);
+            else p = add(w->o, turn(w, at)), q = turn(w, face);
             float f[12] = {p.x, p.y, p.z, 1, q.x, q.y, q.z, 1, 0, 0, 1, 0};
             colour_at(&f[8], s->color, s->uv[i][0], s->uv[i][1]);
             memcpy(&b[8 + 12 * v], f, 48);
@@ -604,7 +621,9 @@ static void strips(int set, int glass, Emit emit) {
         const uint32_t n = 8 + 12 * nv;
         b[n] = sent++ ? 0x17000000u : 0x14000008u;   /* (the program goes over to strips: a mesh's last batches are lists) */
         b[n + 1] = b[n + 2] = b[n + 3] = 0;
+        s_loose = s->wave == DRIFT;
         emit(b, n + 4);
+        s_loose = 0;
     }
 }
 static int suit_now(void) {
@@ -612,23 +631,32 @@ static int suit_now(void) {
         const int look = pack_look(look_now()), n = pack_forms(look % DEMONS, look / DEMONS);
         return SUIT_DEMONS + 6 * look + (s_at.form < n ? s_at.form : n - 1);
     }
-    if (casual()) return skin_worn(s_side) == SKIN_DRIVER ? SUIT_DRIVER : skin_worn(s_side) == SKIN_RANGER && s_at.form ? SUIT_RANGER_SUPER : skin_worn(s_side) >= SKIN_RANGER ? SUIT_RANGER + skin_worn(s_side) - SKIN_RANGER : SUIT_POSTBOY;
-    const int d = skin_worn(s_side) == SKIN_DEMON ? SUIT_SUN - SUIT_STATION : 0;
+    if (casual()) return grown_suit(worn(s_side), s_at.form, worn(s_side) == SKIN_DRIVER ? SUIT_DRIVER : worn(s_side) == SKIN_RANGER && s_at.form ? SUIT_RANGER_SUPER : worn(s_side) >= SKIN_RANGER ? SUIT_RANGER + worn(s_side) - SKIN_RANGER : SUIT_POSTBOY);
+    const int d = worn(s_side) == SKIN_DEMON ? SUIT_SUN - SUIT_STATION : 0;
     return s_at.form == 4 ? SUIT_STATION + d : s_at.form == 5 ? SUIT_TITAN + d : SUIT_SPACE;
 }
 static int closed(void) { const int k = suit_now(); return k != SUIT_SUN && k != SUIT_BEAST; }       /* the helmet: no hair out of it */
+static int has_plates(int who) { return (who >= 19 && who <= 22) || who == 34; }      /* an armour with plates: Raditz, Nappa, Ginyu, Recoome, Bardock */
+#include "tuck.h"
+#include "blows.h"
 static void mesh_end(Emit emit) {
     if (s_mesh == MATERIAL && pieces()) {
         s_p->cloth = s_set;
         suits();
-        if (fiend()) pack_suits(pack_look(look_now()) / DEMONS, pack_look(look_now()) % DEMONS);
-        const int set = suit_now();
-        look_at(SK_LOOK(look_now(), s_at.form) | SK_PALETTE, emit);
+        if (fiend() && !legend()) pack_suits(pack_look(look_now()) / DEMONS, pack_look(look_now()) % DEMONS);
+        int set = suit_now();
+        if (streams_of(skin_worn(s_side)) >= 0) set = supreme_suit(streams_of(skin_worn(s_side)), demon_of(s_at.chr), s_at.form, set);
+        look_at(sk_wear(skin_worn(s_side), s_at.chr, s_at.form) | SK_PALETTE, emit);
         material(0, emit);
         strips(set, 0, emit);
         /* (the glass in the first pass alone: the next ones add shade, outline and shadow) */
-        if (prim(&s_p->cloth) == 0x300DC018u) strips(set, 1, emit);
-        look_at(SK_LOOK(look_now(), s_at.form), emit);
+        const int first = prim(&s_p->cloth) == 0x300DC018u;
+        static Blow blow;
+        const int blows = streams_of(skin_worn(s_side)) >= 0 && blow_of(&blow);
+        if (first && blows) blow_drawn(streams_of(skin_worn(s_side)), &blow, 0, emit);      /* (light: with no black line about it) */
+        if (first) strips(set, 1, emit);
+        if (first && blows) material(0x34, emit), blow_drawn(streams_of(skin_worn(s_side)), &blow, 1, emit);
+        look_at(sk_wear(skin_worn(s_side), s_at.chr, s_at.form), emit);
     }
     s_mesh = OUT;
 }
@@ -693,12 +721,123 @@ static void mesh_dump(const uint32_t *d, uint32_t n, uint32_t per) {
     }
 }
 #endif
+/* under the Christmas clothes: what he wore is not drawn (gathered at his hips), what is on his head goes into the hat. The
+   strip's vertices go to b, after its code and header. 0: nothing of this */
+#include "natal_mesh.h"
+static int s_under;
+/* what he has on his head, that his hair goes in: 0 nothing */
+static int hat_now(int who, int form) {
+    form = form < 0 ? 0 : form > 5 ? 5 : form;
+    suits();
+    if (s_side >= 0 ? legend() : 1) if (s_side >= 0) { supreme_suit(streams_of(skin_worn(s_side)), who, form, 0); return s_hats_l[who][form]; }
+    pack_suits(PACK_NATAL, who);
+    return s_hats[who][form < k_demon_forms[who] ? form : k_demon_forms[who] - 1];
+}
+static int natal_mesh(const uint32_t *d, uint32_t n, uint32_t per, uint32_t *b) {
+    if (s_mesh == OUT) {
+        const uint64_t hash = st_hash(d, n, per);
+        s_mesh = OTHER, s_under = 0;
+        for (uint32_t i = 0; per == 12 && i < sizeof k_fiend_cloth / sizeof *k_fiend_cloth; i++)
+            if (s_at.chr == k_fiend_cloth[i].chr && n == k_fiend_cloth[i].n && hash == k_fiend_cloth[i].hash) s_mesh = MATERIAL;
+        /* (the shell of a grown Cell shines as metal, and so would the cloth: his skin lends its material) */
+        if (s_at.chr == 28 && n == 24 && hash == 0xe6cc7b4a75612715ull) s_mesh = OTHER;
+        if (s_at.chr == 28 && n == 20 && hash == 0x4291186c468aea87ull) s_mesh = MATERIAL;
+        for (int i = k_under_first[s_at.chr], to = k_under_first[s_at.chr + 1]; i < to; i++)
+            if (k_natal_under[i].n == n && k_natal_under[i].hash == hash) s_under = k_natal_under[i].kind;
+    }
+    const int hat = hat_now(demon_of(s_at.chr), s_at.form);
+    if (!s_under || (s_under == 2 && !hat)) return s_under = s_under == 2 ? 3 : s_under, 1;
+    if (s_under == 3) { if (!hat) return 1; s_under = 2; }
+    b[0] = b[1] = b[2] = 0;
+    memcpy(&b[4], d, (4 + per * n) * 4);
+    const Place *h = &s_at.skull;
+    const V3 size = demon_size(demon_of(s_at.chr), s_at.form, SKULL);
+    for (uint32_t v = 0; v < n; v++) {
+        V3 p;
+        if (s_under == 1) p = s_at.joint[J_HIPS].o;
+        else {
+            memcpy(&p, &d[4 + per * v], 12);
+            const V3 e = sub(p, h->o);
+            p = in_hat(hat, (V3){dot(e, h->x) / size.x, dot(e, h->y) / size.y, dot(e, h->z) / size.z});
+            p = add(h->o, turn(h, (V3){p.x * size.x, p.y * size.y, p.z * size.z}));
+        }
+        memcpy(&b[8 + per * v], &p, 12);
+    }
+    return 1;
+}
+static int natal_part(const uint32_t *c, uint32_t words, uint32_t n, uint32_t per, Emit emit);
+/* the black under some hair (Goku's, Goten's), places alone: none of it under a hat. 1: it was sent on here */
+static int natal_black(const uint32_t *c, uint32_t words, Emit emit) {
+    static uint32_t b[1060] __attribute__((aligned(64)));
+    const uint32_t n = c[2] & 0xFFFF;
+    if (s_side < 0) return natal_part(c, words, n, 4, emit);
+    if (s_side < 0 || words + 3 > sizeof b / 4 || !clad() || demon_of(s_at.chr) < 0) return 0;
+    if (!hat_now(demon_of(s_at.chr), s_at.form)) return 0;
+    b[0] = b[1] = b[2] = 0;
+    memcpy(&b[3], c, words * 4);
+    for (uint32_t v = 0; v < n; v++) memcpy(&b[8 + 4 * v], &s_at.skull.o, 12);
+    emit(b, words + 3);
+    return 1;
+}
+/* a part of his that is under his Christmas clothes, or in their way: his armour's plates, his own cape */
+static int natal_part(const uint32_t *c, uint32_t words, uint32_t n, uint32_t per, Emit emit) {
+    static uint32_t b[1060] __attribute__((aligned(64)));
+    static int gone;
+    int sup;
+    const uint32_t his = sk_plain(s_part & 0xFFFF, &sup);
+    const int look = s_part && (his & 7) < RICH_FORM ? (int)SK_WHO(his) - SK_DEMONS : -1;
+    /* (an epic's too, of who wears an armour with plates: they would go through its shoulders and its belt) */
+    const int epic = look >= 0 && !sup && look / DEMONS != PACK_NATAL;
+    if (look < 0 || (epic && !has_plates(look % DEMONS)) || words + 3 > sizeof b / 4) return 0;
+    if (s_mesh == OUT) {
+        const uint64_t hash = st_hash(c + 1, n, per);
+        s_mesh = OTHER, gone = 0;
+        for (uint32_t i = 0; i < sizeof k_natal_part / sizeof *k_natal_part; i++) if (k_natal_part[i].n == n && k_natal_part[i].hash == hash) gone = 1 + (int)i;
+#ifdef IW_PC_DEBUG
+        static uint64_t said[512];
+        static int nsaid;
+        int k = 0;
+        while (k < nsaid && said[k] != hash) k++;
+        if (k == nsaid && nsaid < 512) {
+            V3 lo = {1e9f, 1e9f, 1e9f}, hi = {-1e9f, -1e9f, -1e9f};
+            for (uint32_t v = 0; v < n; v++) { V3 p; memcpy(&p, &c[5 + per * v], 12); lo = (V3){fminf(lo.x, p.x), fminf(lo.y, p.y), fminf(lo.z, p.z)}, hi = (V3){fmaxf(hi.x, p.x), fmaxf(hi.y, p.y), fmaxf(hi.z, p.z)}; }
+            said[nsaid++] = hash;
+            rt_log("PART %d %u/%u 0x%016llxull %d | %.1f %.1f %.1f | %.1f %.1f %.1f", look % DEMONS, n, per, (unsigned long long)hash, gone, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
+        }
+#endif
+    }
+    if (!gone || (epic && k_natal_part[gone - 1].y > 0) || (sup && k_natal_part[gone - 1].y > 0 && !s_hats_l[look % DEMONS][his & 7])) return 0;
+    b[0] = b[1] = b[2] = 0;
+    memcpy(&b[3], c, words * 4);
+    const float up = k_natal_part[gone - 1].y, out = k_natal_part[gone - 1].z;
+    for (uint32_t v = up > 0 ? 0 : 1; v < n; v++) {
+        V3 p;
+        memcpy(&p, &b[8 + (up > 0 ? per * v : 0)], 12);
+        if (up > 0 && p.y > up) p.y = up + .12f * (p.y - up), p.z = fminf(p.z, out);
+        memcpy(&b[8 + per * v], &p, 12);
+    }
+    emit(b, words + 3);
+    return 1;
+}
 /* a strip whole: c its code, then its data. 1: it was sent on (or kept) here */
 static int strip(const uint32_t *c, uint32_t words, Emit emit) {
     static uint32_t b[1060] __attribute__((aligned(64)));
     const uint32_t *d = c + 1;
     const uint32_t n = d[1] & 0xFFFF, per = (words - 5) / n;
-    if (s_side < 0) return 0;
+#ifdef IW_PC_DEBUG
+    if (s_side < 0 && per == 12 && s_mesh == OUT && getenv("IW_GAPS")) {      /* (his cloth, and nobody knows whose) */
+        const uint64_t hash = st_hash(d, n, 12);
+        const V3 at = {s_con[3][0], s_con[3][1], s_con[3][2]};
+        const uint32_t last = __atomic_load_n(&s_posed, __ATOMIC_ACQUIRE);
+        for (uint32_t i = 0; i < sizeof k_fiend_cloth / sizeof *k_fiend_cloth; i++)
+            for (int side = 0; side < 2 && n == k_fiend_cloth[i].n && hash == k_fiend_cloth[i].hash; side++) {
+                float best = 1e9f; uint32_t which = 0;
+                for (uint32_t k = last; k-- && last - k <= POSES - 4;) { const Pose *p = &s_pose[k % POSES]; const V3 e = sub(p->root, at); if (p->side == side && p->chr == k_fiend_cloth[i].chr && dot(e, e) < best) best = dot(e, e), which = last - k; }
+                if (best < 1e8f) rt_log("LOST side %d fighter %d: %.4f away, %u poses ago, w %g", side, k_fiend_cloth[i].chr, (double)sqrtf(best), which, (double)s_con[3][3]);
+            }
+    }
+#endif
+    if (s_side < 0) return natal_part(c, words, n, per, emit);
     if (per == 12 && !s_matched) match(d, n);
 #ifdef IW_PC_DEBUG
     mesh_dump(d, n, per);
@@ -716,8 +855,8 @@ static int strip(const uint32_t *c, uint32_t words, Emit emit) {
             if (s_mesh == MATERIAL && n == 20 && s_at.chr == CHR_GOKU) s_mesh = GONE;      /* (his third's shirt is made as Piccolo's) */
             for (uint32_t i = 0; !own && i < sizeof k_under / sizeof *k_under; i++)
                 if (n == k_under[i].n && hash == k_under[i].hash) s_mesh = k_under[i].kind;
-            if (skin_worn(s_side) == SKIN_COAT_GOKU && s_mesh == GONE && (n == 41 || n == 49 || n == 14 || n == 36)) s_mesh = OTHER;      /* (a jacket over his own trousers) */
-            kept = s_mesh == MATERIAL && n == 35 && skin_worn(s_side) == SKIN_COAT_GOKU;
+            if (worn(s_side) == SKIN_COAT_GOKU && s_mesh == GONE && (n == 41 || n == 49 || n == 14 || n == 36)) s_mesh = OTHER;      /* (a jacket over his own trousers) */
+            kept = s_mesh == MATERIAL && n == 35 && worn(s_side) == SKIN_COAT_GOKU;
         }
         if (s_mesh < MATERIAL || per != 12) return 0;
         const float *v = (const float *)&d[4];
@@ -754,15 +893,25 @@ static int strip(const uint32_t *c, uint32_t words, Emit emit) {
         emit(b, words + 3);
         return 1;
     }
+    if (clad() && words + 3 <= sizeof b / 4 && natal_mesh(d, n, per, b)) {
+        if (s_under == 1 || s_under == 2) {
+            memcpy(&b[3], c, 5 * 4);
+            emit(b, words + 3);
+            return 1;
+        }
+        return 0;
+    }
     if (fiend()) {                                           /* (his own clothes stay, painted: the pieces go after one cloth of each model) */
+        const int fresh = s_mesh == OUT;
         static int gone;                                     /* (but under the basalt's rags: his trousers, his belt, its buckle) */
         if (s_mesh == OUT) {
             s_mesh = OTHER;
             const uint64_t hash = per == 12 ? st_hash(d, n, 12) : 0;
             for (uint32_t i = 0; i < sizeof k_fiend_cloth / sizeof *k_fiend_cloth; i++)
                 if (s_at.chr == k_fiend_cloth[i].chr && n == k_fiend_cloth[i].n && hash == k_fiend_cloth[i].hash) s_mesh = MATERIAL;
-            gone = skin_worn(s_side) == SKIN_BASALT && ((n == 26 && (hash == 0xfd92d972770a6928ull || hash == 0xb5d38e60297488cdull)) || (n == 11 && hash == 0xadff9cf494aa30e3ull));
+            gone = worn(s_side) == SKIN_BASALT && ((n == 26 && (hash == 0xfd92d972770a6928ull || hash == 0xb5d38e60297488cdull)) || (n == 11 && hash == 0xadff9cf494aa30e3ull));
         }
+        if (fresh && per == 12 && has_plates(s_at.chr)) for (uint32_t i = 0; i < sizeof k_natal_part / sizeof *k_natal_part; i++) if (k_natal_part[i].n == n && k_natal_part[i].hash == st_hash(d, n, 12) && k_natal_part[i].y == 0) gone = 1;
         if (gone && per == 12 && words + 3 <= sizeof b / 4) {
             b[0] = b[1] = b[2] = 0;
             memcpy(&b[3], c, words * 4);
@@ -770,7 +919,18 @@ static int strip(const uint32_t *c, uint32_t words, Emit emit) {
             emit(b, words + 3);
             return 1;
         }
-        return 0;
+        static int body;                                     /* (cloth or skin, and not hair) */
+        if (fresh) {
+            body = 0;
+            const uint64_t hash = per == 12 ? st_hash(d, n, 12) : 0;
+            for (int i = k_under_first[s_at.chr], to = k_under_first[s_at.chr + 1]; per == 12 && i < to; i++) if (k_natal_under[i].n == n && k_natal_under[i].hash == hash) body = k_natal_under[i].kind == 1;
+        }
+        if (words + 3 > sizeof b / 4) return 0;
+        b[0] = b[1] = b[2] = 0;
+        memcpy(&b[3], c, words * 4);
+        if (!tuck(&b[3 + 5], n, per, body)) return 0;
+        emit(b, words + 3);
+        return 1;
     }
     if (!astronaut()) return 0;
     if (s_mesh == OUT) {
@@ -819,7 +979,8 @@ int skin_vif(const uint32_t *w, uint32_t count, Emit emit) {
         if (s_nheld < s_want) return 1;
         s_nheld = 0;
         n = s_held[3 + 2] & 0xFFFF;
-        if (!n || (s_want != 5 + 12 * n && s_want != 5 + 8 * n)) { mesh_end(emit); emit(s_held, s_want + 3); }
+        if (n && s_want == 5 + 4 * n && natal_black(&s_held[3], s_want, emit)) {}
+        else if (!n || (s_want != 5 + 12 * n && s_want != 5 + 8 * n)) { mesh_end(emit); emit(s_held, s_want + 3); }
         else if (!strip(&s_held[3], s_want, emit)) emit(s_held, s_want + 3);
     }
     while (i < count) {
@@ -846,6 +1007,9 @@ int skin_vif(const uint32_t *w, uint32_t count, Emit emit) {
             if (nv && (words == 5 + 12 * nv || words == 5 + 8 * nv)) {
                 SEND(at);          /* (what came before goes first: a strip may send words of its own) */
                 if (strip(&w[at], words, emit)) from = at + words;
+            } else if (nv && words == 5 + 4 * nv && (s_side >= 0 ? clad() : s_part != 0)) {
+                SEND(at);
+                if (natal_black(&w[at], words, emit)) from = at + words;
             } else
                 mesh_end(emit);
             i = at + words;

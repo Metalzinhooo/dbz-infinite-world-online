@@ -140,7 +140,10 @@ int og_text(const char *s, int style, int max_w) {
         h = online_text_height(style);
         if (w > max_w) w = max_w;
         full = (w + 15) & ~15;               /* (whole quadwords a row) */
-        if ((uint32_t)(full * h) > slot_px(at)) return -1;
+        if ((uint32_t)(full * h) > slot_px(at)) {        /* (too wide for a slot: it is made narrower, it does not go missing) */
+            rt_log("online: too wide by %d dots: %s", full - (int)(slot_px(at) / (uint32_t)h & ~15u), s);
+            full = (int)(slot_px(at) / (uint32_t)h & ~15u);
+        }
         used = online_text_draw(s, style, px, full, h);
         if (used > full) used = full;
         online_text_palette(pal, style);

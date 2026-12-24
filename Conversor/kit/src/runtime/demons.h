@@ -5,7 +5,7 @@
    A piece is fixed to a joint (JOINTED + J_...) or to the skull (SKULL), in the axes of the model as made (his arms straight
    out: x to his left, y up, z ahead), in Goku's measure: demon_size() makes it the fighter's. */
 enum { SKULL = 199, JOINTED = 200 };
-enum { FLAP_R = 90, FLAP_L, SWAY, FLOAT };                  /* how a strip moves (Strip.wave) */
+enum { FLAP_R = 90, FLAP_L, SWAY, FLOAT, SPIN, SPIN_BACK, SPIN_ARM, DRIFT };                  /* how a strip moves (Strip.wave) */
 static void joint_(int j) { s_bone = JOINTED + j; }
 static void side_(int j, int d) { s_bone = JOINTED + j + (d > 0 ? SIDE : 0); }
 static V3 vx(int d, float x, float y, float z) { return (V3){(float)d * x, y, z}; }
@@ -199,7 +199,7 @@ static void legs(int color, float thorn) {
 static void belt(int buckle, int cloth, float down) {
     joint_(J_HIPS);
     s_shape.y = .82f;
-    ring((V3){0, 1.75f, .02f}, UP, 0, .42f, 1.92f, .2f, SK_DARK);
+    if (s_who != 29) ring((V3){0, 1.75f, .02f}, UP, 0, .42f, 1.92f, .2f, SK_DARK);      /* (the fat Buu has a belt, and trousers wider than any) */
     s_shape.y = 1;
     disc((V3){0, 1.96f, 1.48f}, AHEAD, .56f, .48f, .26f, SK_TRIM, buckle);
     for (int d = -1; d <= 1; d += 2) horn(vx(d, .42f, 2.2f, 1.55f), vx(d, 1, .55f, .1f), UP, .8f, .9f, .1f, .1f, 3, P_HORN);
@@ -451,7 +451,29 @@ static V3 demon_size(int who, int form, int bone) {
     return (V3){k[0], k[1], k[2]};
 }
 /* a strip's place as it moves: a wing about his back, a cape and a tail that sway, what floats */
+/* round and round: at his back, about HUB high there (and the other way), or about a forearm; dir: a normal */
+#define HUB 1.0f
+static V3 spin(int wave, V3 p, float now, int dir) {
+    const float a = wave == SPIN ? now * .9f : wave == SPIN_BACK ? -now * 1.4f : now * 2.6f, c = cosf(a), s = sinf(a), y = p.y - (dir || wave == SPIN_ARM ? 0 : HUB);
+    if (wave == SPIN_ARM) return (V3){p.x, p.y * c - p.z * s, p.y * s + p.z * c};
+    return (V3){p.x * c - y * s, p.x * s + y * c + (dir ? 0 : HUB), p.z};
+}
+/* small solid things that come and go about him: up (0), down (1), or round him, twinkling (2). Theirs in uv: the middle, the
+   turn, the kind and how fast (their colours are plain ones, that need none) */
+static V3 drift(const float uv[][2], V3 p, float now, int dir) {
+    const V3 c = {uv[0][0], uv[0][1], uv[1][0]};
+    const float at = now * uv[2][1] + uv[1][1], q = at - floorf(at), n = floorf(at), kind = uv[2][0];
+    const float big = kind > 2 ? 1 : kind > 1 ? .25f + .75f * fabsf(sinf(PI * q * 2)) : q < .15f ? q / .15f : q > .6f ? (1 - q) / .4f : 1;
+    const float a = now * (kind > 1 ? .5f : .8f) + uv[1][1] * 9, ca = cosf(a), sa = sinf(a), g = uv[1][1] * 33.3f + (kind > 1 ? now * .35f : 1.3f * q + n * 2.4f), r = c.x * (kind > 1 ? 1 : kind > 0 ? 1 + .15f * sinf(5 * q + g) : 1.12f - .3f * q);
+    if (!dir) p = sub(p, c);
+    p = (V3){p.x * ca + p.z * sa, p.y, p.z * ca - p.x * sa};       /* (it turns) */
+    if (kind == 1) p = (V3){p.x, p.y * ca - p.z * sa, p.y * sa + p.z * ca};
+    if (dir) return p;
+    p = mul(p, big);
+    return (V3){p.x + sinf(g) * r, p.y + (kind > 1 ? c.y + .4f * sinf(now * .7f + g) : kind > 0 ? 8.2f - 13.6f * q : -5.4f + 13.4f * q), p.z + cosf(g) * r - .3f};
+}
 static V3 demon_move(int wave, V3 p, float now) {
+    if (wave >= SPIN) return spin(wave, p, now, 0);
     if (wave == FLAP_R || wave == FLAP_L) {
         const float d = wave == FLAP_L ? 1.f : -1.f, x = p.x * d - .5f, a = .16f * sinf(now * 3) + .06f * sinf(now * 7.3f + x), z = p.z + 1.3f;
         return (V3){d * (.5f + x * cosf(a) + z * sinf(a)), p.y + .10f * x * sinf(now * 3 - .6f), -1.3f + z * cosf(a) - x * sinf(a)};

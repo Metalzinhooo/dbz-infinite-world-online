@@ -189,6 +189,7 @@ resumo comparado; em ranqueada, com 30 s de atraso. Lobby vazio some; quem cai d
 | `rede.py`, `legado.py` | WebSocket e leitura; a versão 1.0 do jogo continua jogando |
 | `loja.py` | Zeni, presente diário, objetivos, loja (a conta de cada moeda fica em `ledger`) |
 | `comandos.py` | os botões que cada lado apertou em cada luta, e o castigo de quem trapaceia |
+| `esferas.py`, `robo.py` | os prêmios que vêm do bot do Discord: a chave das 7 esferas e o que o dono solta nos canais |
 | `controle.py`, `correio.py` | o que o dono muda com o servidor ligado; as cartas entre o dono e os jogadores |
 | `painel.py` | os pedidos do app do dono |
 | `avisos.py` | as denúncias e os avisos que o app busca com ele fechado |
@@ -293,15 +294,17 @@ sombreado, contorno e sombra. É só desenho; a luta e a sincronia não mudam.
 
 - Skins (`runtime/skins.h`), só na primeira roupa: 1 preto e dourado, 4 Goku e 5 Piccolo na autoescola (`casual.h`), 6 Trunks
   raposa do deserto (`fox.h`), 7 Kuririn monge, 8 Goku nômade, 9 Goku jaqueta do sol, 10 Vegeta casaco real (`robes.h`).
-- Pacotes, para os 42 lutadores e com um visual em cada forma: 2 astronauta, 3 demônio, 11 deserto, 12 cyberpunk, 13 druida. As cores de
+- Pacotes, para os 42 lutadores e com um visual em cada forma: 2 astronauta, 3 demônio, 11 deserto, 12 cyberpunk, 13 druida, 15 Natal. As cores de
   cada um estão em `packs_paint.h` (uma linha por lutador e forma; a que falta herda a anterior, mais forte), as peças em
   `demons.h` e `packs.h` (as comuns), `space.h`, `desert.h`, `cyber.h`, `druid.h` e `fiends.h` (uma função por lutador). As peças são
   escritas nas medidas do Goku e ajustadas ao corpo de cada um por `demon_size()`. `roster.h` e `roster_cloth.h` (medidas dos
   corpos, o que é pele, camisa, calça em cada textura) são gerados dos modelos do disco.
+- Natal (`natal.h`, cores em `natal_paint.h` e `looks_natal.h`): roupa inteira própria. `natal_mesh.h` diz que malhas do lutador somem
+  por baixo dela e que peças soltas (cabelo, ombreiras, capa) não se desenham ou entram no gorro. As soltas só aparecem no jogo, nunca na prévia.
 - O número da skin tem 4 bits no protocolo: até 15.
 - Loja: a aba Skins tem uma sub-aba por lutador (`k_whose` em `ui.c`), dez por página, e a prévia mostra as formas dele.
-- Auras (`runtime/gpu/aura.h`, tabela `k_aura`): uma chama de ki só, com cores, relâmpagos, segunda chama e faíscas por item;
-  desenhada por um shader, com borda suave. `thor/ui_items.h` desenha a mesma chama em CPU para a loja.
+- Auras: a chama do próprio jogo em outras cores (`aura_tasks` em `tasks.c`; cores em `k_aura`, `skins.h`: a da borda e a do meio), por isso
+  aparece e some com ela. `runtime/gpu/aura.h` só desenha os raiozinhos de algumas; `thor/ui_items.h` faz a chama da vitrine da loja.
 - Cada conta tem o que comprou e o que veste no servidor (`owned`, `worn`); a partida leva as duas escolhas nas marcas
   da luta (`GO`), então o adversário vê o mesmo. A luta com marcas diferentes continua igual nos dois lados.
 - Preços em `Servidor/config.json` (`loja`); mais caro quanto mais detalhado.

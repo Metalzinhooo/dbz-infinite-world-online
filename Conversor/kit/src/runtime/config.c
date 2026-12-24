@@ -16,7 +16,8 @@ static const struct { const char *key; int def, max; const char *env; const char
     [CF_GRADE] = {"colours", 1, 1, "IW_GRADE", {"0", "1"}}, [CF_BRIGHT] = {"brightness", 10, 20, NULL, {0}}, [CF_CONTRAST] = {"contrast", 10, 20, NULL, {0}},
     [CF_COLOUR] = {"saturation", 10, 20, NULL, {0}}, [CF_MASTER] = {"volume", 20, 20, NULL, {0}}, [CF_MUSIC] = {"volume_music", 20, 20, NULL, {0}},
     [CF_FX] = {"volume_effects", 20, 20, NULL, {0}}, [CF_BACKMUTE] = {"mute_in_background", 0, 1, NULL, {0}}, [CF_DEAD] = {"dead_zone", 5, 10, NULL, {0}},
-    [CF_RUMBLE] = {"vibration", 10, 10, NULL, {0}}, [CF_OTHERPADS] = {"other_controllers", 1, 1, NULL, {0}}, [CF_MOUSE] = {"mouse", 1, 1, NULL, {0}}, [CF_BURST] = {"aura_burst", 1, 2, NULL, {0}}};
+    [CF_RUMBLE] = {"vibration", 10, 10, NULL, {0}}, [CF_OTHERPADS] = {"other_controllers", 1, 1, NULL, {0}}, [CF_MOUSE] = {"mouse", 1, 1, NULL, {0}}, [CF_BURST] = {"aura_burst", 1, 2, NULL, {0}},
+    [CF_SMOOTH] = {"smooth_motion", 0, 2, "IW_SMOOTH", {"0", "1", "2"}}};
 static const char *const k_pct[6] = {NULL, "70", "80", "90", "100", NULL};
 const short k_sizes[][2] = {{0, 0}, {960, 540}, {1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}};
 volatile int g_cfg[CF_N];
@@ -129,7 +130,7 @@ void config_set(int k, int v) {
 }
 void config_defaults(int from, int to) { for (int i = from; i <= to; i++) config_set(i, k_cf[i].def); }
 int config_restart(void) {
-    for (int i = 0; i < CF_N; i++) if (k_cf[i].env && i != CF_GRADE && g_cfg[i] != s_began[i]) return 1;
+    for (int i = 0; i < CF_N; i++) if (k_cf[i].env && i != CF_GRADE && i != CF_SMOOTH && g_cfg[i] != s_began[i]) return 1;
     return 0;
 }
 void config_flush(void) {

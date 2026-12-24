@@ -76,6 +76,7 @@ int plat_gl_init(void) {
 }
 void plat_gl_screen(int *w, int *h) { *w = s_w; *h = s_h; }
 void *plat_gl_proc(const char *name) { return (void *)eglGetProcAddress(name); }
+int plat_screen_hz(void) { return 60; }   /* (smooth motion: not on Android yet) */
 void plat_gl_present(int w, int h) {
     (void)w; (void)h;
     pthread_mutex_lock(&s_mx);

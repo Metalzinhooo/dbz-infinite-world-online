@@ -14,48 +14,49 @@ static float n2(float x, float y) {
 static float near0(float d, float w) { return d < 0 ? -d < w ? 1 + d / w : 0 : d < w ? 1 - d / w : 0; }
 static void glow(float *c, float r, float g, float b, float k) { if (k > 0) c[0] += r * k, c[1] += g * k, c[2] += b * k; }
 static float hue(int i, float at) { return .5f + .5f * cosf(6.28318f * (at + (i == 1 ? .67f : i == 2 ? .33f : 0))); }
-/* as runtime/gpu/aura.h draws it, with fewer streaks. x -1 to 1, y 0 at the feet to 1; c: light, and how much of what is behind it hides */
-static float lick(float x, float y, float t, float n, float v, float s) {
-    const int d = (x >= 0 ? 37 : 0) + (int)(s * 10);
-    const float q = y * n - t * v + (float)d * .1f + n2(y * 3 - t * 1.7f + 900, (float)d) * .7f, f = q - floorf(q);
-    return (1 - f) * clamp01(f * 2.2f) * 1.25f * (.35f + 1.1f * n1((int)floorf(q), d));
+/* the game's flame, as it is around a fighter in a fight: thin wisps, seen through, that climb close to him and lean a little out.
+   One for all the auras, that differ in colour alone: of each place how much light, and how much of it is the heart's.
+   x -1 to 1 across, the rows from the top down to his feet */
+#ifndef AURA_W
+enum { AURA_W = 128, AURA_H = 112 };
+#endif
+static void wisp(float f[AURA_H][AURA_W][2], float x, float y, float lean, float tall, float wide, float k) {
+    const int top = (int)((1 - y - tall) * (AURA_H - 1)), low = (int)((1 - y) * (AURA_H - 1));
+    for (int j = top < 0 ? 0 : top; j <= low && j < AURA_H; j++) {
+        const float s = clamp01((1 - (float)j / (AURA_H - 1) - y) / tall), w = wide * (.25f + .75f * clamp01(s * 5)) * (1 - s * s), c = x + lean * s * s;
+        const float a = k * clamp01(s * 4) * (1 - s);
+        for (int i = (int)((c - w + 1) * .5f * (AURA_W - 1)); i <= (int)((c + w + 1) * .5f * (AURA_W - 1)) + 1; i++) {
+            if (i < 0 || i >= AURA_W) continue;
+            const float d = 1 - fabsf((float)i / (AURA_W - 1) * 2 - 1 - c) / (w + .008f);
+            if (d <= 0) continue;
+            f[j][i][0] += a * d * (1 - f[j][i][0]), f[j][i][1] += a * d * d * .5f;
+        }
+    }
 }
-static float flame(float x, float y, float t, float s, float big) {
-    const float a = fabsf(x) / big, up = y / (.45f + .55f * big), z = clamp01((up - .16f) / .82f);
-    const float w = .46f * clamp01((up + .14f) * 3.7f) * (1 - z * z * (3 - 2 * z)) + .02f + (lick(x, y, t, 3.1f, 2.3f, s) * .2f + lick(x, y, t, 6.3f, 3.7f, s + 2) * .085f) * (.35f + .65f * up) * clamp01((1 - up) * 2.6f) * clamp01(up * 10);
-    const float top = .97f - a * 1.05f + (n2(x * 8 + s + 90, t * 4.5f) - .55f) * .42f * clamp01((a - .02f) * 5);
-    return fminf(w - a, (top - up) * .42f);
+static void aura_field(float t, float f[AURA_H][AURA_W][2]) {
+    for (int j = 0; j < AURA_H; j++) {                   /* a breath of light by his body */
+        const float y = 1 - (float)j / (AURA_H - 1), w = (.40f - .10f * y) * (1 - clamp01((y - .62f) / .36f) * clamp01((y - .62f) / .36f));
+        for (int i = 0; i < AURA_W; i++) {
+            const float a = clamp01(1 - fabsf((float)i / (AURA_W - 1) * 2 - 1) / (w + .001f));
+            f[j][i][0] = .24f * a * clamp01(y * 7) * (1 - .5f * y), f[j][i][1] = .55f * a;
+        }
+    }
+    for (int n = 0; n < 120; n++) {
+        const float age = t * (1.15f + .8f * n1(n, 1)) + n1(n, 2) * 9, life = age - floorf(age);
+        const int q = (int)floorf(age) % 4096;
+        const float side = n & 1 ? 1.f : -1.f, up = n1(n, q + 7), y = .01f + .62f * up * (.35f + .65f * up) + life * .16f;
+        const float out = (.10f + .38f * n1(n + 200, q)) * (1 - .78f * up * up), tall = (.18f + .24f * n1(n + 400, q)) * (1 - .25f * up);
+        wisp(f, side * out, y, side * (.13f * (1 - y * 2.3f)) * (.4f + n1(n + 600, q)), tall, .018f + .040f * n1(n + 800, q), .60f * sinf(3.14159f * life));
+    }
 }
-static void aura_at(int kind, float x, float y, float t, float c[4]) {
+static void aura_tint(int kind, const float f[2], float t, float c[4]) {
     const AuraLook *l = &k_aura[kind];
-    const float d = flame(x, y, t, 0, 1), o = l->second > 0 ? flame(x, y, t * .8f, 4, 1.34f) : -1;
-    const float line = n2(x * 13 + 90, y * 1.6f - t * 5 + 4000), q = d + (line - .5f) * .13f, deep = clamp01((d - .14f) * 4.2f), thin = 1 - .62f * clamp01((y - .35f) * 1.59f);
-    const float s1 = clamp01((q + .05f) * 5), e = s1 * (.35f + .65f * s1), s2 = clamp01((o + (line - .5f) * .12f + .06f) * 3.1f), out = l->second * s2 * s2 * .5f * thin;
-    const float m = clamp01((q - .02f) * 6.7f), h = .55f * clamp01((q - .11f) * 10) * clamp01((.36f - q) * 6.3f), lit = line * line * line * line * line * .45f, near = .13f * thin * (1 - e) * (d < 0 ? expf(d * 9) : 1);
+    const float k = clamp01(f[0] * 1.25f), in = clamp01(f[1]) * clamp01(f[1]) * .5f;
     for (int i = 0; i < 3; i++) {
-        float v = l->c[0][i] + (l->c[1][i] - l->c[0][i]) * m;
-        v += (l->c[2][i] - v) * h;
-        v += (l->c[3][i] - v) * deep * .8f;
-        v = (v * (.6f + .6f * line) + l->c[2][i] * lit) * (1 - .62f * deep);
-        c[i] = l->c[0][i] * out + v * e * thin * 1.25f + l->c[1][i] * near;
+        const float edge = l->hue > 0 ? .34f + .66f * hue(i, .11f * t) : l->edge[i], heart = l->hue > 0 ? .72f + .28f * hue(i, .11f * t + .1f) : l->heart[i];
+        c[i] = (edge + (heart - edge) * in) * k;
     }
-    c[3] = e * (1 - .62f * deep) * thin * fminf(l->hide * 1.35f, .9f);
-    const float sx = x * 7 + 70, sy = y * 12 - t * 2.6f * (1 + l->drift) + 4000;
-    if (l->motes > 0 && n1((int)sx + 50 * kind, (int)sy) > .7f) glow(c, l->c[2][0], l->c[2][1], l->c[2][2], near0(fabsf(sx - floorf(sx) - .5f) * 1.6f + fabsf(sy - floorf(sy) - .5f) * .8f, .24f) * l->motes);
-    for (int i = 0; l->bolts > 0 && i < 4; i++) {
-        const int z = (int)(t * 8 + (float)i * 3.7f);
-        const float low = n1(i, z) * .55f, at = n1(z + 5, i) * 1.3f - .65f + (n2(y * 11 + (float)(z % 100) * 7, (float)i) - .5f) * .5f;
-        const float w = l->own;
-        if (n1(z, i) > .45f && y > low && y < low + .34f) glow(c, .75f + (l->c[2][0] - .75f) * w, .9f + (l->c[2][1] - .9f) * w, 1 + (l->c[2][2] - 1) * w, near0(x - at, .05f) * 1.6f * l->bolts);
-    }
-    for (int i = 0; l->rings > 0 && i < 2; i++) {
-        const float w = y * 8.5f - t * 4.2f + (float)i * 3.14159f, b = x - (.5f - .3f * y) * sinf(w);
-        glow(c, l->c[2][0], l->c[2][1], l->c[2][2], (near0(b, .06f) + .3f * near0(b, .2f)) * (.55f + .45f * cosf(w)) * l->rings * clamp01(y * 9));
-    }
-    if (l->hue > 0) {
-        const float k = (c[0] + c[1] + c[2]) / 3, more = k > .85f ? (k - .85f) * .8f : 0;
-        for (int i = 0; i < 3; i++) c[i] = hue(i, y * .95f + x * .35f - t * .45f) * k * 1.55f + more;
-    }
+    c[3] = k * .7f;
 }
 /* a small picture of light, over what is there: its sides fade out */
 enum { GW = 64, GH = 56 };
@@ -107,17 +108,32 @@ static void item_magic(int kind, int x0, int y0, int w, int h) {
     pour(g[kind], x0, y0, w, h);
 }
 static void item_aura(int kind, int x0, int y0, int w, int h, int focus) {
-    static float g[AURAS + 1][GH][GW][4];
-    static uint32_t at[AURAS + 1];
+    static float f[AURA_H][AURA_W][2];
+    static uint32_t at;
     if (kind < 1 || kind > AURAS) return;
     const uint32_t now = now_ms();
-    if (!at[kind] || now - at[kind] > 60) {
-        at[kind] = now;
-        for (int j = 0; j < GH; j++)
-            for (int i = 0; i < GW; i++) aura_at(kind, ((float)i / (GW - 1) * 2 - 1) * 1.02f, 1 - (float)j / (GH - 1), (float)(now % 600000) * .001f, g[kind][j][i]);
+    const float t = (float)(now % 600000) * .001f;
+    if (!at || now - at > 45) at = now, aura_field(t, f);
+    for (int y = 0; y < h; y++) {
+        const int Y = y0 + y;
+        if (Y < 0 || Y >= UI_H) continue;
+        const float v = (float)y * (AURA_H - 1.01f) / (float)h, b = v - (float)(int)v, low = clamp01((float)(h - 1 - y) / 6) * clamp01((float)y / 6);
+        const float (*p)[2] = f[(int)v], (*q)[2] = f[(int)v + 1];
+        for (int x = 0; x < w; x++) {
+            const int X = x0 + x;
+            if (X < 0 || X >= UI_W) continue;
+            const float u = (float)x * (AURA_W - 1.01f) / (float)w, a = u - (float)(int)u;
+            const int i = (int)u;
+            float s[2], c[4];
+            for (int n = 0; n < 2; n++) s[n] = (p[i][n] * (1 - a) + p[i + 1][n] * a) * (1 - b) + (q[i][n] * (1 - a) + q[i + 1][n] * a) * b;
+            if (s[0] < .004f) continue;
+            s[0] *= low * clamp01((float)(x < w - 1 - x ? x : w - 1 - x) / 10);
+            aura_tint(kind, s, t + 5.f * (float)y / (float)h, c);
+            uint8_t *o = (uint8_t *)&U[Y * UI_W + X];
+            for (int n = 0; n < 3; n++) { const float z = (float)o[n] * (1 - c[3]) + c[n] * 255; o[n] = (uint8_t)(z > 255 ? 255 : z); }
+        }
     }
-    pour(g[kind], x0, y0, w, h);
-    if (item_fighter(0, x0, y0, w, h, focus, k_aura[kind].c[1], .17f)) return;
+    if (item_fighter(0, x0, y0, w, h, focus, k_aura[kind].edge, .08f)) return;
     const float cx = (float)(x0 + w / 2), by = (float)(y0 + h), s = (float)h / 142;       /* the shadow of a fighter */
     static const float body[13][2] = {{-.34f, -.62f}, {.34f, -.62f}, {.62f, -.2f}, {.46f, -.08f}, {.26f, -.34f}, {.24f, .12f}, {.42f, 1}, {.16f, 1}, {0, .34f}, {-.16f, 1}, {-.42f, 1}, {-.24f, .12f}, {-.26f, -.34f}};
     static const float arm[4][2] = {{-.34f, -.62f}, {-.62f, -.2f}, {-.46f, -.08f}, {-.2f, -.4f}};

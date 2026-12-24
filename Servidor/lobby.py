@@ -218,11 +218,11 @@ class Lobby:
         return o
 
     def snapshot(self):
-        o = ['LB %s|%s|%s|%d|%d|%d|%s\n' % (self.code, self.name, self.owner or '-', len(self.members), self.size, self.private, self.region)]
+        o = ['LB %s|%s|%s|%d|%d|%d|%s|1\n' % (self.code, self.name, self.owner or '-', len(self.members), self.size, self.private, self.region)]
         for m in self.members.values():
             p = m.p
             state = 1 if p.match else 4 if m.away else 2 if p.watching else 3 if self.station_of(p) else 0
-            o.append('U %s|%s|%d|%d|%d|%d\n' % (p.pid, p.name, p.rank, p.level, state, m.silenced))
+            o.append('U %s|%s|%d|%d|%d|%d|%d\n' % (p.pid, p.name, p.rank, p.level, state, m.silenced, getattr(p, 'ms', 0)))
         for s in self.stations:
             g, n = s.match, [p.name for p in s.seats] + ['', '']
             watch = g and g.watchable(self)

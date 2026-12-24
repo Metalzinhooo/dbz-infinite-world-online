@@ -39,6 +39,7 @@
 #include <winhttp.h>
 #include <wincrypt.h>
 #endif
+#include <ctype.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -289,15 +290,39 @@ static int s_peer_can, s_full;
 #define SKINS_BIT 0x80000000u
 static int s_skins_on, s_peer_skins, s_srv_skins, s_wears[2], s_srv_magic, s_magics[2];
 static uint32_t s_has[2], s_srv_has[2];     /* bit n: skin n */
+/* a skin for every fighter may be had for some of them alone: bit n, fighter n (OWN, of the server's). And the skins after the
+   15th, that the flags' and the mark's four bits cannot tell (LOOK; -1: as the flags say). The host says both again in a
+   region that is none, as the vote's, for who watches and the replays */
+#define OWN_MARK 0xffffffe0u
+static uint64_t s_some[2][SKINS + 1], s_srv_some[2][SKINS + 1], s_own_some[SKINS + 1];
+static int s_look[2] = {-1, -1}, s_srv_look[2] = {-1, -1};
+/* each fighter's own skin (SUIT, of the server's; 0: the game's clothes): after the others in that region, eight fighters to a
+   pair of words, with a side of 2 or 3 that the games before it pass by */
+enum { SUITS = 48 };
+static uint8_t s_suit[2][SUITS], s_srv_suit[2][SUITS], s_own_suit[SUITS];
+static int s_suited, s_srv_suited;
+static int own_words(uint32_t *w) {
+    int n = 4;
+    w[0] = OWN_MARK, w[1] = (uint32_t)s_look[0], w[2] = (uint32_t)s_look[1], w[3] = 0;
+    for (int i = 0; i < 2; i++) for (int k = 1; k <= SKINS; k++) if (s_some[i][k]) w[n++] = (uint32_t)(i << 8 | k), w[n++] = (uint32_t)s_some[i][k], w[n++] = (uint32_t)(s_some[i][k] >> 32), w[3]++;
+    for (int i = 0; s_suited && i < 2; i++) for (int k = 0; k < SUITS / 8; k++) w[n++] = (uint32_t)((2 + i) << 8 | k), memcpy(&w[n], &s_suit[i][8 * k], 8), n += 2, w[3]++;
+    return n * 4;
+}
+enum { OWN_WORDS = 4 + 2 * SKINS * 3 + 2 * SUITS / 8 * 3 };
+/* "0a0b...": two digits for each fighter */
+void np_suits_read(const char *l, uint8_t *suit) {
+    memset(suit, 0, SUITS);
+    for (int i = 0, v; i < SUITS && isxdigit((unsigned char)l[2 * i]) && isxdigit((unsigned char)l[2 * i + 1]) && sscanf(l + 2 * i, "%2x", (unsigned *)&v) == 1; i++) suit[i] = v <= SKINS ? (uint8_t)v : 0;
+}
 static int s_peer_sv, s_sv_on;              /* the vote for the stage (stagevote.c): the guest knows it; this match has it */
 /* the competitive rules (comp.h), of any match between two games that know them: as with the vote, the guest says so in its
    hello, and the host answers in a region that is none, for who watches and the replays as well */
 /* which rules they are has a number, 1 to 7, raised with any change that a fight would show: with another number there are
    none, and both games play the disc's. The host's answer has it as well, and which of the two sets this match has (they
    who watch are not told that a fight is ranked) */
-#define RULES 3u
+#define RULES 4u
 #ifdef IW_PC_DEBUG                  /* (the test build may say it has others) */
-static uint32_t try_rules(void) { const char *e = getenv("IW_RULES"); return e ? (uint32_t)atoi(e) : 3u; }
+static uint32_t try_rules(void) { const char *e = getenv("IW_RULES"); return e ? (uint32_t)atoi(e) : 4u; }
 #undef RULES
 #define RULES try_rules()
 #endif
@@ -619,6 +644,14 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         n -= 4;
         if (s_hosting || s_go) break;
         if (at == SV_MARK) { s_sv_on = n == 4; break; }      /* (games of before it pass it by) */
+        if (at == OWN_MARK) {
+            uint32_t w[OWN_WORDS];
+            if (!s_watch || n < 12 || n > sizeof w || n % 4) break;      /* (who plays has it from the server) */
+            memcpy(w, p + 4, n);
+            for (int i = 0; i < 2; i++) s_look[i] = (int)w[i] > 0 && (int)w[i] <= SKINS ? (int)w[i] : -1;
+            for (uint32_t i = 0; i < w[2] && 12 * i + 24 <= n; i++) { const uint32_t *q = &w[3 + 3 * i]; if ((q[0] >> 8) < 2 && (q[0] & 255) <= SKINS) s_some[q[0] >> 8][q[0] & 255] = q[1] | (uint64_t)q[2] << 32; else if ((q[0] >> 9) == 1 && (q[0] & 255) < SUITS / 8) memcpy(&s_suit[q[0] >> 8 & 1][8 * (q[0] & 255)], &q[1], 8), s_suited = 1; }
+            break;
+        }
         if (at == COMP_MARK) {
             uint32_t v = 0;
             if (n == 4) memcpy(&v, p + 4, 4);
@@ -1315,14 +1348,15 @@ static const char *login_no(const char *l) {
     for (unsigned i = 0; i < sizeof k / sizeof *k; i++) if (!strncmp(l + 4, k[i].word, strlen(k[i].word))) return k[i].say;
     return "The server said no.";
 }
-/* what the fighters wear (skins.h: a skin, and an aura 4 bits on), only for the eyes: this account's own, by what the server
+/* what the fighters wear (skins.h: a skin, and an aura 8 bits on), only for the eyes: this account's own, by what the server
    says it has; in a match of the server's, each side's by what it says of both, and what they chose since (np_skin_pick). What was chosen away from the server is held until it knows */
 static volatile int s_own_look, s_own_held;
-static volatile uint32_t s_own_has;
-void np_own_look(int look) { s_own_look = s_own_held ? (look & 0xF0) | (s_own_look & 15) : look & 255; }
-void np_own_skin(int skin, int held) { s_own_look = (s_own_look & 0xF0) | (skin & 15), s_own_held = held; }
-void np_own_has(uint32_t skins) { s_own_has = skins; }
+static volatile uint64_t s_own_has;
+void np_own_look(int look) { s_own_look = s_own_held ? (look & 0xFF00) | (s_own_look & 255) : look & 0xFFFF; }
+void np_own_skin(int skin, int held) { s_own_look = (s_own_look & 0xFF00) | (skin & 255), s_own_held = held; }
+void np_own_has(uint64_t skins, const uint64_t *some) { s_own_has = skins, memcpy(s_own_some, some, sizeof s_own_some); }
 int np_own_look_now(void) { return s_own_look; }
+void np_own_suits(const uint8_t *suit) { memcpy(s_own_suit, suit, SUITS); }
 /* the same of the colour of their magic (skins.h): the server says it in WELCOME, and of both sides in MAGIC before START */
 static volatile int s_own_magic;
 void np_own_magic(int magic) { s_own_magic = magic & 15; }
@@ -1330,21 +1364,27 @@ int np_magic(int side) {
     if (s_active && (s_by_server || s_rp.on)) return s_magics[side & 1];
     return !s_rp.on && side == (s_active && !s_hosting) ? s_own_magic : 0;
 }
-/* the skins this side may be given in its choice of fighter, and the one it has: 0, none may (its costumes are the game's) */
-int np_skins(int side, uint32_t *has, int *skin) {
+/* the skins this side may be given in its choice of this fighter, and the one it has: 0, none may (its costumes are the game's) */
+int np_skins(int side, int chr, uint64_t *has, int *skin) {
     if (s_active ? !s_skins_on : side) return 0;
-    *has = s_active ? s_has[side & 1] : s_own_has, *skin = (s_active ? s_wears[side & 1] : s_own_look) & 15;
+    const uint64_t *some = s_active ? s_some[side & 1] : s_own_some;
+    *has = s_active ? s_has[side & 1] : s_own_has, *skin = chr < 0 || chr >= SUITS ? 0 : (s_active ? s_suit[side & 1] : s_own_suit)[chr];
+    for (int k = 1; k <= SKINS && chr >= 0 && chr < 64; k++) *has |= (some[k] >> chr & 1) << k;
     return 1;
 }
 /* 1: it is this account's own choice */
-int np_skin_pick(int side, int skin) {
-    if (s_active) s_wears[side & 1] = (s_wears[side & 1] & 0xF0) | (skin & 15);
+int np_skin_pick(int side, int chr, int skin) {
+    if (s_active && chr >= 0 && chr < SUITS) s_suit[side & 1][chr] = (uint8_t)skin;
     return !s_active || (!s_watch && !s_rp.on && side == !s_hosting);
 }
 int np_look(int side) {
-    if (s_active && (s_by_server || s_rp.on)) return s_wears[side & 1];
-    if (s_rp.on) return 0;
-    return side == (s_active && !s_hosting) ? s_own_look : 0;
+    const int there = s_active && (s_by_server || s_rp.on), mine = !s_rp.on && side == (s_active && !s_hosting);
+    const uint8_t *who = g_ram + 0x5d7f84u + 2 * (side & 1);       /* (each fighter has his; only one that is had for him) */
+    const int chr = who[0] | who[1] << 8, skin = chr >= SUITS ? 0 : there ? s_suit[side & 1][chr] : mine ? s_own_suit[chr] : 0;
+    const int look = ((there ? s_wears[side & 1] : mine ? s_own_look : 0) & 0xFF00) | skin;
+    if (!skin || skin > SKINS || (there && !s_skins_on)) return look;
+    const uint64_t some = there ? s_some[side & 1][skin] : s_own_some[skin];
+    return (there ? (uint64_t)s_has[side & 1] : s_own_has) >> skin & 1 || (chr < 64 && some >> chr & 1) ? look : look & 0xFF00;
 }
 /* (s_login_mx held) dials and says who it is: a connection this player is known in, or INVALID_SOCKET and err */
 static SOCKET enter(const char *server, const char *hello, char name[NP_NAME], char *err, size_t n, int *refused) {
@@ -1366,7 +1406,7 @@ again:;
             const char *p = l + 8;                                      /* (name, rank, level, season, what the account wears) */
             for (int i = 0; p && i < 4; i++) p = strchr(p, '|'), p = p ? p + 1 : p;
             int skin = 0, aura = 0, magic = 0;
-            if (p && sscanf(p, "%d|%d|%d", &skin, &aura, &magic) >= 2) np_own_look((skin & 15) | (aura & 15) << 4), np_own_magic(magic);
+            if (p && sscanf(p, "%d|%d|%d", &skin, &aura, &magic) >= 2) np_own_look((skin & 255) | (aura & 15) << 8), np_own_magic(magic);
             memset(said, 0, sizeof said);
             s_server_ok = 2;
             return s;
@@ -1521,7 +1561,7 @@ static void *server_thread(void *arg) {
                 strcpy(s_mid, mid), strcpy(s_token, token);
                 memcpy(s_names, names, sizeof names);
                 s_srv_delay = delay, s_flags = flags;
-                if (kind != J_RESUME) s_srv_skins = s_srv_magic = 0;
+                if (kind != J_RESUME) s_srv_skins = s_srv_magic = 0, memset(s_srv_some, 0, sizeof s_srv_some), s_srv_look[0] = s_srv_look[1] = -1, memset(s_srv_suit, 0, sizeof s_srv_suit), s_srv_suited = 0;
                 if (s_listen != INVALID_SOCKET) { closesocket(s_listen); s_listen = INVALID_SOCKET; }
                 if (s_sock != INVALID_SOCKET) { closesocket(s_sock); s_sock = INVALID_SOCKET; s_connecting = 0; }
             }
@@ -1530,6 +1570,19 @@ static void *server_thread(void *arg) {
         } else if (ready && sscanf(l, "SKINS %d %d", &a, &b) == 2) {
             LOCK;
             if (n == s_job_n && kind != J_RESUME) s_srv_skins = 1, s_srv_has[0] = (uint32_t)a & 0xFFFE, s_srv_has[1] = (uint32_t)b & 0xFFFE;
+            UNLOCK;
+        } else if (ready && !strncmp(l, "OWN ", 4)) {
+            unsigned long long some;
+            LOCK;
+            if (n == s_job_n && kind != J_RESUME && sscanf(l + 4, "%d %d %llx", &a, &b, &some) == 3 && (a & ~1) == 0 && b > 0 && b <= SKINS) s_srv_some[a][b] = some;
+            UNLOCK;
+        } else if (ready && !strncmp(l, "SUIT ", 5) && (l[5] == '0' || l[5] == '1')) {
+            LOCK;
+            if (n == s_job_n && kind != J_RESUME) np_suits_read(l + 7, s_srv_suit[l[5] - '0']), s_srv_suited = 1;
+            UNLOCK;
+        } else if (ready && sscanf(l, "LOOK %d %d", &a, &b) == 2) {
+            LOCK;
+            if (n == s_job_n && kind != J_RESUME) s_srv_look[0] = a, s_srv_look[1] = b;
             UNLOCK;
         } else if (ready && sscanf(l, "MAGIC %d %d", &a, &b) == 2) {
             LOCK;
@@ -1777,10 +1830,13 @@ static void tune_delay(void) {
     say_hello();
 }
 
+static int low_look(int side) { const int k = s_wears[side] & 255; return (k < 16 ? k : 0) | (s_wears[side] >> 8 & 15) << 4; }      /* (as the flags have it) */
 int np_begin(const NpRegion *r, int n) {
     LOCK;
     uint64_t t0 = now_ms();
     s_want = r, s_want_n = n, s_full = s_skins_on = s_sv_on = s_comp_on = 0;
+    memcpy(s_some, s_srv_some, sizeof s_some), memcpy(s_look, s_srv_look, sizeof s_look), memcpy(s_suit, s_srv_suit, sizeof s_suit), s_suited = s_srv_suited;
+    if (s_watch) memset(s_some, 0, sizeof s_some), s_look[0] = s_look[1] = -1, memset(s_suit, 0, sizeof s_suit), s_suited = 0;
     sv_reset();
     if (s_hosting && !s_rp.on) {
         uint32_t last;
@@ -1806,6 +1862,7 @@ int np_begin(const NpRegion *r, int n) {
         }
         if (s_sv_on) send_msg(M_REGION, (const uint32_t[2]){SV_MARK, 1}, 8);
         if (s_comp_on) send_msg(M_REGION, (const uint32_t[2]){COMP_MARK, RULES | (uint32_t)s_comp_on << 8}, 8);
+        if (s_skins_on) { uint32_t w[OWN_WORDS]; const int k = own_words(w); send_msg(M_REGION, w, (uint32_t)k); }
         if (!b || !send_msg(M_GO, NULL, 0)) fail(NP_LOST, "The connection was lost.");
         else s_go = 1;
         free(b);
@@ -1828,13 +1885,15 @@ int np_begin(const NpRegion *r, int n) {
         s_votes = s_by_server || s_rp.on ? s_flags >> 2 & 1 : 1;
         s_pause = s_left = s_results = s_fight_on = s_start_held = 0, s_leave_from = s_leave_at = 0;
         for (int i = 0; i < 2; i++) {
-            s_wears[i] = s_by_server || s_rp.on ? s_flags >> (i ? 16 : 8) & 255 : 0;
+            const int f = s_by_server || s_rp.on ? s_flags >> (i ? 16 : 8) & 255 : 0;
+            s_wears[i] = (s_look[i] >= 0 && s_look[i] <= SKINS && (s_by_server || s_rp.on) ? s_look[i] : f & 15) | (f >> 4) << 8;
+            if (!s_suited) memset(s_suit[i], s_wears[i] & 255, SUITS);      /* (a server or a replay of before: one for them all) */
             s_magics[i] = s_by_server || s_rp.on ? s_srv_magic >> (4 * i) & 15 : 0;
         }
         s_state = NP_PLAYING;
         s_active = 1;
         if (!s_rp.on) {
-            RpHead h = {.version = NP_VERSION, .flags = (uint8_t)(s_flags & 3), .delay = (uint8_t)s_delay, .votes = (uint8_t)s_votes, .by_server = (uint8_t)s_by_server, .skins = (uint8_t)((s_wears[0] & 15) | (s_wears[1] & 15) << 4), .chars = {-1, -1}};
+            RpHead h = {.version = NP_VERSION, .flags = (uint8_t)(s_flags & 3), .delay = (uint8_t)s_delay, .votes = (uint8_t)s_votes, .by_server = (uint8_t)s_by_server, .skins = (uint8_t)((low_look(0) & 15) | (low_look(1) & 15) << 4), .chars = {-1, -1}};
             for (int i = 0; i < 2; i++) snprintf(h.names[i], sizeof h.names[i], "%s", np_side_name(i));
             rp_begin(&h);
             for (int i = 0; i < n; i++) {
@@ -1847,7 +1906,8 @@ int np_begin(const NpRegion *r, int n) {
             }
             if (s_sv_on) rp_put(M_REGION, (const uint32_t[2]){SV_MARK, 1}, 8);
             if (s_comp_on) rp_put(M_REGION, (const uint32_t[2]){COMP_MARK, RULES | (uint32_t)s_comp_on << 8}, 8);
-            rp_put(M_GO, (const uint8_t[3]){(uint8_t)s_wears[0], (uint8_t)s_wears[1], (uint8_t)(s_magics[0] | s_magics[1] << 4)}, 3);
+            if (s_skins_on) { uint32_t w[OWN_WORDS]; const int k = own_words(w); rp_put(M_REGION, w, (uint32_t)k); }
+            rp_put(M_GO, (const uint8_t[3]){(uint8_t)low_look(0), (uint8_t)low_look(1), (uint8_t)(s_magics[0] | s_magics[1] << 4)}, 3);
         }
         rt_log("online: the match begins (%d regions %s%s)", s_hosting ? n : (int)s_regions_in, s_hosting ? "sent" : "received", s_full ? ", every skill" : "");
     }
@@ -1907,9 +1967,89 @@ static void no_pause(void) {
     s_now[0].buttons = leave_pad(s_step - s_leave_from);
 }
 
+/* ---- the automatic performance mode, and telling of a slow rival (a single player's fight of a match) ----
+   A game that cannot keep 60 steps a second holds the other one back. Its own time a step (the waits for the other's pad
+   left out) says so: then the picture is made lighter, a level at a time, and back when it has had time to spare for a
+   while. Only the picture: what is drawn and how many of them (gs.c's picture skip, gs_gles.c's targets), never the
+   game's steps, so both games stay the same. The other way round, a game that keeps up and waits much and long for the
+   other's pads over a good ping is told that the rival's game is slow. */
+volatile int g_perf_skip, g_perf_res = 100;      /* (gs.c, gs_gles.c) pictures left out after each drawn, at least; % of the targets' size */
+int ux_auto_perf(void);                          /* (ux.c: the setting) */
+#define PERF_WINDOW 120u                         /* steps: two seconds */
+#define PERF_LEVELS 4
+static struct { uint64_t t0, last; uint32_t n, wait, late; int level, bad, good, need, since_down, settle;
+    uint32_t plain; int heavy; uint64_t useless;   /* its own time before the first level; windows slow at the last; when it gave up */ uint32_t rn, rwait, rlate; int rbad; uint64_t rtime, told, until; } s_perf;
+static const struct { int res, skip; } k_perf[PERF_LEVELS] = {{100, 0}, {70, 0}, {70, 1}, {70, 2}};
+static void perf_apply(int level) { g_perf_res = k_perf[level].res, g_perf_skip = k_perf[level].skip; }
+static volatile int s_perf_state = -1;           /* the fight's state (np_fight): 3 is the fighting itself (0 loading, 1 and 2 the entrances) */
+static void perf_off(void) { perf_apply(0); s_perf.n = 0; s_perf.rn = 0; s_perf.last = 0; s_perf.settle = 0; }
+int np_slow_rival(void) { return s_active && now_ms() < s_perf.until; }
+/* (s_mx held) each step of a player's; waited: how long it was for the other's pad */
+static void perf_step(uint32_t waited) {
+    const uint64_t t = plat_time_us();
+    if (s_fight_on != 1 || s_perf_state != 3) { perf_off(); return; }      /* (not while it loads, nor its scenes) */
+    if (s_perf.settle < 180) { s_perf.settle++; return; }      /* (its first three seconds: things made for the first time) */
+    if (s_perf.last && t - s_perf.last > 1000000u) { s_perf.n = 0; s_perf.rn = 0; }      /* (held, or out of sight: not the drawing's) */
+    s_perf.last = t;
+    static int env = -2;
+    if (env == -2) env = getenv("IW_PERF_LEVEL") ? atoi(getenv("IW_PERF_LEVEL")) : -1;   /* (tests: held at that level) */
+    const int on = ux_auto_perf();
+    if (!s_perf.need) s_perf.need = 5;
+    if (!on) s_perf.level = 0;
+    if (env >= 0 && env < PERF_LEVELS) s_perf.level = env;
+    perf_apply(s_perf.level);
+    if (!s_perf.n) { s_perf.t0 = t; s_perf.n = 1; s_perf.wait = s_perf.late = 0; }
+    else {
+        s_perf.n++, s_perf.wait += waited, s_perf.late += waited != 0;
+        if (s_perf.n > PERF_WINDOW) {
+            const uint64_t all = t - s_perf.t0, w = (uint64_t)s_perf.wait * 1000u;
+            const uint32_t own = (uint32_t)((all > w ? all - w : 0) / PERF_WINDOW);      /* microseconds a step */
+            static uint32_t limit;                   /* under 57 a second of its own (tests: IW_PERF_SLOW_US) */
+            if (!limit) limit = getenv("IW_PERF_SLOW_US") ? (uint32_t)atoi(getenv("IW_PERF_SLOW_US")) : 17550u;
+            const int slow = own > limit;
+            static int say = -1;
+            if (say < 0) say = getenv("IW_PERF_LOG") != NULL;
+            if (say) rt_log("desempenho: %.2f ms a step of its own, %u ms waited, level %d", own / 1000.0, s_perf.wait, s_perf.level);
+            if (slow) s_perf.bad++, s_perf.good = 0; else s_perf.good++, s_perf.bad = 0;
+            if (s_perf.since_down) s_perf.since_down++;
+            /* a device whose processor is what is short gains nothing from a lighter picture: ten windows at the last level,
+               still slow and hardly better than before the first, and it is given up for five minutes */
+            s_perf.heavy = slow && s_perf.level == PERF_LEVELS - 1 ? s_perf.heavy + 1 : 0;
+            if (env < 0 && s_perf.heavy >= 10 && own * 100u > s_perf.plain * 85u) {
+                s_perf.useless = now_ms() + 300000u, s_perf.level = 0, s_perf.heavy = s_perf.bad = 0;
+                rt_log("desempenho: a lighter picture does not help here (%.1f ms a step, %.1f before): the full one again", own / 1000.0, s_perf.plain / 1000.0);
+            }
+            if (on && env < 0 && s_perf.bad >= 2 && s_perf.level < PERF_LEVELS - 1 && now_ms() >= s_perf.useless) {
+                if (!s_perf.level) s_perf.plain = own;
+                if (s_perf.since_down && s_perf.since_down <= 6 && s_perf.need < 60) s_perf.need *= 2;   /* (back too soon: wait longer next time) */
+                s_perf.level++, s_perf.bad = 0, s_perf.since_down = 0;
+                rt_log("desempenho: level %d (its own %.1f ms a step): pictures at %d%%, %d left out after each drawn", s_perf.level, own / 1000.0, k_perf[s_perf.level].res, k_perf[s_perf.level].skip);
+            } else if (on && env < 0 && s_perf.good >= s_perf.need && s_perf.level > 0) {
+                s_perf.level--, s_perf.good = 0, s_perf.since_down = 1;
+                rt_log("desempenho: back to level %d", s_perf.level);
+            }
+            /* the rival: five seconds and more in which this game, itself keeping up, stood waiting */
+            if (!s_perf.rn) s_perf.rtime = t - all, s_perf.rwait = s_perf.rlate = 0;
+            s_perf.rn += PERF_WINDOW, s_perf.rwait += s_perf.wait, s_perf.rlate += s_perf.late;
+            if (slow) s_perf.rn = 0, s_perf.rbad = 0;
+            else if (s_perf.rn >= 2 * PERF_WINDOW) {
+                const uint64_t span = (t - s_perf.rtime) / 1000u;
+                const int waits = s_ping >= 0 && s_ping <= 120 && s_perf.rlate * 5u > s_perf.rn && (uint64_t)s_perf.rwait * 100u > span * 18u;
+                s_perf.rbad = waits ? s_perf.rbad + 1 : 0;
+                if (s_perf.rbad >= 2 && (!s_perf.told || now_ms() - s_perf.told > 60000u)) {
+                    s_perf.told = now_ms(), s_perf.until = s_perf.told + 7000u, s_perf.rbad = 0;
+                    rt_log("desempenho: the other's game is slow: %u of %u steps waited, %u of %u ms, ping %d ms", s_perf.rlate, s_perf.rn, s_perf.rwait, (unsigned)span, s_ping);
+                }
+                s_perf.rn = 0;
+            }
+            s_perf.n = 0;
+        }
+    }
+}
+
 /* Steps 0 to delay - 1 have nobody's pads. After that each step takes what was pressed delay steps before it. */
 void netplay_step(void) {
-    if (!s_active) { g_net_nudge_us = 0; return; }
+    if (!s_active) { g_net_nudge_us = 0; perf_off(); return; }
     s_step_us = plat_time_us();
     PadMsg q = {s_step, {plat_pad_buttons(), {0}}};
     plat_pad_sticks(q.pad.sticks);
@@ -1930,6 +2070,7 @@ void netplay_step(void) {
         g_net_nudge_us = ahead > NUDGE_US ? NUDGE_US : ahead < -NUDGE_US ? -NUDGE_US : (int)ahead;
         if (s_sock != INVALID_SOCKET && !send_msg(M_PAD, &q, sizeof q)) lost("The connection was lost.");
         Pad me = k_none, them = k_none;
+        uint32_t waited = 0;
         if (n >= s_delay) {
             uint32_t from = n - s_delay;
             const uint64_t t0 = now_ms();
@@ -1944,6 +2085,7 @@ void netplay_step(void) {
             if (late) {
                 const uint32_t ms = (uint32_t)(now_ms() - t0);
                 s_late.n++, s_late.ms += ms;
+                waited = ms ? ms : 1;
                 if (ms > s_late.worst) s_late.worst = ms;
             }
             static uint32_t n0, ms0;             /* (ten seconds at a time: what is the loading's and what the fight's) */
@@ -1954,6 +2096,7 @@ void netplay_step(void) {
             }
             if (s_active) me = s_mine[from % RING], them = s_theirs[from % RING];
         }
+        if (s_active) perf_step(waited);
         s_now[0] = s_hosting ? me : them;
         s_now[1] = s_hosting ? them : me;
         if (s_active && n >= s_delay) rp_pads(s_now);
@@ -1969,11 +2112,15 @@ void netplay_step(void) {
 
 /* (tasks.c) a step of a fight, the game's own words of it. state: 4 and 5 decided (the jingle, the winner's scene).
    Both games come to the same end at the same step and tell the server, which compares what they say. */
+static int s_state_now = -1;
+int np_results(void) { return s_active ? s_results : 0; }
+int np_after_fight(void) { return !s_active || s_state_now == 6 || s_state_now < 0; }      /* the winner's scene is over */
 void np_fight(int on, int state, int winner, int kind, int c0, int c1, int stage, float hp0, float hp1, uint32_t hash) {
+    s_perf_state = on ? state : -1;
     if (!s_active) return;
     static int last = -1;
     if (on && state != last) rt_log("online: step %u, fight state %d (winner %d, kind %d, health %.0f %.0f, fighters %d %d, stage %d)", s_step, state, winner, kind, hp0, hp1, c0, c1, stage);
-    last = on ? state : -1;
+    last = s_state_now = on ? state : -1;
     s_menu_up = on && votes() && s_results && state == 6;
     if (!on) { s_fight_on = 0; return; }
     if ((s_flags & 1) && !votes() && s_results && state == 6 && !s_leave_from) s_leave_from = s_step;

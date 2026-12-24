@@ -7,7 +7,7 @@ enum { NP_IDLE, NP_HOSTING, NP_JOINING, NP_CONNECTED, NP_PLAYING, NP_FAILED, NP_
 #define NP_PORT 7777
 #define NP_NAME 12            /* a player's name, its end included */
 #define NP_ROOMS 32
-#define GAME_VERSION "1.8"    /* this game's, as VERSION in launcher.py */
+#define GAME_VERSION "1.9"    /* this game's, as VERSION in launcher.py */
 void np_look_latest(void);                /* asks the server now and then which version is the newest */
 const char *np_latest(void);              /* the one that is out and newer than this, "": none that is known */
 int np_must_update(void);                 /* ... and the server takes only that one */
@@ -84,6 +84,7 @@ int np_is_host(void);
 const char *np_error(void);                              /* what went wrong, for NP_FAILED and NP_LOST */
 const char *np_peer(void);                               /* the other player's name, once connected */
 int np_ping_ms(void);                                    /* -1: not known */
+int np_slow_rival(void);                                 /* 1 while the player is to be told that the other's game is slow */
 void np_browse(int on);                                  /* looks for rooms on the local network */
 int np_rooms(NpRoom *out, int max);
 const char *np_local_addr(void);

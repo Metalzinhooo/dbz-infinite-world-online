@@ -13,6 +13,20 @@ static uint32_t demon_lit(int look, int form, uint32_t c) {
     for (int j = 0; j < 24; j += 8) { const uint32_t v = lit ? (c >> j & 255) * 118 / 100 + 14 : c >> j & 255; o |= (v > 255 ? 255 : v) << j; }
     return o;
 }
+/* the hair of one who wears a hat at Christmas: what is behind his head is made with it (natal.h); 0: he has none there */
+static uint32_t natal_hair(int who, int form) {
+    static const uint32_t gold = 0xf4d850;
+    switch (who) {
+    case CHR_GOKU: return form >= 2 && form <= 4 ? gold : 0x20202a;
+    case 1: case 3: case 6: case 8: case 35: return form ? gold : 0x20202a;
+    case 7: return form == 1 || form == 2 ? gold : 0x20202a;
+    case 10: return form ? gold : 0x9c94c4;
+    case 14: case 15: case 16: case 18: case 25: case 34: case 39: return 0x20202a;
+    case 22: return 0xd86020;
+    case 27: return 0xd4d8e0;
+    }
+    return 0;
+}
 static const uint32_t *demon_colours(int look, int form) {
     static _Thread_local uint32_t c[SK_SOLIDS];
     const Fiend *f = fiend_of(look, form);
@@ -20,6 +34,7 @@ static const uint32_t *demon_colours(int look, int form) {
     c[SK_MAIN] = f->plate, c[SK_TRIM] = f->bone, c[SK_DARK] = mix(f->plate, 0, look / DEMONS == PACK_SPACE ? .74f : .62f), c[SK_METAL] = tech ? mix(mix(f->bone, 0x8a90a0, .6f), f->plate, .15f) : mix(f->bone, f->plate, .55f), c[SK_LIGHT1] = f->fire;
     c[SK_LIGHT2] = f->light, c[SK_ACCENT] = f->web, c[SK_SILVER] = tech ? mix(f->plate, 0xffffff, .45f) : f->bone, c[SK_GLASS] = f->fire, c[SK_GLOW] = mix(f->light, f->fire, .25f);
     if (look / DEMONS == PACK_DRUID) c[SK_METAL] = mix(mix(f->bone, 0x5a3c22, .74f), f->plate, .15f), c[SK_SILVER] = mix(f->bone, f->plate, .35f);      /* (wood) */
+    if (look / DEMONS == PACK_NATAL) c[SK_DARK] = 0x2a2026, c[SK_METAL] = 0x8a5830, c[SK_SILVER] = 0xf8faff, c[SK_GLASS] = natal_hair(look % DEMONS, form) ? natal_hair(look % DEMONS, form) : 0xc8e8ff, c[SK_GLOW] = 0xffe880;      /* (leather, fur, a globe's glass) */
     for (int i = 0; i < SK_SOLIDS; i++) c[i] = demon_lit(look, form, c[i]);
     return c;
 }

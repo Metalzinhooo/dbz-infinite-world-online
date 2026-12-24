@@ -4,7 +4,9 @@
    large), and bend with him: each vertex goes with up to four of his joints, and at a shoulder, an elbow, a hip and a knee
    with joints turned half way too, so that the cloth goes round them instead of folding flat. */
 #define COLS 40                                             /* pieces around the body, two strips of SEG */
-static struct { uint8_t b[PER][4]; float w[PER][4]; } s_sewn[MAX_SEWN];
+typedef struct { uint8_t b[PER][4]; float w[PER][4]; } Sewn;
+static Sewn *s_sewn[MAX_SEWN / 256];                        /* (256 at a time, when there are so many) */
+#define SEWN_AT(i) (&s_sewn[(i) >> 8][(i) & 255])
 static int s_nsewn;
 typedef struct { V3 p; float u, v; } Spot;
 typedef Spot (*Surface)(float a, float b);
@@ -14,29 +16,31 @@ static float smooth(float a, float b, float x) { x = (x - a) / (b - a); x = x < 
 static float hump(float x, float at, float wide) { x = (x - at) / wide; return expf(-x * x); }
 
 static void sew(Strip *s, Hang hang) {
-    if (s_nsewn >= MAX_SEWN) { s->nv = 0; return; }
+    if (s_nsewn >= MAX_SEWN || (!s_sewn[s_nsewn >> 8] && !(s_sewn[s_nsewn >> 8] = calloc(256, sizeof(Sewn))))) { s->nv = 0; return; }
+    Sewn *to = SEWN_AT(s_nsewn);
     for (int k = 0; k < s->nv; k++) {
         float w[JOINTS] = {0}, sum = 0;
         hang(s->p[k], w);
         for (int i = 0; i < 4; i++) {
             int best = 0;
-            for (int j = 1; j < JOINTS; j++) if (w[j] > w[best]) best = j;
-            s_sewn[s_nsewn].b[k][i] = (uint8_t)best;
-            sum += s_sewn[s_nsewn].w[k][i] = w[best];
+            for (int j = 1; j < JOINTS; j++) if (w[j] > w[best] + 1e-5f) best = j;      /* (as good as even: the same on both sides of a seam) */
+            to->b[k][i] = (uint8_t)best;
+            sum += to->w[k][i] = w[best];
             w[best] = 0;
         }
-        for (int i = 0; i < 4; i++) s_sewn[s_nsewn].w[k][i] /= sum > 0 ? sum : 1;
+        for (int i = 0; i < 4; i++) to->w[k][i] /= sum > 0 ? sum : 1;
     }
     s->bone = SEWN + s_nsewn++;
 }
 /* a surface told by a function of a and b (0 to 1), n strips of SEG along a; hang: NULL when it is fixed to the bone at hand */
+static int s_round;                                         /* the surface goes on past its edges: its two ends are one seam */
 static void sheets(Surface f, int n, int rows, int color, float side, Hang hang) {
     for (int r = 0; r < rows; r++)
         for (int c = 0; c < n; c++) {
             Strip *s = strip_new(color, PER);
             for (int k = 0; k < PER; k++) {
                 const float a = ((float)(k >> 1) / SEG + (float)c) / (float)n, b = (float)(r + (k & 1)) / (float)rows, e = .004f;
-                const float a0 = a < e ? e : a > 1 - e ? 1 - e : a, b0 = b < .02f ? .02f : b > .98f ? .98f : b;
+                const float a0 = s_round ? a : a < e ? e : a > 1 - e ? 1 - e : a, b0 = b < .02f ? .02f : b > .98f ? .98f : b;
                 const Spot q = f(a, b);
                 const V3 da = sub(f(a0 + e, b0).p, f(a0 - e, b0).p), db = sub(f(a0, b0 + e).p, f(a0, b0 - e).p);
                 s->p[k] = q.p;

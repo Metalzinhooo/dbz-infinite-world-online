@@ -806,7 +806,9 @@ static void page_layout(void) {
         for (int i = 0; (l = lobby_line('U', i)); i++) {
             int k = ses_int(l, 2), s = ses_int(l, 4);
             ses_field(l, 0, s_ids[i], sizeof s_ids[i]), ses_field(l, 1, a, sizeof a);
-            row(OT_SMALL, A_PLAYER, i, "Press to see the player,\nor to challenge them!", "%s", a);
+            const int ms = ses_int(l, 6);      /* (their ping to the server; 0: an older server or game) */
+            if (ms > 0) row(OT_SMALL, A_PLAYER, i, "Press to see the player,\nor to challenge them!", "%s   %d MS", a, ms);
+            else row(OT_SMALL, A_PLAYER, i, "Press to see the player,\nor to challenge them!", "%s", a);
             if (s_ui.row != s_ui.n - 1) continue;
             s_ui.emblem = k;
             side(T_GOLD, tr(st[s < 0 || s > 4 ? 0 : s]), "%s", a);
@@ -1317,6 +1319,16 @@ static int pages_step(CPU *restrict c, uint8_t *restrict m) {
     if (s_ui.page == PG_RESULT && s_ui.left) { og_sound(c, m, s_ui.left == 2 ? SND_OK : SND_NO); s_ui.left = 0; }
     int was_account = account_page(s_ui.page) && !s_depth;
     int old = s_ui.row, by = rep & B_RIGHT ? 1 : rep & B_LEFT ? -1 : 0, moved, hit, where, on = pointed(ROWS, &moved, &hit, &where);
+    {   /* the inventory's button in the corner: Right goes to it, Left back */
+        static int lit;
+        const int here = s_ui.page == PG_ONLINE && !s_local && ses_state() == 2;
+        if (!here || !ui_bag_on() || (on >= 0 && (moved || hit))) lit = 0;
+        if (here) ui_bag(lit);
+        if (here && !lit && by > 0 && !(rep & (B_UP | B_DOWN)) && !(press & B_OK) && ui_bag_on()) lit = 1, by = 0, snd = SND_MOVE;
+        else if (lit && (rep & (B_LEFT | B_UP | B_DOWN) || press & B_BACK)) lit = 0, snd = SND_MOVE, press = rep = 0, by = 0;
+        else if (lit && press & (B_OK | B_START)) ui_bag_go(), snd = SND_OK;
+        if (lit || snd) { if (snd) og_sound(c, m, snd); return 0; }
+    }
     if (press & B_START && s_ui.page != PG_RESULT) press |= B_OK;
     on = on < 0 ? -1 : on + s_ui.top;
     if (on >= 0 && row_free(on) && (moved || hit)) {

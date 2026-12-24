@@ -49,6 +49,7 @@ static int s_unlock;      /* 0 / 1 */
 static int s_pace;        /* (build 254) fights: 0 as fast as the threads keep up (up to 60), 1 an even pace (tasks.c IW_DEC_EVEN) */
 static const char *const k_menus[3] = {"stretched", "border", "black"};
 static const char *const k_pace[2] = {"fast", "even"};
+static int s_perf_off;    /* (the automatic performance mode online, netplay.c: on unless turned off) */
 static int s_res;         /* (build 258, players' feedback) the resolution pictures are drawn at: 100, 90, 80 or 70% of the
                              screen's (gs_gles.c res_init, read once at the start: a change takes effect at the next start) */
 static const char *const k_res[4] = {"100", "90", "80", "70"};
@@ -91,6 +92,7 @@ static void settings_load(void) {
             else if (!strcmp(k, "unlock_all")) s_unlock = atoi(v) != 0;
             else if (!strcmp(k, "fight_pace")) s_pace = word_of(v, k_pace, 2, 0);
             else if (!strcmp(k, "resolution")) s_res = word_of(v, k_res, 4, 0);
+            else if (!strcmp(k, "auto_perf")) s_perf_off = atoi(v) == 0;
             else cheats_setting(k, v);   /* (cheats.c: the extras and cheats) */
         }
         fclose(f);
@@ -100,6 +102,7 @@ static void settings_load(void) {
     if ((e = getenv("IW_HUD"))) s_hud = word_of(e, k_hud, 3, s_hud);
     if ((e = getenv("IW_UNLOCK_ALL"))) s_unlock = atoi(e) != 0;
     if ((e = getenv("IW_RESOLUTION"))) s_res = word_of(e, k_res, 4, s_res);   /* (tests: 100, 90, 80, 70) */
+    if ((e = getenv("IW_AUTOPERF"))) s_perf_off = atoi(e) == 0;
     if ((e = getenv("IW_CHEATS"))) {   /* (build 260, tests: "p1_health=infinite;p1_ki=infinite", over the file's) */
         char buf[256], *save = NULL;
         snprintf(buf, sizeof buf, "%s", e);
@@ -126,7 +129,8 @@ void ux_settings_save(void) {
     }
     fprintf(f, "# Infinite World: the port's settings \n");
     fprintf(f, "# menus=stretched|border|black  hud=edges|middle|stretched  fight_pace=fast|even  resolution=100|90|80|70\n");
-    fprintf(f, "# unlock_all=0|1\n");
+    fprintf(f, "# unlock_all=0|1  auto_perf=1|0 (online: a lighter picture when the device cannot keep up)\n");
+    fprintf(f, "auto_perf=%d\n", !s_perf_off);
     fprintf(f, "menus=%s\nhud=%s\nfight_pace=%s\nresolution=%s\nunlock_all=%d\n", k_menus[s_menus], k_hud[s_hud],
             k_pace[s_pace], k_res[s_res], s_unlock);
     fprintf(f, "# extras and cheats (cheats.c): the first word of each choice is the game as it is\n");
@@ -145,6 +149,8 @@ void ux_settings_save(void) {
 int ux_menus(void) { settings_load(); return s_menus; }
 int ux_hud(void) { settings_load(); return s_hud; }
 int ux_unlock_all(void) { settings_load(); return s_unlock; }   /* (the player's own choice; ONLINE has everything by itself, below) */
+int ux_auto_perf(void) { settings_load(); return !s_perf_off; }
+void ux_set_auto_perf(int v) { settings_load(); s_perf_off = !v; }
 int ux_res_pct(void) { settings_load(); return k_res_pct[s_res]; }   /* (gs_gles.c res_init, once) */
 /* (tasks.c, each drawn step of a fight) the even pace asked for: the setting, or IW_DEC_EVEN for tests */
 int ux_fight_even(void) {
@@ -600,23 +606,36 @@ void ux_unlock_toggle(int on) {
 void np_own_look(int look);                /* runtime/netplay.c */
 int np_own_look_now(void);
 void np_own_skin(int skin, int held);
-void np_own_has(uint32_t skins);
-int np_skins(int side, uint32_t *has, int *skin);
-int np_skin_pick(int side, int skin);
+void np_own_has(uint64_t skins, const uint64_t *some);
+int np_skins(int side, int chr, uint64_t *has, int *skin);
+int np_skin_pick(int side, int chr, int skin);
+void np_own_suits(const uint8_t *suit);
+void np_suits_read(const char *l, uint8_t *suit);
+enum { SUITS = 48 };
 void F_002ba7b0(CPU *restrict c, uint8_t *restrict m);
 /* this account's skins and the one worn, as last known, in wardrobe.txt: to choose among without a connection too. held: chosen
    here and not told to the server yet */
-static struct { uint32_t has; int skin, held, wait; } s_wardrobe;
+static struct { uint64_t has, held; int wait; uint64_t some[SKINS + 1]; uint8_t suit[SUITS]; } s_wardrobe;      /* some: of a skin for all of them, the fighters it is had for */
 static void wardrobe_file(int save) {
     char p[300];
     snprintf(p, sizeof p, "%s/wardrobe.txt", plat_data_dir());
     FILE *f = fopen(p, save ? "w" : "r");
     if (!f) return;
-    if (save) fprintf(f, "%u %d %d\n", s_wardrobe.has, s_wardrobe.skin, s_wardrobe.held);
-    else if (fscanf(f, "%u %d %d", &s_wardrobe.has, &s_wardrobe.skin, &s_wardrobe.held) != 3 || s_wardrobe.skin < 0 || s_wardrobe.skin > SKINS) memset(&s_wardrobe, 0, sizeof s_wardrobe);
+    if (save) {
+        fprintf(f, "%llu %d %d\n", (unsigned long long)s_wardrobe.has, 0, 0);
+        for (int k = 1; k <= SKINS; k++) if (s_wardrobe.some[k]) fprintf(f, "%d %llx\n", k, (unsigned long long)s_wardrobe.some[k]);
+        fprintf(f, "-1 %llx\n", (unsigned long long)s_wardrobe.held);
+        for (int k = 0; k < SUITS / 8; k++) { uint64_t v; memcpy(&v, s_wardrobe.suit + 8 * k, 8); fprintf(f, "%d %llx\n", -2 - k, (unsigned long long)v); }
+        fclose(f);
+        return;
+    }
+    int skin = 0, held = 0;
+    if (fscanf(f, "%llu %d %d", (unsigned long long *)&s_wardrobe.has, &skin, &held) != 3 || skin < 0 || skin > SKINS) memset(&s_wardrobe, 0, sizeof s_wardrobe);
+    else for (int k; ;) { unsigned long long v; if (fscanf(f, "%d %llx", &k, &v) != 2) break; if (k > 0 && k <= SKINS) s_wardrobe.some[k] = v; else if (k == -1) s_wardrobe.held = v; else if (k < -1 && k > -2 - SUITS / 8) { uint64_t u = v; memcpy(s_wardrobe.suit + 8 * (-2 - k), &u, 8); } }
+    for (int i = 0; i < SUITS; i++) if (s_wardrobe.suit[i] > SKINS) s_wardrobe.suit[i] = 0; else if (skin) s_wardrobe.suit[i] = (uint8_t)skin;      /* (skin: of a file of before) */
     fclose(f);
 }
-static int skins_of(uint32_t has, int chr, int out[SKINS]) {
+static int skins_of(uint64_t has, int chr, int out[SKINS]) {
     int n = 0;
     for (int k = 1; k <= SKINS; k++) if (has >> k & 1u && skin_fits(k, chr)) out[n++] = k;
     return n;
@@ -632,10 +651,11 @@ void hle_wheel_wait(CPU *restrict c, uint8_t *restrict m) { g_wheel = wheel_of(c
    both sides, from the same pads (netplay.c) */
 void hle_costume_next(CPU *restrict c, uint8_t *restrict m) {
     const int side = (int16_t)c->r[4].w[0], way = (int16_t)c->r[5].w[0];
-    uint32_t has;
+    uint64_t has;
     int own[SKINS], skin;
-    if (side < 0 || side > 1 || !way || !np_skins(side, &has, &skin)) { F_002ba7b0(c, m); return; }
-    const int chr = (int16_t)(m[0x5d7f84u + 2 * side] | m[0x5d7f85u + 2 * side] << 8), was = (int8_t)m[0x5d7f8cu + side], n = skins_of(has, chr, own);
+    const int chr = side < 0 || side > 1 ? -1 : (int16_t)(m[0x5d7f84u + 2 * side] | m[0x5d7f85u + 2 * side] << 8);
+    if (side < 0 || side > 1 || !way || !np_skins(side, chr, &has, &skin)) { F_002ba7b0(c, m); return; }
+    const int was = (int8_t)m[0x5d7f8cu + side], n = skins_of(has, chr, own);
     if (!n) { F_002ba7b0(c, m); return; }
     int at = 0;                            /* 0 the first costume as it is, then the skins */
     for (int i = 0; i < n; i++) if (own[i] == skin && !was) at = i + 1;
@@ -646,11 +666,10 @@ void hle_costume_next(CPU *restrict c, uint8_t *restrict m) {
         F_002ba7b0(c, m);
         at = !c->r[2].w[0] && way < 0 ? n : 0;
     }
-    if (!at && skin && !skin_fits(skin, chr)) return;       /* (another fighter's: he keeps it) */
     skin = at ? own[at - 1] : 0;
-    if (np_skin_pick(side, skin)) {
-        s_wardrobe.skin = skin, s_wardrobe.held = 1, s_wardrobe.wait = 45;
-        np_own_skin(skin, 1);
+    if (np_skin_pick(side, chr, skin) && chr >= 0 && chr < SUITS) {
+        s_wardrobe.suit[chr] = (uint8_t)skin, s_wardrobe.held |= 1ull << chr, s_wardrobe.wait = 45;
+        np_own_suits(s_wardrobe.suit);
     }
 }
 static void wear_step(void) {
@@ -660,8 +679,8 @@ static void wear_step(void) {
     if (!loaded) {
         loaded = 1;
         wardrobe_file(0);
-        for (const char *e = getenv("IW_OWN"); e && *e; e = strchr(e, ',') ? strchr(e, ',') + 1 : NULL) s_wardrobe.has |= 1u << (atoi(e) & 31);     /* (tests) */
-        np_own_has(s_wardrobe.has), np_own_skin(s_wardrobe.skin, s_wardrobe.held);
+        for (const char *e = getenv("IW_OWN"); e && *e; e = strchr(e, ',') ? strchr(e, ',') + 1 : NULL) s_wardrobe.has |= 1ull << (atoi(e) & 63);     /* (tests) */
+        np_own_has(s_wardrobe.has, s_wardrobe.some), np_own_suits(s_wardrobe.suit);
     }
     if (s_wardrobe.wait && !--s_wardrobe.wait) wardrobe_file(1);
     if (ses_state() != 2) return;
@@ -669,35 +688,43 @@ static void wear_step(void) {
     if (ses_block(SES_SHOP)->serial != seen) {
         ses_copy(SES_SHOP, &goods);
         seen = goods.serial;
-        uint32_t has = 0;
-        int on = 0;
+        uint64_t has = 0, some[SKINS + 1] = {0};
+        uint8_t suit[SUITS] = {0};
         for (int i = 0; i < goods.n; i++) {
             char icon[8];
-            if (goods.line[i][0] != 'I' || !ses_int(goods.line[i] + 2, 3)) continue;
+            int k;
+            unsigned long long who;
+            if (sscanf(goods.line[i], "H %d|%llx", &k, &who) == 2 && k > 0 && k <= SKINS) some[k] = who;
+            if (goods.line[i][0] == 'W') np_suits_read(goods.line[i] + 2, suit);
+            if (goods.line[i][0] != 'I') continue;
             ses_field(goods.line[i] + 2, 5, icon, sizeof icon);
             if (icon[0] != 'S') continue;
-            has |= 1u << (atoi(icon + 1) & 31);
-            if (ses_int(goods.line[i] + 2, 4)) on = atoi(icon + 1) & 15;
+            if (ses_int(goods.line[i] + 2, 3)) has |= 1ull << (atoi(icon + 1) & 63);
         }
-        if (s_wardrobe.held) on = s_wardrobe.skin;
-        if (has != s_wardrobe.has || on != s_wardrobe.skin) {
-            s_wardrobe.has = has, s_wardrobe.skin = on;
-            np_own_has(has), np_own_skin(on, s_wardrobe.held);
+        for (int i = 0; i < SUITS; i++) if (s_wardrobe.held >> i & 1) suit[i] = s_wardrobe.suit[i];
+        if (has != s_wardrobe.has || memcmp(suit, s_wardrobe.suit, sizeof suit) || memcmp(some, s_wardrobe.some, sizeof some)) {
+            s_wardrobe.has = has;
+            memcpy(s_wardrobe.suit, suit, sizeof suit);
+            memcpy(s_wardrobe.some, some, sizeof some);
+            np_own_has(has, some), np_own_suits(suit);
             wardrobe_file(1);
         }
     }
     if (!s_wardrobe.held || s_wardrobe.wait || !seen) return;
+    int chr = 0;                           /* (one at a time: a few steps between them) */
+    while (!(s_wardrobe.held >> chr & 1)) chr++;
     char id[16] = "", icon[8];
-    const int k = s_wardrobe.has >> s_wardrobe.skin & 1u ? s_wardrobe.skin : 0;
+    const int was = s_wardrobe.suit[chr], k = (s_wardrobe.has >> was & 1u) || (s_wardrobe.some[was] >> chr & 1u) ? was : 0;
     for (int i = 0; k && i < goods.n; i++) {
         if (goods.line[i][0] != 'I') continue;
         ses_field(goods.line[i] + 2, 5, icon, sizeof icon);
         if (icon[0] == 'S' && atoi(icon + 1) == k) ses_field(goods.line[i] + 2, 0, id, sizeof id);
     }
-    ses_ask("WEAR SKINS|%s", id);
-    ses_ask("SHOP");
-    s_wardrobe.skin = k, s_wardrobe.held = 0;
-    np_own_skin(k, 0);
+    ses_ask("WEAR SKINS|%s|%d", id, chr);
+    s_wardrobe.suit[chr] = (uint8_t)k, s_wardrobe.held &= ~(1ull << chr);
+    if (s_wardrobe.held) s_wardrobe.wait = 10;
+    else ses_ask("SHOP");
+    np_own_suits(s_wardrobe.suit);
     wardrobe_file(1);
 }
 

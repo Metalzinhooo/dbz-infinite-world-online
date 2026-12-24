@@ -2,7 +2,8 @@
  * the game's), only when both games know them (np_comp). There are two sets:
  *
  * s_champ, every match, ranked or not: a tournament's. The fight itself is the disc's; what changes is what a tournament says before
- * it: no Aura Burst, five bars, no capsules worn (balance.c), not the World Tournament's stage (stagevote.c).
+ * it: no Aura Burst, five bars, no capsules worn but the transformations (balance.c), not the World Tournament's stage (stagevote.c),
+ * and Pikkon's three kicks in one press (below).
  *
  * s_comp, in no match now (the test build's IW_COMP=1 has it): what the Budokai 4 mod plays, with numbers of our own:
  *  - no Aura Burst (burst.h: BU_OFF);
@@ -88,14 +89,37 @@ static void let_go(CPU *restrict c, uint8_t *restrict m, uint32_t who) {
 static void lab_hit(int side, float lost, uint32_t marks, int combo, int step);
 #endif
 static void damage(CPU *restrict c, uint8_t *restrict m);
+/* Pikkon, in a tournament's rules. The third kick of his (K K K, and > K K) is three blows of 59 in one press, each with a whole
+ * blow's damage, fatigue and ki: more than any other's; and his special takes 350 after any of them, as if it were alone. Here each of
+ * the three is worth TRIPLE of a blow, in all of it, and the special that ends a combo CHAINED of itself; alone it is the disc's. */
+#define PIKKON 48u
+#define TRIPLE 40           /* in a hundred */
+#define CHAINED 60
+static int pikkon(CPU *restrict c, uint8_t *restrict m) {
+    const uint32_t who = c->r[4].w[0], marks = c->r[6].w[0], foe = word(m, who + 0x1384u), step = foe ? word(m, foe + 0x1830u) : 0;
+    const int32_t n = (int32_t)c->r[5].w[0];
+    if (!s_champ || !step || n <= 0 || (marks & 0x80u) || word(m, foe + 0xb8cu) != PIKKON) return 0;
+    const uint32_t act = word(m, step + 24u) & 0xffffu;
+    const int triple = act == 0x210u || act == 0x225u;
+    if (!triple && !(act == 0x264u && (int32_t)word(m, who + 0x1aacu) > 0)) return 0;
+    const float had = num(m, foe + 0x185cu);
+    c->r[5].sd[0] = (n * (triple ? TRIPLE : CHAINED) + 50) / 100;
+    F_002353b0(c, m);
+    const float got = num(m, foe + 0x185cu) - had;
+    if (triple && got > 0.f) {
+        const float ki = had + got * (TRIPLE / 100.f);
+        memcpy(m + at(foe + 0x185cu), &ki, 4);
+    }
+    return 1;
+}
 void hle_damage(CPU *restrict c, uint8_t *restrict m) {
 #ifdef IW_PC_DEBUG
     const uint32_t who = c->r[4].w[0], marks = c->r[6].w[0], foe = word(m, who + 0x1384u), step = foe ? word(m, foe + 0x1830u) : 0;
     const float had = num(m, who + 0x1850u);
-    damage(c, m);
+    if (!pikkon(c, m)) damage(c, m);
     lab_hit(side_of(m, who), had - num(m, who + 0x1850u), marks, (int)word(m, who + 0x1aacu), step ? (int)(word(m, step + 24u) & 0xffffu) : 0);
 #else
-    damage(c, m);
+    if (!pikkon(c, m)) damage(c, m);
 #endif
 }
 static void damage(CPU *restrict c, uint8_t *restrict m) {

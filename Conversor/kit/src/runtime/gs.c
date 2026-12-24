@@ -3983,6 +3983,8 @@ static void pic_start(void) {
     } else {
         /* a picture drawn just ended: what its wait was worth */
         int n = s_pic_force >= 0 ? s_pic_force : (int)((waited + 8333) / 16667);
+        extern volatile int g_perf_skip;   /* (netplay.c: the automatic performance mode) */
+        if (s_pic_force < 0 && n < g_perf_skip) n = g_perf_skip;
         if (n > s_pic_max) n = s_pic_max;
         s_pic_left = n;
         skip = s_pic_left > 0;

@@ -9,6 +9,7 @@
 #define U(...) L(PACK_DRUID, __VA_ARGS__)
 static const struct { uint8_t pack, who, form; Fiend f; } k_looks[] = {
 #include "looks_first.h"
+#include "looks_natal.h"
     /* ---- the one of basalt: ash, and what burns under it */
     L(PACK_BASALT, CHR_SBUU, 0, 0x7c7882, 0x4a4452, 0x4c4654, 0x5c5764, 0x6a5c78, 0x38323e, 0x5c5866, 0x8e8898, 0x7c38d8, 0xb890f0, 0x5a4e60)
     L(PACK_BASALT, CHR_SBUU, 1, 0x6e6a76, 0x443c4e, 0x443c4e, 0x544e5e, 0x6c5488, 0x322a3a, 0x524c5e, 0x8a8298, 0x9440f8, 0xd0a4ff, 0x56465e)
@@ -388,21 +389,60 @@ static const struct { uint8_t pack, who, form; Fiend f; } k_looks[] = {
 #undef S
 #undef A
 #undef C
+/* the supreme ones': pearl and nebula, the blue fire, gold and turquoise, white light, autumn, ice */
+static const Fiend k_supreme[PACKS] = {
+    [PACK_SPACE] = {{0, 0x3c1e9c, 0x1a1060, 0x2a1c78, 0xffcc4c, 0}, 0x3a2496, 0xffcc4c, 0xe05cff, 0x86f0ff, 0x7a34d0},
+    [PACK_DEMON] = {{0, 0x241a3c, 0x151022, 0x1a1624, 0x4a8cff, 0}, 0x1c1828, 0xdce2f0, 0x2e74ff, 0xa8f2ff, 0x34209c},
+    [PACK_DESERT] = {{0, 0xf6eeda, 0x17468c, 0xe8b034, 0x1cb8b4, 0}, 0xf4c444, 0xfff2c0, 0x1cd0c6, 0xb8fff2, 0x145aa4},
+    [PACK_CYBER] = {{0, 0xe8ebfa, 0x6428dc, 0xffffff, 0xff2ea2, 0}, 0xf2f4ff, 0xff36a8, 0x00eaff, 0xf0ffff, 0x7e30ff},
+    [PACK_DRUID] = {{0, 0xcc4e1a, 0x63301a, 0x502814, 0xf6bc3a, 0}, 0x98441a, 0xf4dc94, 0xffae1c, 0xfff6a8, 0xdc641c},
+    [PACK_BASALT] = {{0}},
+    [PACK_NATAL] = {{0, 0x58aaec, 0x2a50a4, 0xe0f0ff, 0xf6fbff, 0}, 0x98d6fa, 0xffffff, 0x5cbcff, 0xecffff, 0x4080dc}};
+/* and each legend's own */
+static const struct { uint8_t pack, who; Fiend f; } k_own[] = {
+    {PACK_SPACE, 7, {{0, 0x24227a, 0xe8ecfa, 0x1a1840, 0xffcc4c, 0}, 0x262484, 0xffcc4c, 0x4cc0ff, 0xe8faff, 0xb02454}},
+    {PACK_SPACE, 23, {{0, 0xf0eaff, 0x5a2aa8, 0x2a1c58, 0xffc860, 0}, 0xf0eaff, 0xffc860, 0xc050ff, 0xffe4ff, 0x5a2aa8}},
+    {PACK_SPACE, 34, {{0, 0x2c3850, 0x4a5468, 0x1c2230, 0xff8a2a, 0}, 0x2e3c58, 0xff8a2a, 0xff5a1e, 0xffe29a, 0xb4261e}},
+    {PACK_DEMON, 0, {{0, 0x1c1a2c, 0x17152a, 0x1a1624, 0xd8dcec, 0}, 0x201e34, 0xd8dcec, 0x2e74ff, 0xa8f2ff, 0x2c349c}},
+    {PACK_DEMON, 35, {{0, 0x5a1a24, 0x2a2024, 0x4a3428, 0xe8dcc0, 0}, 0x3a2c30, 0xe8dcc0, 0x2e74ff, 0xa8f2ff, 0x5e1824}},
+    {PACK_DEMON, 40, {{0, 0x4c1c78, 0x241034, 0xa01c40, 0xf0e6ff, 0}, 0x501e80, 0xf0e6ff, 0x30a4ff, 0xc4f8ff, 0xa81e42}},
+    {PACK_DESERT, 4, {{0, 0xf6eeda, 0xf6eeda, 0xe8b034, 0xf4c444, 0}, 0xf4ecd8, 0xf4c040, 0x1cd0c6, 0xb8fff2, 0x145aa4}},
+    {PACK_DESERT, 12, {{0, 0x0e6a5c, 0x7a1f4a, 0xd89c2c, 0xf4c444, 0}, 0x0e6e60, 0xf4c040, 0xff7a2a, 0xffecb0, 0x7a1f4a}},
+    {PACK_DESERT, 26, {{0, 0x0e8f96, 0xf6eeda, 0xe8b034, 0xf4c444, 0}, 0x0f9298, 0xf4c040, 0xff5c9a, 0xfff0c0, 0xf4ecd8}},
+    {PACK_CYBER, 9, {{0, 0xf0f2ff, 0x2a2050, 0xffffff, 0xff36a8, 0}, 0xf2f4ff, 0xff36a8, 0x00eaff, 0xf0ffff, 0x6a2ce0}},
+    {PACK_CYBER, 25, {{0, 0x181a26, 0x181a26, 0xf4f6ff, 0xf4f6ff, 0}, 0x1c1e2c, 0xf4f6ff, 0x00eaff, 0xe0ffff, 0xff2e88}},
+    {PACK_CYBER, 28, {{0, 0xeafff2, 0x5a2ad0, 0xeafff2, 0x2ee08a, 0}, 0xeafff2, 0x2ee08a, 0x38ff9c, 0xf0fff0, 0x5a2ad0}},
+    {PACK_DRUID, 3, {{0, 0x2f6e36, 0xf4dc94, 0x5a3c22, 0xf4dc94, 0}, 0x2f7038, 0xf4dc94, 0xffae1c, 0xfff6a8, 0xe0701c}},
+    {PACK_DRUID, 24, {{0, 0xa84a18, 0x4a2814, 0x5a3418, 0xf6bc3a, 0}, 0xa84a18, 0xf6d070, 0xff8a1c, 0xfff0a0, 0xd89a1c}},
+    {PACK_DRUID, 31, {{0, 0xc83a6e, 0x5aa83c, 0xc83a6e, 0xffe08a, 0}, 0xd0407a, 0xffe08a, 0xffb02c, 0xfff6c0, 0x5aa83c}},
+    {PACK_NATAL, 1, {{0, 0x58b0f0, 0xf0f8ff, 0x2a50a4, 0xffffff, 0}, 0x5ab4f4, 0xe8f4ff, 0x60d0ff, 0xf0ffff, 0x2a50b0}},
+    {PACK_NATAL, 8, {{0, 0x1e3a8c, 0x9c1c3c, 0x1a2450, 0xffffff, 0}, 0x20409a, 0xffd25c, 0x7ad8ff, 0xf0ffff, 0x9c1c3c}},
+    {PACK_NATAL, 29, {{0, 0xf4f8ff, 0x3a78d8, 0xff6aa8, 0xffd25c, 0}, 0xf6f8ff, 0xffd25c, 0xff6aa8, 0xffffff, 0x3a78d8}}};
 static const Fiend *fiend_of(int look, int form) {
     static _Thread_local Fiend f;
     static _Thread_local int was = -1;
     const int who = look % DEMONS, pack = look / DEMONS, n = pack_forms(who, pack), k = form < 0 ? 0 : form < n ? form : n - 1;
-    if (was == look * 8 + k) return &f;
+    if (was == look * 8 + k + s_supreme * 0x10000) return &f;
     int best = -1;
     for (int i = 0; i < (int)(sizeof k_looks / sizeof *k_looks); i++)
         if (k_looks[i].pack == pack && k_looks[i].who == who && k_looks[i].form <= k && (best < 0 || k_looks[i].form > k_looks[best].form)) best = i;
-    was = look * 8 + k;
+    was = look * 8 + k + s_supreme * 0x10000;
     if (best < 0) return memset(&f, 0, sizeof f), &f;
     f = k_looks[best].f;
     const float more = .16f * (float)(k - k_looks[best].form);
-    if (more > 0) {
+    if (more > 0 && pack != PACK_NATAL) {
         f.plate = mix(f.plate, f.fire, more), f.bone = mix(f.bone, f.light, more), f.web = mix(f.web, f.fire, more * 1.4f), f.fire = mix(f.fire, f.light, more * .5f);
         for (int i = D_TOP; i <= D_TRIM; i++) if (f.cloth[i]) f.cloth[i] = mix(f.cloth[i], f.web, more);
+    }
+    if (s_supreme) {                                       /* (and more light in it, form after form) */
+        const Fiend *s = &k_supreme[pack];
+        float own = .16f;
+        for (int i = 0; i < (int)(sizeof k_own / sizeof *k_own); i++) if (k_own[i].pack == pack && k_own[i].who == who) s = &k_own[i].f, own = 0;
+        const float up = .05f * (float)k;
+        f.plate = mix(mix(s->plate, f.plate, own), s->light, up), f.bone = mix(s->bone, f.bone, own * .5f), f.fire = s->fire, f.light = s->light, f.web = mix(mix(s->web, f.web, own), s->fire, up);
+        for (int i = D_TOP; i <= D_TRIM; i++) f.cloth[i] = mix(mix(s->cloth[i], f.cloth[i], f.cloth[i] ? own : 0), s->fire, i == D_TRIM ? 0 : up * .6f);
+        if (own <= 0) f.cloth[D_HAIR] = 0, f.cloth[D_SKIN] = 0;      /* (his own hair and skin: the clothes are what is new) */
+        if (f.cloth[D_SKIN]) f.cloth[D_SKIN] = mix(f.cloth[D_SKIN], s->web, .45f);
     }
     return &f;
 }
@@ -613,6 +653,8 @@ static uint32_t basalt_drawn(const uint32_t *c, int which, float x, float y) {
     if (weave < .18f) to = mix(to, 0, .05f);
     return !wound && y > .72f ? mix(to, 0, (y - .72f) * 1.6f) : to;
 }
+#define PI_ 3.14159265f
+#include "natal_paint.h"
 static uint32_t pack_drawn(int pack, const uint32_t *c, int which, float x, float y) {
-    return pack == PACK_DEMON ? demon_drawn(c, which, x, y) : pack == PACK_DESERT ? desert_drawn(c, which, x, y) : pack == PACK_CYBER ? cyber_drawn(c, which, x, y) : pack == PACK_DRUID ? druid_drawn(c, which, x, y) : pack == PACK_BASALT ? basalt_drawn(c, which, x, y) : drawn(c, which, x, y);
+    return pack == PACK_NATAL ? natal_drawn(c, which, x, y) : pack == PACK_DEMON ? demon_drawn(c, which, x, y) : pack == PACK_DESERT ? desert_drawn(c, which, x, y) : pack == PACK_CYBER ? cyber_drawn(c, which, x, y) : pack == PACK_DRUID ? druid_drawn(c, which, x, y) : pack == PACK_BASALT ? basalt_drawn(c, which, x, y) : drawn(c, which, x, y);
 }

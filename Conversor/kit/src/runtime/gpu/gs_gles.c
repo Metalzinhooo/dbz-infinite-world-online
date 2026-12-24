@@ -128,6 +128,7 @@ typedef struct DState {
 
 enum { OP_DRAW, OP_UPLOAD, OP_COPY_TO_TARGET, OP_FREE, OP_SNAPSHOT, OP_AURA };
 #define TEX_MOVIE (-100000)      /* the movie player's picture (movie.h) */
+static int s_mid;                       /* draw_list is drawing an in-between picture (smooth motion) */
 
 typedef struct Op {
     uint8_t kind;
@@ -3286,7 +3287,7 @@ static const char *k_fs_var =
     "uniform vec4 u_fog;\n"
     "uniform highp vec2 u_tsz;\n"
     "#if MAGIC\n"
-    "uniform vec3 u_magic, u_heart;\n"
+    "uniform vec3 u_magic; uniform vec4 u_heart;\n"
     "#endif\n"
     "#if HALF\n"
     "#define CV4 half4\n"
@@ -3355,7 +3356,7 @@ static const char *k_fs_var =
     "#endif\n"
     "#if MAGIC\n"   /* an energy attack in a colour of ours: as bright; what was coloured in the edge's, what was white in the heart's */
     "  CV3 me = min(c.rgb, CV3(1.0)); CF mh = max(me.r, max(me.g, me.b)); CF ml = min(me.r, min(me.g, me.b));\n"
-    "  c.rgb = mix(CV3(u_heart), CV3(u_magic), clamp((mh - ml) / max(mh, CF(0.004)) * CF(1.35), CF(0.0), CF(1.0))) * mh;\n"
+    "  c.rgb = mix(CV3(u_heart.rgb), CV3(u_magic), clamp((mh - ml) / max(mh, CF(0.004)) * (u_heart.a < 1.0 ? CF(1.2) : CF(1.35)), CF(0.0), CF(1.0))) * mh; c.a *= CF(u_heart.a);\n"
     "#endif\n"
     "#if PREMUL\n"
     "  c.rgb *= min(c.a, CF(1.0));\n"
@@ -4047,29 +4048,30 @@ static void gc_u4(int k, float x, float y, float z, float w) {
 /* an energy attack's colours; the rainbow's go round, its edge a third of a turn ahead of its heart */
 static void magic_uniforms(int magic) {
     const MagicLook *l = &k_magic[magic > MAGICS ? 0 : magic];
-    if (magic > 16) {                                /* the game's own aura on one who wears an aura of ours (skins.h) */
+    if (magic > 16) {                                /* the game's own aura on one who wears one of the shop's (skins.h) */
         const AuraLook *a = &k_aura[magic - 16];
         if (a->hue <= 0) {
-            gc_u3(U_MAGIC, a->c[1][0], a->c[1][1], a->c[1][2]);
-            gc_u3(U_HEART, (a->c[1][0] + a->c[2][0]) * 0.5f, (a->c[1][1] + a->c[2][1]) * 0.5f, (a->c[1][2] + a->c[2][2]) * 0.5f);
+            gc_u3(U_MAGIC, a->edge[0], a->edge[1], a->edge[2]);
+            gc_u4(U_HEART, .5f + .5f * a->heart[0], .5f + .5f * a->heart[1], .5f + .5f * a->heart[2], AURA_POWER);
             return;
         }
     } else if (magic != MAGIC_RAINBOW) {
         gc_u3(U_MAGIC, l->edge[0], l->edge[1], l->edge[2]);
-        gc_u3(U_HEART, l->heart[0], l->heart[1], l->heart[2]);
+        gc_u4(U_HEART, l->heart[0], l->heart[1], l->heart[2], 1.0f);
         return;
     }
     float c[2][3];
-    const float turn = (float)(rt_now_us() % 1400000ull) / 1400000.0f;
+    const uint64_t round = magic > 16 ? 9000000ull : 1400000ull;      /* (an aura, that is always there, goes round slowly and softly) */
+    const float turn = (float)(rt_now_us() % round) / (float)round, low = magic > 16 ? 0.34f : 0.06f;
     for (int k = 0; k < 2; k++)
         for (int i = 0; i < 3; i++) {
-            float x = turn + (float)i / 3.0f + (k ? 0.33f : 0.0f);
+            float x = turn + (float)i / 3.0f + (k ? magic > 16 ? 0.10f : 0.33f : 0.0f);
             x = fabsf((x - floorf(x)) * 6.0f - 3.0f) - 1.0f;
             x = x < 0 ? 0 : x > 1 ? 1 : x;
-            c[k][i] = k ? 0.72f + 0.28f * x : 0.06f + 0.94f * x;
+            c[k][i] = k ? 0.72f + 0.28f * x : low + (1.0f - low) * x;
         }
     gc_u3(U_MAGIC, c[0][0], c[0][1], c[0][2]);
-    gc_u3(U_HEART, c[1][0], c[1][1], c[1][2]);
+    gc_u4(U_HEART, c[1][0], c[1][1], c[1][2], magic > 16 ? AURA_POWER : 1.0f);
 }
 /* the alpha test's uniforms: ATST / AREF for the general program, the interval for the variants (k_fs_var) */
 static void gc_atest(int atst, int aref) {
@@ -5490,6 +5492,9 @@ static void draw_list(List *L) {
     int cur_box = -1, cur_nk = 0, nat_bad = 0;
     int ate_eff = 0, atst_eff = 0, two_pass = 0, date3 = 0, sharp = 0;
     GLboolean d3m[4] = {0};   /* (date3: the colour pass's masks, RGB and depth) */
+    static uint8_t mid_read[SLOTS];
+    if (s_mid)
+        memset(mid_read, 0, sizeof mid_read);
     uint32_t nop_end = L->flip_at < L->nop ? L->flip_at : L->nop;   /* (the game's flip left out: flip_detect) */
     L->flip_left = nop_end < L->nop;
     if (L->flip_left) {
@@ -5502,6 +5507,12 @@ static void draw_list(List *L) {
     }
     for (uint32_t i = 0; i < nop_end; i++) {
         Op *o = &L->op[i];
+        if (s_mid && o->kind == OP_DRAW && L->st[o->state].tex >= 0)
+            mid_read[L->st[o->state].tex] = 1;
+        /* (in between: nothing freed or read back, and no new pixels into a slot an earlier draw of the list reads: the
+           game's own drawing of the list, after, needs the old ones there) */
+        if (s_mid && (o->kind == OP_FREE || o->kind == OP_SNAPSHOT || (o->kind == OP_UPLOAD && s_slot_tex[o->slot] && mid_read[o->slot])))
+            continue;
         if (o->kind == OP_UPLOAD) {
             uint64_t tx0 = rt_now_us();
             g_rt_uploads++;
@@ -6481,6 +6492,294 @@ static void shader_sweep(void) {
 
 /* vertex positions to clip space, per draw, with the size of its target (on the render thread) */
 extern volatile uint8_t g_render_where;   /* (plat_*.c: a freeze's diagnosis) */
+static volatile int s_rescale;   /* (perf_scale, below) */
+/* the targets made again at the scale perf_scale set, each picture kept (drawn over the new one); their depth is not
+   (the game clears it in every picture) */
+static void targets_rescale(void) {
+    if (!__atomic_exchange_n(&s_rescale, 0, __ATOMIC_ACQ_REL)) return;
+    for (int i = 0; i < TARGETS; i++) {
+        RTgt *t = &s_rt[i];
+        const int pw = t->used ? rsx(t->w) : 0, ph = t->used ? rsy(t->h) : 0;
+        if (!t->used || (pw == t->pw && ph == t->ph)) continue;
+        GLuint tex, fbo, depth;
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pw, ph, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenRenderbuffers(1, &depth);
+        glBindRenderbuffer(GL_RENDERBUFFER, depth);
+#if   defined(GL_DEPTH_COMPONENT24_OES)
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24_OES, pw, ph);
+#else
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, pw, ph);
+#endif
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+        glViewport(0, 0, pw, ph);
+        glDisable(GL_SCISSOR_TEST);
+        copy_quad(t->tex, -1.0f, 1.0f, -1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f);
+        glDeleteFramebuffers(1, &t->fbo);
+        glDeleteTextures(1, &t->tex);
+        glDeleteRenderbuffers(1, &t->depth);
+        t->tex = tex, t->fbo = fbo, t->depth = depth, t->pw = pw, t->ph = ph, t->param = 0;
+    }
+    /* (made again at their next use, at this size) */
+    if (s_shown_tex) { glDeleteFramebuffers(1, &s_shown_fbo); glDeleteTextures(1, &s_shown_tex); s_shown_tex = 0, s_shown_fbo = 0; }
+    if (s_snap_tex) { glDeleteFramebuffers(1, &s_snap_fbo); glDeleteTextures(1, &s_snap_tex); s_snap_tex = 0, s_snap_fbo = 0; }
+}
+
+/* ---- More pictures than the game makes (the "smooth motion" setting, CF_SMOOTH; IW_SMOOTH). The game still steps 60
+   times a second (the online match untouched: nothing here is read by the game), and between one picture and the next
+   the render thread draws pictures of its own: each 3D draw of the new list is matched with the same draw of the list
+   before (same state, same counts, in order), and its matrix and positions taken part of the way from the old to the
+   new. What has no match, or moved too far (a camera cut, another thing in its place), stays where the new picture
+   has it. 2D (the health bars, text, sprites) is left as the new picture has it. A list is shown after its
+   in-between pictures: the picture comes (N - 1) / N of a game step later. ---- */
+extern int plat_screen_hz(void);
+static List s_prev;                     /* the last shown list's draws, as the game made them */
+static List s_midl[3];
+static int s_prev_ok;
+static uint32_t *s_pair;                /* of each op of the new list, the one of the list before (~0u: none) */
+static uint32_t s_pair_cap;
+static struct { uint32_t lists, mid, cuts, pairs, far_, draws, flat, late; uint64_t us, dt; } s_sm;
+
+static int smooth_factor(void) {
+    extern volatile int g_perf_res;     /* (netplay.c: a device that cannot keep up draws no extra pictures) */
+    const int m = g_cfg[CF_SMOOTH];
+    if (m <= 0 || g_perf_res < 100)
+        return 1;
+    if (m == 1)
+        return 2;
+    int n = (plat_screen_hz() + 30) / 60;
+    return n < 2 ? 2 : n > 4 ? 4 : n;
+}
+
+static void list_copy(List *to, const List *from) {
+    List t = *to;
+    *to = *from;
+#define SM_COPY(f, cap, n, size) do { \
+        to->f = t.f; to->cap = t.cap; \
+        if (to->cap < from->n) { to->cap = from->n + from->n / 2; to->f = realloc(to->f, (size_t)to->cap * (size)); } \
+        if (from->n) memcpy(to->f, from->f, (size_t)from->n * (size)); \
+    } while (0)
+    SM_COPY(v, cap_v, nv, sizeof(V));
+    SM_COPY(hv, cap_hv, nhv, sizeof(HV));
+    SM_COPY(st, cap_st, nst, sizeof(DState));
+    SM_COPY(op, cap_op, nop, sizeof(Op));
+    SM_COPY(ix, cap_ix, nix, sizeof(uint32_t));
+    SM_COPY(raw, cap_raw, nraw, 48u);
+    SM_COPY(nu, cap_nu, nnu, sizeof(NvHead));
+#undef SM_COPY
+}
+
+typedef struct { uint64_t key; uint32_t op; } SmKey;
+static int sm_cmp(const void *a, const void *b) {
+    const SmKey *x = a, *y = b;
+    return x->key < y->key ? -1 : x->key > y->key ? 1 : x->op < y->op ? -1 : x->op > y->op;
+}
+static uint32_t sm_keys(const List *L, SmKey *k) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < L->nop; i++) {
+        const Op *o = &L->op[i];
+        if (o->kind != OP_DRAW || !o->hv)
+            continue;
+        uint64_t h = 1469598103934665603ull;
+        const uint8_t *p = (const uint8_t *)&L->st[o->state];
+        for (size_t z = 0; z < sizeof(DState); z++)
+            h = (h ^ p[z]) * 1099511628211ull;
+        const uint32_t more[6] = {o->hv, o->nk, o->prim, o->count, o->icount, (uint32_t)o->indexed | (uint32_t)o->cull << 1 | (uint32_t)o->stu << 2};
+        for (int z = 0; z < 6; z++)
+            h = (h ^ more[z]) * 1099511628211ull;
+        k[n].key = h;
+        k[n].op = i;
+        n++;
+    }
+    qsort(k, n, sizeof *k, sm_cmp);
+    return n;
+}
+
+static int sm_screen(const NvHead *u, const float *p, float *x, float *y) {
+    const float w = u->m[0][3] * p[0] + u->m[1][3] * p[1] + u->m[2][3] * p[2] + u->m[3][3];
+    if (!(w > 1e-6f))
+        return 0;
+    *x = (u->m[0][0] * p[0] + u->m[1][0] * p[1] + u->m[2][0] * p[2] + u->m[3][0]) / w;
+    *y = (u->m[0][1] * p[0] + u->m[1][1] * p[1] + u->m[2][1] * p[2] + u->m[3][1]) / w;
+    return 1;
+}
+#define SM_FAR 40.0f   /* GS pixels a step (the picture 512 wide): more is not motion */
+
+/* each draw of N paired with the one of P; 0: not to be drawn in between (a cut, or nothing moved) */
+static int sm_match(const List *P, const List *N) {
+    static SmKey *kp, *kn;
+    static uint32_t cap;
+    uint32_t need = N->nop > P->nop ? N->nop : P->nop;
+    if (need > cap) {
+        cap = need * 2;
+        kp = realloc(kp, cap * sizeof *kp);
+        kn = realloc(kn, cap * sizeof *kn);
+    }
+    if (N->nop > s_pair_cap) {
+        s_pair_cap = N->nop * 2;
+        s_pair = realloc(s_pair, s_pair_cap * sizeof *s_pair);
+    }
+    for (uint32_t i = 0; i < N->nop; i++)
+        s_pair[i] = ~0u;
+    const uint32_t np = sm_keys(P, kp), nn = sm_keys(N, kn);
+    uint32_t pairs = 0, too_far = 0, moved = 0;
+    for (uint32_t a = 0, b = 0; a < np && b < nn;) {
+        if (kp[a].key < kn[b].key) { a++; continue; }
+        if (kp[a].key > kn[b].key) { b++; continue; }
+        const Op *po = &P->op[kp[a].op], *no = &N->op[kn[b].op];
+        int ok = 1;
+        float most = 0;
+        const uint32_t len = no->indexed ? no->icount : no->count;
+        for (int s = 0; s < 4 && ok && len; s++) {
+            const uint32_t k = (uint32_t)(((uint64_t)(len - 1) * s) / 3);
+            const uint32_t pi = po->indexed ? P->ix[po->ifirst + k] : po->first + k;
+            const uint32_t ni = no->indexed ? N->ix[no->ifirst + k] : no->first + k;
+            float x0, y0, x1, y1;
+            if (no->hv >= 3) {
+                if (pi >= P->nraw || ni >= N->nraw) { ok = 0; break; }
+                if (!sm_screen(&P->nu[po->nat], (const float *)(P->raw + 48u * pi), &x0, &y0) ||
+                    !sm_screen(&N->nu[no->nat], (const float *)(N->raw + 48u * ni), &x1, &y1))
+                    continue;
+            } else {
+                if (pi >= P->nhv || ni >= N->nhv) { ok = 0; break; }
+                const HV *p = &P->hv[pi], *n = &N->hv[ni];
+                if (!(p->w > 1e-6f) || !(n->w > 1e-6f))
+                    continue;
+                x0 = p->x / p->w, y0 = p->y / p->w, x1 = n->x / n->w, y1 = n->y / n->w;
+            }
+            const float d = fabsf(x1 - x0) + fabsf(y1 - y0);
+            if (d > most) most = d;
+        }
+        if (ok && most <= SM_FAR) {
+            s_pair[kn[b].op] = kp[a].op;
+            pairs++;
+            moved += most > 0.05f;
+        } else if (ok)
+            too_far++;
+        a++, b++;
+    }
+    s_sm.pairs += pairs;
+    s_sm.far_ += too_far;
+    s_sm.draws += nn;
+    if (too_far * 3 > pairs + too_far || pairs * 3 < nn) {
+        s_sm.cuts++;
+        return 0;
+    }
+    return moved > 0;
+}
+
+static void sm_blend(const List *P, const List *N, List *M, float t) {
+    list_copy(M, N);
+    for (uint32_t i = 0; i < N->nop; i++) {
+        if (s_pair[i] == ~0u)
+            continue;
+        const Op *po = &P->op[s_pair[i]], *no = &N->op[i];
+        const uint32_t len = no->indexed ? no->icount : no->count;
+        if (no->hv >= 3) {
+            const NvHead *a = &P->nu[po->nat], *b = &N->nu[no->nat];
+            NvHead *m = &M->nu[no->nat];
+            for (int c = 0; c < 4; c++)
+                for (int r = 0; r < 4; r++)
+                    m->m[c][r] = a->m[c][r] + (b->m[c][r] - a->m[c][r]) * t;
+            for (uint32_t k = 0; k < len; k++) {
+                const uint32_t pi = po->indexed ? P->ix[po->ifirst + k] : po->first + k;
+                const uint32_t ni = no->indexed ? N->ix[no->ifirst + k] : no->first + k;
+                if (pi >= P->nraw || ni >= N->nraw)
+                    continue;
+                const float *x = (const float *)(P->raw + 48u * pi), *y = (const float *)(N->raw + 48u * ni);
+                float *o = (float *)(M->raw + 48u * ni);
+                o[0] = x[0] + (y[0] - x[0]) * t, o[1] = x[1] + (y[1] - x[1]) * t, o[2] = x[2] + (y[2] - x[2]) * t;
+            }
+        } else {
+            for (uint32_t k = 0; k < len; k++) {
+                const uint32_t pi = po->indexed ? P->ix[po->ifirst + k] : po->first + k;
+                const uint32_t ni = no->indexed ? N->ix[no->ifirst + k] : no->first + k;
+                if (pi >= P->nhv || ni >= N->nhv)
+                    continue;
+                const HV *a = &P->hv[pi], *b = &N->hv[ni];
+                if (a->w > 1e-6f && b->w > 1e-6f && fabsf(b->x / b->w - a->x / a->w) + fabsf(b->y / b->w - a->y / a->w) > SM_FAR)
+                    continue;   /* (a particle in another's place) */
+                HV *o = &M->hv[ni];
+                o->x = a->x + (b->x - a->x) * t, o->y = a->y + (b->y - a->y) * t;
+                o->z = a->z + (b->z - a->z) * t, o->w = a->w + (b->w - a->w) * t;
+            }
+        }
+    }
+}
+
+/* the in-between pictures to draw before this list: 0 for none. The list is kept for the next one either way */
+static int sm_prepare(const List *L) {
+    const int n = smooth_factor();
+    if (n < 2 || !L->present || !L->has_display) {
+        if (n < 2)
+            s_prev_ok = 0;
+        return 0;
+    }
+    const uint64_t t0 = rt_now_us();
+    int mids = 0;
+    s_sm.lists++;
+    const int has3d = L->nnu || L->nhv;
+    if (!has3d) s_sm.flat++;
+    else if (s_prev_ok) { s_sm.dt += L->nominal_us - s_prev.nominal_us; if (L->frame - s_prev.frame > 2 || L->nominal_us - s_prev.nominal_us >= 45000) s_sm.late++; }
+    if (s_prev_ok && has3d && L->frame - s_prev.frame <= 2 &&
+        (!L->nominal_us || !s_prev.nominal_us || L->nominal_us - s_prev.nominal_us < 45000) && sm_match(&s_prev, L)) {
+        mids = n - 1;
+        for (int k = 0; k < mids; k++)
+            sm_blend(&s_prev, L, &s_midl[k], (float)(k + 1) / (float)n);
+        s_sm.mid += mids;
+    }
+    list_copy(&s_prev, L);
+    s_prev_ok = 1;
+    s_sm.us += rt_now_us() - t0;
+    if (s_sm.lists >= 200) {
+        rt_log("smooth: x%d, %u pictures, %u in between, %u left out (a cut), %.0f%% of the 3D draws paired, %.0f%% too far, %.2f ms a picture to make; %u 2D only, %u late, %.1f ms apart",
+               n, s_sm.lists, s_sm.mid, s_sm.cuts, 100.0 * s_sm.pairs / (s_sm.draws + 1), 100.0 * s_sm.far_ / (s_sm.draws + 1), s_sm.us / 1000.0 / s_sm.lists, s_sm.flat, s_sm.late, s_sm.dt / 1000.0 / (s_sm.lists - s_sm.flat + 1));
+        memset(&s_sm, 0, sizeof s_sm);
+    }
+    return mids;
+}
+
+/* (IW_SMOOTH_LOG=1) every 300 game pictures: the pictures shown a second, how uneven they come, and how long after the
+   list arrived the game's own picture was shown (the delay the buttons get), with the setting on or off */
+static void sm_measure(uint64_t arrived, int mids, uint64_t mid_at) {
+    static int on = -1;
+    static uint64_t first, last, delay, off_sum;
+    static uint32_t n, shown, gaps;
+    if (on < 0) on = getenv("IW_SMOOTH_LOG") != NULL;
+    if (!on)
+        return;
+    const uint64_t now = rt_now_us();
+    if (!first) first = now;
+    n++;
+    shown += 1 + (uint32_t)mids;
+    delay += now - arrived;
+    if (mids && mid_at) {   /* (the first in between to the game's own: (N - 1) parts of a step) */
+        const int64_t d = (int64_t)(now - mid_at) - (int64_t)(16683u * (uint32_t)mids / (uint32_t)(mids + 1));
+        off_sum += (uint64_t)(d < 0 ? -d : d);
+        gaps++;
+    }
+    last = now;
+    if (n == 300) {
+        rt_log("smooth: %.1f game pictures/s, %.1f shown/s; the game's own picture shown %.1f ms after its list arrived; the pace off by %.2f ms (%u with in-betweens)",
+               300e6 / (double)(last - first), shown * 1e6 / (double)(last - first), delay / 300.0 / 1000.0, gaps ? off_sum / 1000.0 / gaps : 0.0, gaps);
+        first = 0, delay = off_sum = 0, n = shown = gaps = 0;
+    }
+}
+
+/* until that time (the swaps a part of a game step apart) */
+static void sm_wait(uint64_t at) {
+    for (uint64_t now = rt_now_us(); now + 200 < at && at - now < 20000; now = rt_now_us())
+        plat_sleep_us(at - now > 1500 ? (uint32_t)(at - now - 500) : 150);
+}
+
 static void render_thread(void *arg) {
     (void)arg;
     s_init_stage = "starting the GL";
@@ -6660,6 +6959,8 @@ static void render_thread(void *arg) {
         s_busy = 1;
         plat_mutex_unlock(s_mx);
         List *L = &s_lists[idx];
+        int sm_n = 0;
+        uint64_t sm_at = 0;
         g_render_where = 1;
         uint64_t t0 = rt_now_us();
         tr_ev('L', (uint8_t)(L->present && L->has_display), 0);
@@ -6669,6 +6970,22 @@ static void render_thread(void *arg) {
         movie_render_begin();
         prof_list_begin(L);
         if (!null_gpu) {
+            targets_rescale();
+            sm_at = 0;
+            sm_n = sm_prepare(L);
+            for (int k = 0; k < sm_n; k++) {
+                List *M = &s_midl[k];
+                s_mid = 1;
+                draw_list(M);
+                s_mid = 0;
+                if (k)
+                    sm_wait(sm_at + (uint64_t)k * 16683u / (uint32_t)(sm_n + 1));
+                M->nominal_us = 0;
+                present(M);
+                host_scene_end();
+                if (!k)
+                    sm_at = rt_now_us();
+            }
 #ifdef IW_PC_DEBUG
             if (twice_check(L))
                 ;
@@ -6786,7 +7103,11 @@ static void render_thread(void *arg) {
         if (!no_shaders && ((shown.present && shown.has_display) || ++unswapped >= 6)) {
             uint64_t p0 = rt_now_us();
             g_render_where = 3;
+            if (sm_n)
+                sm_wait(sm_at + (uint64_t)sm_n * 16683u / (uint32_t)(sm_n + 1));
             present(&shown);
+            if (shown.present && shown.has_display)
+                sm_measure(t0, sm_n, sm_at);
             host_scene_end();
             g_rt_present_us += rt_now_us() - p0;
             unswapped = 0;
@@ -6908,7 +7229,30 @@ static uint32_t s_last_disp_fbp = ~0u;
 volatile uint64_t g_gs_wait_render_us;   /* the GS thread waiting for the render thread to take the last list */
 
 /* the end of a frame on the game thread: hand the list over (waiting for the previous one to be drawn) */
+/* (netplay.c's automatic performance mode) the targets at another size while the game runs: the GS thread, between
+   lists and with the render thread done with all of them, changes the scale; the render thread makes the targets again
+   before the next list (targets_rescale) */
+static void perf_scale(void) {
+    extern volatile int g_perf_res;
+    static int now = 100;
+    static float bx, by;
+    const int want = g_perf_res;
+    if (want == now || !s_ready || s_rsx <= 0.0f) return;
+    plat_mutex_lock(s_mx);
+    while (s_qn > 0 || s_busy)
+        plat_cond_timedwait_us(s_cv, s_mx, 2000);
+    if (now == 100) bx = s_rsx, by = s_rsy;
+    now = want;
+    s_rsx = bx * (float)want / 100.0f, s_rsy = by * (float)want / 100.0f;
+    s_rescale = 1;
+    plat_mutex_unlock(s_mx);
+    s_tgt_gen++;
+    gGsStateSerial++;
+    rt_log("GPU: targets now at %.3f x %.3f the PS2's resolution (%d%%)", s_rsx, s_rsy, want);
+}
+
 void GsGpu_FrameEnd(void) {
+    perf_scale();
     {   /* (PC, IW_TGEN_LOG=1: how often the targets' generation moves, and why) */
         static int on = -1;
         static uint32_t g0, n;

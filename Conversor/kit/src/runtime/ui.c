@@ -28,6 +28,8 @@
 
 int ux_menus(void);                              /* runtime/ux.c */
 int ux_hud(void);
+int ux_auto_perf(void);
+void ux_set_auto_perf(int v);
 void ux_set_menus(int v);
 void ux_set_hud(int v);
 void ux_settings_save(void);
@@ -158,7 +160,7 @@ static struct { int on, max, raw; char t[40]; } s_edit;  /* on: 1 being written,
 
 /* ---- settings */
 typedef struct { int key; const char *name, *help; const char *v[6]; } Set;
-enum { S_MENUS = -1, S_HUD = -2 };                       /* (these two are kept by runtime/ux.c) */
+enum { S_MENUS = -1, S_HUD = -2, S_PERF = -3 };                       /* (these two are kept by runtime/ux.c) */
 static const Set k_video[] = {
     {CF_FULL, "Full screen", "The whole screen, or a window. F11 or Alt + Enter also change it.", {"Off", "On"}},
     {CF_SIZE, "Window size", "How big the window is when it is not full screen.", {"Automatic", "960 x 540", "1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440"}},
@@ -167,7 +169,9 @@ static const Set k_video[] = {
     {CF_WIDE, "Screen shape", "16:9 shows more of the stage. 4:3 is the PlayStation 2's, with black bars.", {"4:3", "16:9"}},
     {S_MENUS, "Menus in 16:9", "The game's own menus were made for 4:3.", {"Stretched", "Golden border", "Black bars"}},
     {S_HUD, "Health bars in 16:9", "Where health, ki and time are during a fight.", {"At the edges", "In the middle", "Stretched"}},
-    {CF_BURST, "Aura Burst (L2)", "In versus and training, from the next fight on.", {"Classic", "New", "Off"}}};
+    {CF_BURST, "Aura Burst (L2)", "In versus and training, from the next fight on.", {"Classic", "New", "Off"}},
+    {S_PERF, "Automatic performance", "Online: a lighter picture when the device cannot keep up.", {"Off", "On"}},
+    {CF_SMOOTH, "Smooth motion", "Extra pictures between the game's 60. The buttons answer a little later.", {"Off", "120 FPS", "Screen rate"}}};
 static const Set k_graphics[] = {
     {CF_RES, "Internal resolution", "How many pixels the 3D is drawn with. Less is lighter on the video card.", {"PlayStation 2", "70%", "80%", "90%", "100%", "Maximum"}},
     {CF_MIP, "Texture filter", "How distant textures are smoothed.", {"None", "Soft", "Sharp"}},
@@ -182,10 +186,10 @@ static const Set k_audio[] = {
     {CF_MUSIC, "Music", "The music and the films.", {0}},
     {CF_FX, "Effects and voices", "The blows, the menus and the voices of the fights.", {0}},
     {CF_BACKMUTE, "Silent in the background", "No sound while another window is in front.", {"Off", "On"}}};
-static const struct { const Set *set; int n; } k_sets[UT_N] = {[UT_VIDEO] = {k_video, 8}, [UT_GRAPHICS] = {k_graphics, 8}, [UT_AUDIO] = {k_audio, 4}};
+static const struct { const Set *set; int n; } k_sets[UT_N] = {[UT_VIDEO] = {k_video, 10}, [UT_GRAPHICS] = {k_graphics, 8}, [UT_AUDIO] = {k_audio, 4}};
 static const char *s_help;
 static void set_row(int i, const Set *s, int y) {
-    const int k = s->key, v = k == S_MENUS ? ux_menus() : k == S_HUD ? ux_hud() : g_cfg[k], max = k < 0 ? 2 : config_max(k);
+    const int k = s->key, v = k == S_MENUS ? ux_menus() : k == S_HUD ? ux_hud() : k == S_PERF ? ux_auto_perf() : g_cfg[k], max = k == S_PERF ? 1 : k < 0 ? 2 : config_max(k);
     const int live = plat_can(1) || (k != CF_FULL && k != CF_SIZE && k != CF_VSYNC && k != CF_BACKMUTE);
     int by;
     if (s_focus == 100 + i) s_help = s->help;
@@ -197,6 +201,7 @@ static void set_row(int i, const Set *s, int y) {
     if (!by) return;
     if (k == S_MENUS) ux_set_menus(v + by), ux_settings_save();
     else if (k == S_HUD) ux_set_hud(v + by), ux_settings_save();
+    else if (k == S_PERF) ux_set_auto_perf((v + by) & 1), ux_settings_save();
     else config_set(k, v + by);
 }
 static const char *const k_in_say[IN_N] = {"Up", "Right", "Down", "Left", "Triangle", "Circle", "Cross", "Square", "L1", "R1", "L2", "R2", "START", "SELECT",
@@ -301,7 +306,7 @@ static void settings(void) {
     s_help = NULL;
     const Set *set = k_sets[s_tab].set;
     const int n = k_sets[s_tab].n;
-    for (int i = 0; i < n; i++) set_row(i, &set[i], TOP + i * ROW_DY - (n > 8 ? i : 0));
+    for (int i = 0; i < n; i++) set_row(i, &set[i], TOP + i * ROW_DY - (n > 9 ? 4 * i : n > 8 ? i : 0));
     if (s_tab == UT_CONTROLS) controls();
     else if (s_tab == UT_LANGUAGE) languages();
     else if (s_tab == UT_ONLINE) online_settings();
@@ -345,20 +350,51 @@ static const SesBlock *want(int which, uint32_t every, const char *f, ...) {
     return &s_got[which];
 }
 static void again(int which) { s_want[which].links = 0; }
+#include "keys3d.h"
+/* the keys, as the server names them, in the order of the themes */
+static int key_theme(const char *id) {
+    static const char *const k[KEYS_] = {"KSPACE", "KDEMON", "KDESERT", "KCYBER", "KDRUID", "KNATAL", "KCLASSIC", "KAURA", "KMAGIC", "KDRAGON"};
+    for (int i = 0; i < KEYS_; i++) if (!strcmp(id, k[i])) return i;
+    return -1;
+}
+static const char *const k_key_name[KEYS_] = {"Star Compass Key", "Hellfire Key", "Scarab Key", "Neon Access Key", "Living Root Key", "Polar Star Key", "Capsule Key", "Burning Ki Key", "Crystal Ki Key", "Shenlong Key"};
+static float key_turn(void) { return .75f * sinf((float)(now_ms() % 6283185u) * .0011f); }      /* (to and fro: its face is what is worth seeing) */
+/* the names of those in a list "KSPACE,KNATAL" */
+static const char *keys_said(const char *l) {
+    static char s[96];
+    char id[12];
+    s[0] = 0;
+    for (; *l; l += strcspn(l, ","), l += *l == ',') {
+        snprintf(id, sizeof id, "%.*s", (int)strcspn(l, ","), l);
+        const int k = key_theme(id);
+        if (k >= 0) snprintf(s + strlen(s), sizeof s - strlen(s), "  + %s", T(k_key_name[k]));
+        if (!strcspn(l, ",")) break;
+    }
+    return s;
+}
+static int chest_busy(void);
+static void win_skip(void);
+static void chest_failed(void), chest_heard(const char *l);
 static void hear(void) {
     static const struct { const char *word, *say; } no[] = {
-        {"COINS", "You don't have enough Zeni."}, {"PRICE", "The price has changed. Look again."}, {"OWNED", "This is already yours."}, {"TAKENTODAY", "You already took today's gift. Come back tomorrow!"},
+        {"COINS", "You don't have enough Zeni."}, {"KEY", "You need this chest's key."}, {"WAIT", "The free chest isn't ready yet."}, {"LIMIT", "That's all your chests for today. Come back tomorrow!"}, {"PRICE", "The price has changed. Look again."}, {"OWNED", "This is already yours."}, {"TAKENTODAY", "You already took today's gift. Come back tomorrow!"},
         {"NOTYET", "Not finished yet."}, {"CLAIMED", "You already took this one."}, {"NOTYOURS", "You don't have this one."}, {"GONE", "It is not there anymore."}, {"SPAM", "Slow down a little!"},
         {"REPORTED", "You already reported them today."}, {"REPORTS", "That's enough reports for today."}, {"CODEUSED", "You already used this code."}, {"CODEOVER", "This code has run out."}, {"CODEWAIT", "Too many wrong codes. Try again later."}, {"CODE", "That code doesn't exist or has expired."}};
     char l[64];
     while (ses_said_ui(l, sizeof l)) {
-        if (!strncmp(l, "OK DAILY ", 9) || !strncmp(l, "OK CLAIM ", 9)) note(0, fmt("+%s Zeni!", money(atoi(l + 9)))), again(SES_GOALS), again(SES_SHOP);
+        if (!strncmp(l, "OK DAILY ", 9) || !strncmp(l, "OK CLAIM ", 9)) note(0, fmt("+%s Zeni!%s", money(atoi(l + 9)), strchr(l, '|') ? keys_said(strchr(l, '|') + 1) : "")), again(SES_GOALS), again(SES_SHOP), again(SES_CHESTS);
+        else if (!strncmp(l, "OK KEY ", 7)) {
+            char id[12];
+            ses_field(l + 7, 0, id, sizeof id);
+            note(0, fmt(T("You got: %s!"), key_theme(id) >= 0 ? T(k_key_name[key_theme(id)]) : id)), again(SES_SHOP), again(SES_CHESTS);
+        }
         else if (!strncmp(l, "OK BUY", 6)) note(0, T("It's yours!")), again(SES_SHOP);
         else if (!strncmp(l, "OK CODE ", 8)) {              /* (Zeni, or an item's name) */
             char name[32];
             ses_field(l + 8, 1, name, sizeof name);
-            note(0, name[0] ? fmt(T("You got: %s!"), T(name)) : fmt("+%s Zeni!", money(atoi(l + 8)))), again(SES_GOALS), again(SES_SHOP);
+            note(0, name[0] ? fmt(T("You got: %s!"), T(name)) : fmt("+%s Zeni!", money(atoi(l + 8)))), again(SES_GOALS), again(SES_SHOP), again(SES_CHESTS);
         }
+        else if (!strncmp(l, "OK OPEN ", 8)) chest_heard(l + 8);
         else if (!strncmp(l, "OK WEAR", 7)) again(SES_SHOP);
         else if (!strncmp(l, "OK FACE", 7)) again(SES_CARD);
         else if (!strncmp(l, "OK FRIEND", 9) || !strncmp(l, "OK BLOCK", 8)) again(SES_CARD), again(SES_FRIENDS);
@@ -368,6 +404,7 @@ static void hear(void) {
             const char *say = "That didn't work.";
             for (unsigned i = 0; i < sizeof no / sizeof *no; i++) if (!strncmp(l + 3, no[i].word, strlen(no[i].word))) { say = no[i].say; break; }
             note(1, T(say));
+            if (chest_busy()) chest_failed();
         }
     }
 }
@@ -418,7 +455,7 @@ static void purse(int coins) {
 static void rewards(void) {
     static const char *const kind[4] = {"FIGHTS", "WINS", "RANKED", "FIGHTERS"};
     static const char *const say[4] = {"Fight %d times online", "Win %d online fights", "Ranked fights: %d", "Fight with %d different fighters"};
-    static const char *const why[][2] = {{"FIGHT", "Fight"}, {"FIRSTWIN", "First win of the day"}, {"DAILY", "Daily gift"}, {"GOAL", "Goal"}, {"SEASON", "End of the season"}, {"BUY", "Purchase"}, {"ADMIN", "Gift from the server"}, {"CODE", "Code"}};
+    static const char *const why[][2] = {{"FIGHT", "Fight"}, {"WINCHEST", "Victory Chest"}, {"FIRSTWIN", "First win of the day"}, {"DAILY", "Daily gift"}, {"GOAL", "Goal"}, {"SEASON", "End of the season"}, {"BUY", "Purchase"}, {"CHEST", "Chest"}, {"REPEATED", "Repeated prize"}, {"PRIZE", "Chest prize"}, {"ADMIN", "Gift from the server"}, {"CODE", "Code"}, {"KEY", "Key"}};
     const SesBlock *b = want(SES_GOALS, 30000, "GOALS");
     if (!reachable(b)) return;
     const char *h = b->head;
@@ -427,14 +464,26 @@ static void rewards(void) {
     box(X0, 118, X1 - X0, 148, 10, C_CELL, C_CELL, 220, 0, 0);
     text(X0 + 20, 142, T("Daily gift"), 18, C_GOLD, LEFT, 230);
     text(X0 + 20, 172, fmt(T("Day %d in a row"), day), 14, C_SOFT, LEFT, 230);
+    static uint32_t drawn_at;                            /* (it has just come: the focus goes to it) */
+    if (!taken && now_ms() - drawn_at > 500) s_aim = 1;
+    drawn_at = now_ms();
     if (button(100, X0 + 20, 196, 226, 52, taken ? T("Come back tomorrow") : fmt(T("Take %d Zeni"), gift), !taken, !taken)) ses_ask("DAILY");
-    const char *pay_day = "";
+    const char *pay_day = "", *key_days = "", *key_line = NULL, *event_line = NULL;
     for (int i = 0; i < b->n; i++) if (b->line[i][0] == 'P') pay_day = b->line[i] + 2;
+    for (int i = 0; i < b->n; i++) if (b->line[i][0] == 'J') key_days = key_line = b->line[i] + 2; else if (b->line[i][0] == 'V') event_line = b->line[i] + 2;
+    int event = -1;
+    if (event_line) { char id[12]; ses_field(event_line, 0, id, sizeof id), event = key_theme(id); }
     for (int i = 0; i < days; i++) {
         int w = (X1 - X0 - 290) / days, x = X0 + 270 + i * w, cx = x + (w - 8) / 2, at = (day - 1) % days, now = i == at, got = i < at || (now && taken);
         box(x, 134, w - 8, 116, 9, now ? RGB(176, 104, 8) : RGB(40, 56, 82), now ? RGB(112, 56, 0) : RGB(24, 34, 50), 255, now ? C_GOLD : RGB(62, 80, 110), 1.5f);
         text((float)cx, 152, fmt(T("Day %d"), i + 1), 13, C_WHITE, MID, w - 16);
-        coin((float)cx, 190, 19);
+        int brings = 0;
+        for (const char *q = key_days; *q; q++) if (*q - '0' == i + 1 && (q == key_days || q[-1] == ',') && (!q[1] || q[1] == ',' || q[1] == '|')) brings = 1;
+        if (brings || (event >= 0 && !got && i >= at)) {        /* (a key comes with it; in an event, the event's each day) */
+            coin((float)(cx - 26), 190, 15);
+            key_picture(event >= 0 && !got && i >= at ? event : (int)(now_ms() / 1500 % 5), cx - 12, 162, brings && event >= 0 && !got ? 34 : 50, 58, key_turn());
+            if (brings && event >= 0 && !got && i >= at) key_picture((int)(now_ms() / 1500 % 5), cx + 18, 162, 34, 58, -key_turn());
+        } else coin((float)cx, 190, 19);
         text((float)cx, 232, got ? T("Taken") : now ? fmt("%d", gift) : *pay_day ? fmt("%d", ses_int(pay_day, i)) : "", 14, got ? C_GREEN : now ? C_GOLD : C_SOFT, MID, w - 14);
     }
     for (int week = 0; week < 2; week++) {
@@ -442,6 +491,15 @@ static void rewards(void) {
         box(x, 278, w, 250, 10, C_CELL, C_CELL, 220, 0, 0);
         text((float)(x + 20), 300, T(week ? "This week" : "Today"), 18, C_GOLD, LEFT, 260);
         text((float)(x + w - 20), 300, fmt(T("%s left"), span(ses_int(h, week ? 6 : 5))), 13, C_DIM, RIGHT, 220);
+        if (key_line && ses_int(key_line, week ? 2 : 1)) {
+            key_picture((int)((now_ms() + (week ? 700 : 0)) / 1500 % 5), x + 16, 490, 34, 38, key_turn());
+            if (!week && event >= 0) {
+                char name[32];
+                ses_field(event_line, 1, name, sizeof name);
+                key_picture(event, x + 46, 490, 34, 38, key_turn());
+                text((float)(x + 88), 510, fmt(T("All three: 2 keys!  %s: %s left"), T(name), span(ses_int(event_line, 2))), 13, C_GOLD, LEFT, 436);
+            } else text((float)(x + 58), 510, T("All three bring a chest's key!"), 13, C_GOLD, LEFT, 460);
+        }
         for (int i = 0; i < b->n; i++) {
             char id[8], k[12], d[4];
             const char *l = b->line[i] + 2;
@@ -483,18 +541,30 @@ static void rewards(void) {
 static int s_sure_price;
 static char s_sure[12];
 /* cat: a shelf of the shop; NULL: the inventory, all that is this account's */
+/* the fighters whose clothes of this pack are this account's, when it has only some of them */
+static uint64_t part_of(const char *line) {
+    const SesBlock *b = &s_got[SES_SHOP];
+    char icon[8];
+    int k;
+    unsigned long long who;
+    if (ses_int(line + 2, 3)) return 0;
+    ses_field(line + 2, 5, icon, sizeof icon);
+    for (int i = 0; icon[0] == 'S' && i < b->n; i++) if (b->line[i][0] == 'H' && sscanf(b->line[i], "H %d|%llx", &k, &who) == 2 && k == atoi(icon + 1)) return who;
+    return 0;
+}
 static int on_shelf(const char *line, const char *cat) {
     char c[16];
     if (line[0] != 'I') return 0;
-    if (!cat) return ses_int(line + 2, 3) != 0;
+    if (!cat) return ses_int(line + 2, 3) != 0 || part_of(line) != 0;
     ses_field(line + 2, 1, c, sizeof c);
     return !strcmp(c, cat);
 }
-static const char *const k_skin_say[SKINS + 1] = {NULL, NULL, "All 42 fighters on a trip through space! And each transformation has a suit of its own.", "42 fighters, 42 demons! And each transformation wakes another one.",
+static const char *const k_skin_say[SKIN_SIMPLE] = {NULL, NULL, "All 42 fighters on a trip through space! And each transformation has a suit of its own.", "42 fighters, 42 demons! And each transformation wakes another one.",
     "For Goku's first outfit: the clothes of his driving lesson!", "For Piccolo's first outfit: the clothes of his driving lesson!", "For Trunks' first outfit: the desert fox, with its hood, ears and tail!",
     "For Krillin's first outfit: a robe of waves, beads and a straw hat!", "For Goku's first outfit: a tunic with the night sky on it!", "For Goku's first outfit: a yellow jacket against the snow!", "For Vegeta's first outfit: a long purple coat against the snow!",
     "All 42 fighters under the desert's sun: pharaohs, nomads, mummies and scorpions!", "All 42 fighters in a city of neon! And each transformation turns the power up.",
-    "42 guardians of the old forest! And each transformation makes it grow.", "For Super Buu: volcanic stone. The more he is hurt, the more it burns!"};
+    "42 guardians of the old forest! And each transformation makes it grow.", "For Super Buu: volcanic stone. The more he is hurt, the more it burns!",
+    "42 fighters ready for the holidays: Santas, elves, snowmen and kings! And each transformation brings more."};
 /* the skins' shelf has tabs of its own: whose they are. All of them, and each fighter's, ten to a page */
 enum { WHOSE = 10, WHOSE_PAGES = (DEMONS + WHOSE - 1) / WHOSE };
 static const char *const k_whose[DEMONS] = {"Goku", "Goku GT", "Kid Gohan", "Teen Gohan", "Gohan", "Saiyaman", "Goten", "Vegeta", "Vegeta GT", "Trunks", "Kid Trunks", "Krillin", "Piccolo", "Tien",
@@ -516,7 +586,9 @@ static int whose_tabs(void) {                            /* 1: another one chose
     }
     if (button(61 + WHOSE + 1, x + 122 + 5 * 126, TOP, 32, 58, ">", 0, 1)) s_whose_page = (s_whose_page + 1) % WHOSE_PAGES;
     return was != s_whose;
-}static void shelf(const SesBlock *b, const char *cat) {
+}
+#include "ui_chests.h"
+static void shelf(const SesBlock *b, const char *cat) {
     static int page;
     const int whose = cat && !strcmp(cat, "SKINS"), down = whose ? 66 : 0, high = whose ? 210 : CARD_H, pic = whose ? 126 : 142, step = whose ? 217 : 248;
     if (whose && whose_tabs()) page = 0;
@@ -531,18 +603,21 @@ static int whose_tabs(void) {                            /* 1: another one chose
         const char *l = b->line[i] + 2;
         ses_field(l, 0, id, sizeof id), ses_field(l, 1, c, sizeof c), ses_field(l, 6, name, sizeof name);
         if (!on_shelf(b->line[i], cat) || (whose && !for_him(b->line[i])) || ++k < page * PER_PAGE) continue;
-        int x = X0 + 290 + n % 4 * 200, y = TOP + down + n / 4 * step, cx = x + CARD_W / 2, price = ses_int(l, 2), own = ses_int(l, 3), on = ses_int(l, 4), r = hot(100 + n++, x, y, CARD_W, high, 0);
+        int x = X0 + 290 + n % 4 * 200, y = TOP + down + n / 4 * step, cx = x + CARD_W / 2, price = ses_int(l, 2), own = ses_int(l, 3) || part_of(b->line[i]), on = ses_int(l, 4), r = hot(100 + n++, x, y, CARD_W, high, 0);
         box(x, y, CARD_W, high, 14, on ? RGB(40, 110, 60) : RGB(66, 52, 104), RGB(28, 22, 48), 255, on ? C_GREEN : own ? C_SKY : RGB(150, 116, 220), 2);
         box(x + 12, y + 12, CARD_W - 24, pic, 10, RGB(96, 76, 150), RGB(44, 34, 78), 255, 0, 0);
         ses_field(l, 5, icon, sizeof icon);
-        if (!item_picture(icon, x + 14, y + 14, CARD_W - 28, pic - 4, (r & W_FOCUS) != 0)) star((float)cx, (float)(y + 84), 58, RGB(130, 104, 196)), item_ball((float)cx, (float)(y + 84), 42, 4);
+        const uint64_t part = part_of(b->line[i]);
+        if (part) part_picture(atoi(icon + 1), part, x + 14, y + 14, CARD_W - 28, pic - 4);
+        else if (!item_picture(icon, x + 14, y + 14, CARD_W - 28, pic - 4, (r & W_FOCUS) != 0)) star((float)cx, (float)(y + 84), 58, RGB(130, 104, 196)), item_ball((float)cx, (float)(y + 84), 42, 4);
         if (!own) img(s_new_sign, x + 120, y - 6, 255);
         text((float)cx, (float)(y + pic + (whose ? 29 : 34)), T(name), 16, C_WHITE, MID, CARD_W - 18);
-        if (own) text((float)cx, (float)(y + high - (whose ? 23 : 26)), T(on ? "In use" : "Yours"), 15, on ? C_GREEN : C_SKY, MID, 160);
+        if (own) text((float)cx, (float)(y + high - (whose ? 23 : 26)), part ? fmt("%s  %d / %d", on ? T("In use") : "", bits(part), skin_many(atoi(icon + 1))) : T(on ? "In use" : "Yours"), 15, on ? C_GREEN : C_SKY, MID, 170);
         else coin((float)(x + 58), (float)(y + high - (whose ? 23 : 26)), 13), text((float)(x + 78), (float)(y + high - (whose ? 23 : 26)), money(price), 17, coins >= price ? C_GOLD : C_RED, LEFT, 100);
-        if (r & W_FOCUS) lit(x, y, CARD_W, high, 14), say = icon[0] == 'M' && !own && coins >= price ? "It paints your energy blasts and waves! Press to buy it." : icon[0] == 'S' && !own && atoi(icon + 1) > 1 && atoi(icon + 1) <= SKINS ? k_skin_say[atoi(icon + 1)] : own ? "Excellent taste! Press to wear it, or to take it off." : coins >= price ? "A fine choice... Press to buy it!" : "Not enough Zeni! Go fight online and come back.";
+        if (r & W_FOCUS) lit(x, y, CARD_W, high, 14), say = icon[0] == 'M' && !own && coins >= price ? "It paints your energy blasts and waves! Press to buy it." : icon[0] == 'S' && !own && atoi(icon + 1) > 1 && atoi(icon + 1) < SKIN_SIMPLE ? k_skin_say[atoi(icon + 1)] : own && icon[0] == 'S' ? "Put it on when choosing your fighter." : own ? "Excellent taste! Press to wear it, or to take it off." : coins >= price ? "A fine choice... Press to buy it!" : "Not enough Zeni! Go fight online and come back.";
         if (r & W_PRESS) {
-            if (own) ses_ask("WEAR %s|%s", c, on ? "" : id);
+            if (own && icon[0] == 'S') {}                 /* (the clothes are put on in character select) */
+            else if (own) ses_ask("WEAR %s|%s", c, on ? "" : id);
             else snprintf(s_sure, sizeof s_sure, "%s", id), s_sure_price = price, s_confirm = 1;
         }
     } else if (!cat) {
@@ -561,43 +636,54 @@ static int whose_tabs(void) {                            /* 1: another one chose
     babidi(!seen, T(say));
     if (pages > 1 && button(41, X1 - 350, 626, 170, 42, fmt("%d / %d", page + 1, pages), 0, 1)) page++;
 }
+static int s_chested;                                    /* it sells by chests: their tab is the second */
+static int in_chests(void) { return s_page == UI_SHOP && s_chested && s_tab == 1; }
+static void wearing(const SesBlock *b) {                 /* what the server says this account wears */
+    int look = 0, magic = 0;
+    for (int i = 0; i < b->n; i++) {
+        char icon[8];
+        if (b->line[i][0] != 'I' || !ses_int(b->line[i] + 2, 4)) continue;
+        ses_field(b->line[i] + 2, 5, icon, sizeof icon);
+        if (icon[0] == 'A') look |= (atoi(icon + 1) & 15) << 8;
+        if (icon[0] == 'M') magic = atoi(icon + 1);
+    }
+    np_own_magic(magic);
+    np_own_look(look);
+}
 static void shop(void) {
     static const char *const named[][2] = {{"SKINS", "Skins"}, {"AURAS", "Auras"}, {"MAGICS", "Magic"}, {"TITLES", "Titles"}, {"EXTRAS", "Extras"}};
     static char cat[6][16];
     static int cats;
-    const SesBlock *b = want(SES_SHOP, 60000, "SHOP");
+    const SesBlock *b = want(SES_SHOP, 60000, "SHOP"), *ch = b->serial ? want(SES_CHESTS, 60000, "CHESTS") : &s_got[SES_CHESTS];
     const char *t[8];
     int n = 0;
     shop_art();
+    if (ch->serial) read_chests(ch);
+    const int chested = s_chested = ch->serial ? s_chests > 0 : !s_old_server;       /* (a server without them sells as before) */
     if (b->serial) {
         cats = 0;
-        int look = 0, magic = 0;
-        for (int i = 0; i < b->n; i++) {
-            char icon[8];
-            if (b->line[i][0] == 'K' && cats < 6) snprintf(cat[cats++], sizeof cat[0], "%.15s", b->line[i] + 2);
-            if (b->line[i][0] != 'I' || !ses_int(b->line[i] + 2, 4)) continue;
-            ses_field(b->line[i] + 2, 5, icon, sizeof icon);
-            if (icon[0] == 'S') look |= atoi(icon + 1) & 15;
-            if (icon[0] == 'A') look |= (atoi(icon + 1) & 15) << 4;
-            if (icon[0] == 'M') magic = atoi(icon + 1);
-        }
-        np_own_magic(magic);
-        np_own_look(look);                                /* (what the server says this account wears) */
+        for (int i = 0; i < b->n; i++) if (b->line[i][0] == 'K' && cats < 6) snprintf(cat[cats++], sizeof cat[0], "%.15s", b->line[i] + 2);
+        wearing(b);
     }
     t[n++] = T("Rewards");
-    t[n++] = T("Inventory");
-    for (int i = 0; i < cats; i++) {
+    t[n++] = T(chested ? "Chests" : "Inventory");             /* (the inventory has a page of its own: ui_bag.h) */
+    for (int i = 0; !chested && i < cats; i++) {
         t[n] = cat[i];
         for (int j = 0; j < 5; j++) if (!strcmp(cat[i], named[j][0])) t[n] = T(named[j][1]);
         n++;
     }
     frame(1);
+    if (chest_busy()) s_turn = 0;
+    const int was = s_tab;
     int at = tabs(t, n, s_tab < n ? s_tab : 0, X0, X1 - X0 - 280);
+    if (chest_busy()) at = was;
     if (cats) s_tab = at;                                 /* (before they are known the tab asked for waits) */
     purse(b->serial ? ses_int(b->head, 0) : 0);
-    if (!reachable(b)) ;
+    if (chest_busy()) chests(ch);
+    else if (!reachable(b)) ;
     else if (s_tab == 0) rewards();
-    else shelf(b, s_tab == 1 ? NULL : cat[s_tab - 2]);
+    else if (chested) chests(ch);
+    else shelf(b, s_tab == 1 ? NULL : cat[s_tab - 2 < cats ? s_tab - 2 : 0]);
     foot(T("L1 / R1: tabs      Cross / click: choose      Triangle / Esc: close"));
     if (button(30, X1 - 170, 626, 170, 42, T("Close"), 0, 1)) ui_close();
     if (s_confirm) {                                      /* nothing under it can be chosen */
@@ -889,6 +975,7 @@ void ui_feed(uint32_t b) {
         else if (b & 0xF000u && (int32_t)(now - at) >= 0) at = now + 70, rep = b & 0xF000u;
         for (unsigned i = 0; i < sizeof map / sizeof *map; i++) if ((hit | rep) & map[i].b) ui_key(map[i].k);
     }
+    if (hit & 0xFFFFu) win_skip();
     last = b;
 }
 uint32_t ui_pad(uint32_t b) {                            /* (what closed the screen is not the game's) */
@@ -903,6 +990,7 @@ uint32_t ui_pad(uint32_t b) {                            /* (what closed the scr
     }
     uint32_t pause = resume && (int32_t)(start - now) > 0 ? 0x800u : 0;
     if (up) { eat = b; return pause; }
+    if (ui_win_up()) { eat = b; return 0; }
     eat &= b;
     return (b & ~eat) | pause;
 }
@@ -973,6 +1061,8 @@ static void events(void) {
 }
 
 #include "flags.h"
+#include "ui_bag.h"
+#include "ui_win.h"
 
 /* ---- the button in the main menu's corner */
 #ifdef __ANDROID__
@@ -987,10 +1077,11 @@ enum { NV_W = 330, NV_H = 44, NV_X = CO_X + CO_S - NV_W, NV_Y = CO_Y - NV_H - 14
 void ui_corner(int lit) { s_co.lit = lit, s_co.at = now_ms() | 1; }
 int ui_corner_on(void) { return DISCORD_URL[0] && s_co.at && (int32_t)(now_ms() - s_co.at) < 250 && !ui_up(); }
 void ui_corner_go(void) { s_co.go = 1; }
-int ui_shown(void) { return ui_up() || ui_corner_on() || flags_on(); }
+int ui_shown(void) { return ui_up() || ui_win_up() || ui_corner_on() || ui_bag_on() || flags_on(); }
 int ui_corner_mouse(float x, float y, int hit) {
     x *= UI_W, y *= UI_H;
-    if (flags_mouse(x, y, hit)) return 1;
+    if (ui_win_up()) { if (hit) win_skip(); return 1; }
+    if (flags_mouse(x, y, hit) || bag_mouse(x, y, hit)) return 1;
 #ifndef __ANDROID__
     if (g_cfg[CF_MOUSE] && ui_corner_on() && np_latest()[0] && x >= NV_X && x < NV_X + NV_W && y >= NV_Y && y < NV_Y + NV_H) {
         s_co.over = 0;
@@ -1057,6 +1148,7 @@ int ui_tick(void) {
     static uint32_t at;
     const uint32_t now = now_ms();
     const int fresh = s_ask_new;
+    win_poll();
     if (fresh) {
         char p[600];
         const char *d = getenv("IW_DATA");
@@ -1067,15 +1159,19 @@ int ui_tick(void) {
         panel_open_disc(p);
     }
     if (!s_page) {
+        const int won = win_tick();
+        if (won >= 0) s_co.drawn = s_co.over = s_bg.drawn = s_bg.over = 0, s_fl.drawn = s_fl.over = -1;
+        if (!won) return 0;
+        if (won > 0) goto whole;
         const int flags = flags_tick();
-        if (flags_on() ? !flags : !corner_tick()) return 0;
+        if (flags_on() ? !flags : ui_bag_on() || !ui_corner_on() ? !bag_tick() && !corner_tick() : !corner_tick()) return 0;
         goto whole;
     }
-    s_co.drawn = s_co.over = 0, s_fl.drawn = s_fl.over = -1;
+    s_co.drawn = s_co.over = s_bg.drawn = s_bg.over = 0, s_fl.drawn = s_fl.over = -1;
     IN_LOCK;
     const int busy = s_in.moved || s_in.hit || s_in.wheel || s_in.n || s_in.text[0] || s_in.down;
     IN_UNLOCK;
-    if (!fresh && now - at < (busy ? 16u : s_page == UI_SHOP && s_tab ? 50u : s_page == UI_PROFILE && s_tab == 1 ? 33u : 90u)) return 0;      /* (the shop and the profile: their fighters turn) */
+    if (!fresh && now - at < (busy || (s_page == UI_SHOP && chest_busy()) ? 16u : s_page == UI_SHOP || s_page == UI_BAG ? 50u : s_page == UI_PROFILE && s_tab == 1 ? 33u : 90u)) return 0;      /* (the shop and the profile: their fighters turn) */
     at = now;
     events();
     hear();
@@ -1083,18 +1179,20 @@ int ui_tick(void) {
         const int tab = s_tab;
         s_news = 0;
         if (s_page == UI_SHOP) shop();
+        else if (s_page == UI_BAG) bag();
         else if (s_page == UI_PROFILE) profile();
         else if (s_page == UI_UPDATE) update();
         else settings();
         s_press = -1, s_side = s_turn = s_wheel = 0;
         memcpy(s_hot, s_new, sizeof s_hot), s_hots = s_news;
         if (!s_aim && tab == s_tab && hot_of(s_focus)) break;
-        s_aim = 0, s_focus = hot_of(10 + s_tab) ? 10 + s_tab : s_hots ? s_hot[0].id : -1;
-        for (int i = 0; i < s_hots; i++) if (s_hot[i].id >= 100) { s_focus = s_hot[i].id; break; }
+        s_aim = 0, s_focus = in_chests() && hot_of(60) ? 60 : in_chests() && hot_of(59) ? 59 : in_chests() && hot_of(100) ? 100 : hot_of(10 + s_tab) ? 10 + s_tab : s_hots ? s_hot[0].id : -1;
+        if (s_focus != 60 && s_focus != 59) for (int i = 0; i < s_hots; i++) if (s_hot[i].id >= 100) { s_focus = s_hot[i].id; break; }
     }
     if (s_back) {
         s_back = 0;
         if (s_confirm) s_confirm = 0, s_aim = 1;
+        else if (in_chests() && chest_back()) ;
         else if (s_page == UI_PROFILE && s_tab == 1 && s_who[0] && !s_ask_who[0]) s_who[0] = 0, s_aim = 1;
         else ui_close();
     }

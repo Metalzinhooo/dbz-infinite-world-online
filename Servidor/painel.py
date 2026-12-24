@@ -32,7 +32,7 @@ QUIET_S = 60
 PAGE = 30
 PAIR_S = 900
 PART = 48 << 10                                                   # (cada pedaco da copia das contas)
-LINE = 8192                                                       # (o maior pedido do app, em bytes)
+LINE = 16384                                                      # (o maior pedido do app, em bytes)
 SLOT = 600                                                        # (o movimento e guardado de 10 em 10 minutos: o maximo de cada um)
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS panel_codes(hash TEXT PRIMARY KEY, until INT NOT NULL);
@@ -44,6 +44,7 @@ CREATE INDEX IF NOT EXISTS matches_at ON matches(at);
 CREATE INDEX IF NOT EXISTS players_created ON players(created);
 CREATE INDEX IF NOT EXISTS players_seen ON players(seen);
 '''
+ONLY = {'POSTBOY': 12, 'RANGER': 9, 'MONK': 11, 'SNOWVEGETA': 7, 'BASALT': 30}         # (skins de um lutador so: o da foto; as outras, o Goku)
 ORDERS = {'new': 'p.created DESC', 'seen': 'p.seen DESC', 'coins': 'coins DESC', 'fights': 'p.w+p.l+p.d DESC', 'name': 'p.name'}
 log = logging.getLogger('salas')
 
@@ -306,7 +307,14 @@ class Panel:
         return [m for m in self.s.matches.values() if not m.over]
 
     def brief(self, p):
-        return {'id': p['id'], 'name': p['name'], 'created': p['created'], 'seen': p['seen'], 'on': p['id'] in self.s.players, 'banned': p['banned']}
+        return {'face': self.look(p['id']), 'id': p['id'], 'name': p['name'], 'created': p['created'], 'seen': p['seen'], 'on': p['id'] in self.s.players, 'banned': p['banned']}
+
+    def look(self, pid):
+        """[lutador, traje] que representa a conta nas listas: o do perfil ou o que ela mais usa, com a roupa dele."""
+        c = self.b.face(pid)
+        if c < 0:
+            c = self.b.favourite(pid)[0]
+        return [c, self.b.shop.suits(pid)[c]] if 0 <= c < 42 else [-1, 0]
 
     def doing(self, p):
         if p.match:
@@ -322,7 +330,7 @@ class Panel:
         people = []
         for p in sorted(s.players.values(), key=lambda p: p.name):
             what, more = self.doing(p)
-            people.append({'id': p.pid, 'name': p.name, 'region': p.region, 'ping': round(p.rtt), 'doing': what, 'more': more})
+            people.append({'id': p.pid, 'name': p.name, 'face': self.look(p.pid), 'region': p.region, 'ping': round(p.rtt), 'doing': what, 'more': more})
         return {'people': people[:300],
                 'matches': [{'id': m.mid, 'kind': m.kind, 'names': m.names(), 'chars': m.chars, 'secs': m.seconds(), 'watch': len(m.watchers), 'title': m.title}
                             for m in self.fights()[:100]],
@@ -374,7 +382,7 @@ class Panel:
         out = []
         for i, r in enumerate(b.top('', page, PAGE)):
             k, level = b.rank(r['rp'])[:2]
-            out.append({'id': r['player'], 'name': r['name'], 'pos': page * PAGE + i + 1, 'rp': r['rp'], 'rank': b.cfg['patentes'][k][0], 'level': ('III', 'II', 'I')[level],
+            out.append({'id': r['player'], 'name': r['name'], 'face': self.look(r['player']), 'pos': page * PAGE + i + 1, 'rp': r['rp'], 'rank': b.cfg['patentes'][k][0], 'level': ('III', 'II', 'I')[level],
                         'w': r['w'], 'l': r['l'], 'd': r['d'], 'region': r['region']})
         return {'season': b.season, 'total': b.one('SELECT COUNT(*) FROM ranks r JOIN players p ON p.id=r.player WHERE r.season=? AND r.placed=1 AND p.banned=0', b.season)[0], 'rows': out}
 
@@ -389,9 +397,11 @@ class Panel:
                 'kinds': [list(r) for r in b.all('SELECT kind, COUNT(*) FROM matches WHERE winner>-2 AND at>=? GROUP BY kind ORDER BY 2 DESC', since)],
                 'regions': [list(r) for r in b.all('SELECT region, COUNT(*) FROM players GROUP BY region ORDER BY 2 DESC')],
                 'coins': b.one('SELECT COALESCE(SUM(coins),0) FROM wallets')[0],
+                'hours': [list(r) for r in b.all('SELECT at/3600%24, COUNT(*) FROM matches WHERE winner>-2 AND at>=? GROUP BY 1', since)],
+                'back': b.one('SELECT COUNT(*), COALESCE(SUM(seen-created>=86400),0) FROM players WHERE created>=? AND created<?', since, b.now() - DAY)[:],
                 'money': [list(r) for r in b.all('SELECT reason, SUM(amount), COUNT(*) FROM ledger WHERE at>=? GROUP BY reason ORDER BY ABS(SUM(amount)) DESC', since)],
                 'items': [[r['item'], next((i['nome'] for i in b.cfg['loja']['itens'] if i['id'] == r['item']), r['item']), r['n'], r['used']] for r in b.all(
-                    'SELECT o.item, COUNT(*) n, (SELECT COUNT(*) FROM worn w WHERE w.item=o.item) used FROM owned o WHERE o.at>=? GROUP BY o.item ORDER BY 2 DESC, 1 LIMIT 60', since)]}
+                    'SELECT o.item, COUNT(*) n, (SELECT COUNT(DISTINCT w.player) FROM worn w WHERE w.item=o.item) used FROM owned o WHERE o.at>=? GROUP BY o.item ORDER BY 2 DESC, 1 LIMIT 60', since)]}
 
     def q_ledger(self, q):
         """As moedas que entraram e sairam: de uma conta, ou de todas."""
@@ -426,6 +436,7 @@ class Panel:
             k, level = b.rank(r['rp'])[:2]
             rank = {'name': b.cfg['patentes'][k][0], 'level': ('III', 'II', 'I')[level], 'rp': r['rp'], 'pos': b.position(r)}
         names, worn = {i['id']: i for i in b.cfg['loja']['itens']}, set(b.shop.worn(pid).values())
+        whole = lambda item: names.get(item.partition(':')[0], {'nome': item, 'cat': ''})      # (PACOTE:n: o traje de um lutador so)
         last = []
         for m in b.history(pid, 8):
             i = 0 if m['p0'] == pid else 1
@@ -438,8 +449,14 @@ class Panel:
                 'region': p['region'], 'w': p['w'], 'l': p['l'], 'd': p['d'], 'coins': b.shop.wallet(pid)['coins'], 'rank': rank,
                 'ranked': [r['w'], r['l'], r['d']] if r else [0, 0, 0], 'locked': b.locked(pid), 'played': b.played(pid), 'favourite': b.favourite(pid),
                 'devices': b.one('SELECT COUNT(*) FROM keys WHERE player=?', pid)[0], 'doing': self.doing(on) if on else None,
-                'items': [{'id': o['item'], 'name': names[o['item']]['nome'] if o['item'] in names else o['item'], 'cat': names[o['item']]['cat'] if o['item'] in names else '',
+                'keys': [{'id': k['id'], 'name': k['nome'], 'n': n} for k in b.cfg['loja'].get('chaves', []) for n in [b.shop.keys(pid).get(k['id'], 0)] if n],
+                'opened': b.shop.today_opened(pid) if b.cfg['loja'].get('sorteio') else None,
+                'items': [{'id': o['item'], 'name': whole(o['item'])['nome'], 'cat': whole(o['item'])['cat'], 'chr': int(o['item'].partition(':')[2] or -1),
                            'at': o['at'], 'worn': o['item'] in worn} for o in b.all('SELECT * FROM owned WHERE player=? ORDER BY at DESC', pid)],
+                'suits': b.shop.suits(pid), 'wears': {s: names[i]['icone'] for s, i in b.shop.worn(pid).items() if s in ('AURAS', 'MAGICS') and i in names},
+                'chars': self.chars(pid), 'chests': self.opened(pid), 'discord': self.s.robot.account(pid),
+                'titles': [[r['season'], r['title']] for r in b.all('SELECT * FROM rewards WHERE player=? ORDER BY season DESC', pid)],
+                'seasons': [[r['n'], r['rp'], r['pos'], r['w'], r['l']] for r in b.all('SELECT season n, rp, pos, w, l FROM finals WHERE player=? ORDER BY season DESC LIMIT 12', pid)],
                 'last': last, 'face': b.face(pid), 'earned': b.shop.wallet(pid)['earned'], 'title': p['title'],
                 'friends': [{'id': f['id'], 'name': f['name'], 'on': f['id'] in self.s.players} for f in b.all(
                     "SELECT p.id, p.name FROM links k JOIN players p ON p.id=k.other WHERE k.player=? AND k.kind='F' ORDER BY p.name", pid)],
@@ -447,6 +464,15 @@ class Panel:
                 'ledger': [{'at': e['at'], 'amount': e['amount'], 'reason': e['reason'], 'ref': e['ref'] if e['reason'] == 'BUY' else ''}
                            for e in b.all('SELECT * FROM ledger WHERE player=? ORDER BY id DESC LIMIT 10', pid)],
                 'flags': dict(tuple(f) for f in b.all('SELECT kind, COUNT(*) FROM flags WHERE player=? GROUP BY kind', pid))}
+
+    def chars(self, pid):
+        """[lutador, lutas, vitorias], do mais usado ao menos usado."""
+        return [list(r) for r in self.b.all('SELECT c, COUNT(*), SUM(won) FROM (SELECT c0 c, winner=0 won FROM matches WHERE p0=? AND winner>-2 UNION ALL '
+                                            'SELECT c1, winner=1 FROM matches WHERE p1=? AND winner>-2) WHERE c>=0 GROUP BY c ORDER BY 2 DESC, c', pid, pid)]
+
+    def opened(self, pid):
+        """[bau, quantos ja abriu]"""
+        return [[r['chest'], r['n']] for r in self.b.all('SELECT chest, n FROM chests WHERE player=? AND n>0 ORDER BY n DESC', pid)]
 
     def q_coins(self, q):
         p, n = self.person(q), number(q['amount'], -1000000, 1000000)
@@ -458,14 +484,33 @@ class Panel:
         return {'coins': now}
 
     def item(self, q):
-        i = next((i for i in self.b.cfg['loja']['itens'] if i['id'] == q['item']), None)
+        i = next((i for i in self.b.cfg['loja']['itens'] + self.b.cfg['loja'].get('baus', []) if i['id'] == q['item']), None)
         if not i:
             raise No('Esse item não existe.')
         return i
 
+    def thing(self, q, one=False):
+        """O que se pode dar: um item ou uma chave de bau."""
+        pack, _, chr = q['item'].partition(':')
+        if chr:                                                   # (PACOTE:n: o traje de um lutador so)
+            i = self.item({'item': pack})
+            if not one or i['cat'] != 'SKINS' or not chr.isdecimal() or int(chr) not in self.b.shop.who(pack):
+                raise No('Essa skin não se dá separada.')
+            return {**i, 'id': '%s:%d' % (pack, int(chr))}
+        i = self.b.shop.key(q['item']) or self.item(q)
+        if any(c['id'] == i['id'] for c in self.b.cfg['loja'].get('baus', [])):
+            raise No('Um baú não se dá: dê a chave dele, um item ou Zeni.')
+        return i
+
     def q_give(self, q):
-        p, i = self.person(q), self.item(q)
-        if self.b.shop.has(p['id'], i['id']):
+        p, i = self.person(q), self.thing(q, True)
+        if self.b.shop.key(i['id']):
+            n = number(q.get('count', 1), 1, 100)
+            with self.b:
+                self.b.shop.give_key(p['id'], i['id'], 'ADMIN', self.b.shop.next_ref(), n)
+            return self.note('deu %d %s para %s' % (n, i['nome'], p['name']))
+        pack, _, chr = i['id'].partition(':')
+        if self.b.shop.has(p['id'], i['id']) or (chr and self.b.shop.parts(p['id'], pack) >> int(chr) & 1):
             raise No('%s já tem esse item.' % p['name'])
         self.b.run('INSERT INTO owned VALUES(?,?,?)', p['id'], i['id'], self.b.now())
         self.note('deu %s para %s' % (i['nome'], p['name']))
@@ -473,6 +518,11 @@ class Panel:
     def q_take(self, q):
         p, item = self.person(q), text(q['item'], 40)
         with self.b:
+            if k := self.b.shop.key(item):
+                if not self.b.run('UPDATE chest_keys SET n=n-1 WHERE player=? AND item=? AND n>0', p['id'], item).rowcount:
+                    raise No('Essa conta não tem essa chave.')
+                self.b.run('INSERT INTO chest_keylog(player,item,amount,reason,ref,at) VALUES(?,?,-1,?,?,?)', p['id'], item, 'ADMIN', self.b.shop.next_ref(), self.b.now())
+                return self.note('tirou uma %s de %s' % (k['nome'], p['name']))
             if not self.b.run('DELETE FROM owned WHERE player=? AND item=?', p['id'], item).rowcount:
                 raise No('Essa conta não tem esse item.')
             self.b.run('DELETE FROM worn WHERE player=? AND item=?', p['id'], item)
@@ -568,16 +618,49 @@ class Panel:
         if len(ref) < 8:
             raise No('Pedido inválido.')
         n, coins = 0, number(q['coins'], 1, 100000) if q.get('coins') else 0
-        i = None if coins else self.item(q)
+        i = None if coins else self.thing(q)
         with self.b:
             for pid in ids:
                 if coins:
                     n += bool(self.b.shop.give(pid, coins, 'ADMIN', 'todos:' + ref))
+                elif self.b.shop.key(i['id']):
+                    n += bool(self.b.shop.give_key(pid, i['id'], 'ADMIN', 'todos:' + ref))
                 else:
                     n += self.b.run('INSERT OR IGNORE INTO owned VALUES(?,?,?)', pid, i['id'], self.b.now()).rowcount
         if n:
             self.note('deu %s para %d conta(s)' % ('%d moedas' % coins if coins else i['nome'], n))
         return {'people': n}
+
+    def q_raffle(self, q):
+        """Um sorteio entre quem jogou: escolhe, da o premio e avisa por carta. ref: o mesmo pedido repetido nao sorteia de novo."""
+        ref, winners, fights = text(q['ref'], 24), number(q['winners'], 1, 50), number(q.get('fights', 0), 0, 1000)
+        coins, item, name = self.gift(q)
+        if len(ref) < 8 or not (coins or item):
+            raise No('Escolha o prêmio do sorteio.')
+        ids = [i for i in self.many(q['who']) if (p := self.b.player(i)) and p['w'] + p['l'] + p['d'] + sum(self.b.one(
+            'SELECT COALESCE(SUM(w),0), COALESCE(SUM(l),0), COALESCE(SUM(d),0) FROM ranks WHERE player=?', i)) >= fights]
+        if item and not self.b.shop.key(item['id']):              # (quem ja tem o item nao tira a vez de outro)
+            ids = [i for i in ids if not self.b.shop.has(i, item['id'])]
+        if not ids:
+            raise No('Ninguém entra nesse sorteio.')
+        lucky = secrets.SystemRandom().sample(ids, min(winners, len(ids)))
+        with self.b:
+            if not self.once(q):
+                raise No('Esse sorteio já foi feito. Veja no histórico do painel.')
+            for pid in lucky:
+                self.s.mail.send(pid, 'VOCE GANHOU O SORTEIO! PARABENS!', name, 'sorteio:' + ref)
+                if coins:
+                    self.b.shop.give(pid, coins, 'ADMIN', 'sorteio:' + ref)
+                elif self.b.shop.key(item['id']):
+                    self.b.shop.give_key(pid, item['id'], 'ADMIN', 'sorteio:' + ref)
+                else:
+                    self.b.run('INSERT OR IGNORE INTO owned VALUES(?,?,?)', pid, item['id'], self.b.now())
+        for pid in lucky:
+            if p := self.s.players.get(pid):
+                self.s.mail.deliver(p)
+        out = [self.brief(self.b.player(i)) for i in lucky]
+        self.note('sorteou %s entre %d conta(s): %s' % (name, len(ids), ', '.join(p['name'] for p in out)[:200]))
+        return {'winners': out, 'among': len(ids)}
 
     def q_kick(self, q):
         p = self.person(q)
@@ -602,9 +685,12 @@ class Panel:
     # ---- a loja e os codigos
     def q_items(self, q):
         have = dict(tuple(r) for r in self.b.all('SELECT item, COUNT(*) FROM owned GROUP BY item'))
-        c = self.s.control
-        return [{'id': i['id'], 'name': i['nome'], 'cat': i['cat'], 'price': c.price(i), 'full': c.get('items', {}).get(i['id'], {}).get('price', i['preco']), 'first': i['preco'],
-                 'secret': c.hidden(i), 'owned': have.get(i['id'], 0)} for i in self.b.cfg['loja']['itens']]
+        c, l = self.s.control, self.b.cfg['loja']
+        chests, held = {i['id'] for i in l.get('baus', [])}, dict(tuple(r) for r in self.b.all('SELECT item, COUNT(*) FROM chest_keys WHERE n>0 GROUP BY item'))
+        return [{'id': k['id'], 'name': k['nome'], 'cat': 'KEYS', 'kind': 'key', 'price': k.get('preco', 0), 'full': k.get('preco', 0), 'first': k.get('preco', 0), 'secret': 'preco' not in k, 'icon': 'K%d' % n,
+                 'owned': held.get(k['id'], 0)} for n, k in enumerate(l.get('chaves', []))] + [
+                {'id': i['id'], 'name': i['nome'], 'cat': i['cat'], 'kind': 'chest' if i['id'] in chests else 'item', 'price': c.price(i), 'full': c.get('items', {}).get(i['id'], {}).get('price', i['preco']), 'first': i['preco'],
+                 'secret': c.hidden(i), 'owned': have.get(i['id'], 0), 'icon': i.get('icone', ''), 'fits': i.get('lutadores')} for i in self.b.cfg['loja'].get('baus', []) + self.b.cfg['loja']['itens']]
 
     def q_setitem(self, q):
         """O preco de um item (null: o original) e se ele aparece na loja. Quem ja tem continua com ele."""
@@ -624,6 +710,272 @@ class Panel:
         if not mine:
             del items[i['id']]
         c.put('items', items)
+
+    # ---- o bot do Discord (robo.py): o painel manda, o bot faz
+    def q_bot(self, q):
+        r, (told, age) = self.s.robot, self.s.robot.state()
+        links = told.get('vinculos', {})
+        names = {p['id']: p['name'] for p in self.b.all('SELECT id, name FROM players WHERE id IN (%s)' % ','.join('?' * len(links)), *links.values())} if links else {}
+        people = [{'user': u, 'who': told.get('nomes', {}).get(u, ''), 'id': a, 'name': names.get(a, '?'), 'spheres': told.get('esferas', {}).get(u, 0)} for u, a in links.items()]
+        people += [{'user': u, 'who': told.get('nomes', {}).get(u, ''), 'id': '', 'name': '', 'spheres': n} for u, n in told.get('esferas', {}).items() if u not in links and n]
+        return {'age': age, 'alive': r.alive(), 'channels': told.get('canais', []), 'people': sorted(people, key=lambda p: (-p['spheres'], p['name'])), 'set': told.get('ajustes', {}),
+                'sphere': {'at': told.get('esfera_em', 0), 'next': told.get('prox_esfera', 0)}, 'answers': told.get('respostas', []), 'posts': told.get('falas', []), 'failed': told.get('falhas', []),
+                'drops': r.drops(), 'auto': [{**a} for a in self.s.control.get('bot_auto', [])],
+                'today': self.b.one('SELECT COUNT(*) FROM bot_claims WHERE at>=?', self.b.shop.day_start(self.b.shop.today()))[0], 'all': self.b.one('SELECT COUNT(*) FROM bot_claims')[0]}
+
+    def awake(self):
+        """O que ele contou; so quando ele esta ligado: uma ordem nao fica esperando para sair fora de hora."""
+        if not self.s.robot.alive():
+            raise No('O bot está desligado, ou ainda é de uma versão que não conversa com o painel.')
+        return self.s.robot.state()[0]
+
+    def channel(self, q):
+        c = next((c for c in self.awake().get('canais', []) if c['id'] == q['channel']), None)
+        if not c:
+            raise No('O bot não vê esse canal.')
+        return c
+
+    def words(self, v, most):
+        """O que vai para o Discord: com acento e emoji; as mencoes o bot nao deixa passar."""
+        t = text(v, most)
+        if any(ord(c) < 32 and c != '\n' for c in t):
+            raise No('Texto inválido.')
+        return t
+
+    def loot(self, q):
+        """O premio que se solta num canal -> o que Robot.drop pede"""
+        c = self.channel(q)
+        if q.get('coins'):
+            item, n, name, picture = 'Z', number(q['coins'], 1, 100000), '%s Zeni' % format(q['coins'], ',').replace(',', '.'), ''
+        else:
+            i = self.thing(q, True)
+            item, key = i['id'], self.b.shop.key(i['id'])
+            n = number(q.get('count', 1), 1, 20) if key else 1
+            shown = text(q.get('name', ''), 80) or i['nome']      # (o nome em portugues, que o app conhece)
+            name = '%dx %s' % (n, shown) if n > 1 else shown
+            pack, _, chr = item.partition(':')
+            picture = 'k%d' % [k['id'] for k in self.b.cfg['loja']['chaves']].index(item) if key else \
+                '%s-%s' % (i['icone'][1:], chr or ONLY.get(pack, next(iter(self.b.shop.who(pack))))) if i['cat'] == 'SKINS' else i['icone'].lower()
+        return {'channel': c['id'], 'item': item, 'n': n, 'name': name, 'picture': picture, 'people': number(q['people'], 1, 500), 'minutes': number(q['minutes'], 1, 10080),
+                'words': self.words(q.get('text', ''), 500), 'fights': number(q.get('fights', 0), 0, 1000)}, c
+
+    def once(self, q):
+        """O mesmo toque repetido (a conexao caiu no meio) nao vale duas vezes."""
+        ref = text(q['ref'], 24)
+        if len(ref) < 8:
+            raise No('Pedido inválido.')
+        return bool(self.b.run('INSERT OR IGNORE INTO panel_refs VALUES(?,?)', ref, self.b.now()).rowcount)
+
+    def q_botdrop(self, q):
+        """Solta um premio num canal: os primeiros que tocarem, com a conta ligada, levam para o jogo."""
+        d, c = self.loot(q)
+        if not self.once(q):
+            return {}
+        ref = self.s.robot.drop(**d, who=self.who)
+        self.note('soltou %s em #%s, para %d pessoa(s)' % (d['name'], c['nome'], d['people']))
+        return {'id': ref}
+
+    def q_botstop(self, q):
+        d = self.b.one('SELECT * FROM bot_drops WHERE id=?', q['id'])
+        if not d or d['ended']:
+            raise No('Esse prêmio já acabou.')
+        self.s.robot.stop(d['id'])
+        self.note('encerrou o prêmio %s do Discord' % d['name'])
+
+    def q_botauto(self, q):
+        """Um premio que o servidor solta sozinho de tantas em tantas horas, so entre 10 h e 23 h. id: muda ou, com drop, apaga."""
+        rows = [dict(r) for r in self.s.control.get('bot_auto', [])]
+        mine = next((r for r in rows if r['id'] == q.get('id')), None)
+        if q.get('id') and not mine:
+            raise No('Esse prêmio automático não existe mais.')
+        if q.get('drop'):
+            rows.remove(mine)
+            self.note('apagou o prêmio automático: ' + mine['name'])
+        elif mine and 'on' in q:
+            mine['on'] = bool(q['on'])
+            mine['next'] = self.b.now() + mine['every'] * 3600
+            self.note('%s o prêmio automático: %s' % ('ligou' if mine['on'] else 'desligou', mine['name']))
+        else:
+            if len(rows) >= 10:
+                raise No('São até 10 prêmios automáticos.')
+            d, c = self.loot(q)
+            every = number(q['every'], 1, 720)
+            rows.append({**d, 'id': secrets.token_hex(4), 'on': True, 'every': every, 'next': self.b.now() + every * 3600, 'place': c['nome']})
+            self.note('criou um prêmio automático: %s em #%s, a cada %d h' % (d['name'], c['nome'], every))
+        self.s.control.put('bot_auto', rows)
+
+    def q_botsay(self, q):
+        """O bot escreve num canal: um aviso, ou uma enquete (options)."""
+        c, title = self.channel(q), self.words(q.get('title', ''), 200)
+        if q.get('options'):
+            options = [self.words(o, 55) for o in q['options']]
+            if not title or not 2 <= len(options) <= 10 or not all(options):
+                raise No('Uma enquete tem a pergunta e de 2 a 10 respostas.')
+            if self.once(q):
+                self.s.robot.order('enquete', canal=c['id'], titulo=title, opcoes=options, horas=number(q['hours'], 1, 168))
+                self.note('abriu uma enquete em #%s: %s' % (c['nome'], title))
+            return
+        body = self.words(q['text'], 1800)
+        if not body:
+            raise No('Escreva o texto.')
+        if self.once(q):
+            self.s.robot.order('fala', canal=c['id'], titulo=title, texto=body, cor=number(q.get('color', 0xFF8A1E), 0, 0xFFFFFF), chama=bool(q.get('ping')))
+            self.note('escreveu em #%s: %s' % (c['nome'], title or body[:60]))
+
+    def q_botunsay(self, q):
+        if not any(f['msg'] == q['msg'] for f in self.awake().get('falas', [])):
+            raise No('O bot não acha mais essa mensagem.')
+        self.s.robot.order('apaga', msg=q['msg'])
+        self.note('apagou uma mensagem do bot')
+
+    def q_botset(self, q):
+        """Liga, desliga e ajusta o bot."""
+        name, v = q['name'], q['value']
+        if name not in self.awake().get('ajustes', {}):
+            raise No('O bot não tem esse ajuste.')
+        if name in ('esfera_min', 'esfera_max', 'esfera_espera'):
+            number(v, 1, 72)
+        elif name == 'esfera_canal':
+            self.channel({'channel': v})
+        elif not isinstance(v, bool):
+            raise No('Pedido inválido.')
+        self.s.robot.order('ajuste', nome=name, valor=v)
+        self.note('mudou o bot: %s = %s' % (name, {True: 'ligado', False: 'desligado'}.get(v, v) if isinstance(v, bool) else v))
+
+    def q_botsphere(self, q):
+        """Uma esfera agora (sem user), ou quantas uma pessoa tem."""
+        told = self.awake()
+        if not q.get('user'):
+            if told.get('esfera_em'):
+                raise No('Já há uma esfera no canal esperando alguém.')
+            self.s.robot.order('esfera')
+            return self.note('soltou uma Esfera do Dragão no Discord')
+        n = number(q['have'], 0, 7)
+        if q['user'] not in told.get('vinculos', {}) and q['user'] not in told.get('esferas', {}):
+            raise No('O bot não conhece essa pessoa.')
+        self.s.robot.order('esferas_de', usuario=q['user'], n=n)
+        self.note('deixou %s com %d esfera(s)' % (told.get('nomes', {}).get(q['user']) or q['user'], n))
+
+    def q_botlink(self, q):
+        """Liga uma pessoa do Discord (o numero dela) a uma conta do jogo; sem id, desliga."""
+        user, told = text(q['user'], 20), self.awake()
+        if not user.isdecimal() or not 15 <= len(user) <= 20:
+            raise No('O número do Discord tem de 17 a 20 algarismos.')
+        p = self.person(q) if q.get('id') else None
+        if not p and user not in told.get('vinculos', {}):
+            raise No('Essa pessoa não tem conta ligada.')
+        if p and any(a == p['id'] and u != user for u, a in told.get('vinculos', {}).items()):
+            raise No('%s já está ligada a outra pessoa do Discord.' % p['name'])
+        self.s.robot.order('vincula', usuario=user, conta=p['id'] if p else '')
+        self.note('ligou %s ao Discord %s' % (p['name'], user) if p else 'desligou a conta do Discord %s' % (told.get('nomes', {}).get(user) or user))
+
+    def q_botanswer(self, q):
+        """Uma resposta pronta do bot: ele a usa quando a pergunta tem uma das palavras. Sem texto, apaga."""
+        topic, told = self.words(q['topic'], 60), self.awake()
+        if not topic:
+            raise No('Escreva o assunto.')
+        if not q.get('text'):
+            if not any(a['tema'] == topic for a in told.get('respostas', [])):
+                raise No('Essa resposta não existe mais.')
+            self.s.robot.order('resposta', tema=topic)
+            return self.note('apagou uma resposta do bot: ' + topic)
+        keys = [k for k in (self.words(k, 60) for k in q['keys']) if k]
+        if not 1 <= len(keys) <= 20:
+            raise No('Escreva de 1 a 20 palavras ou frases.')
+        self.s.robot.order('resposta', tema=topic, chaves=keys, texto=self.words(q['text'], 1500))
+        self.note('ensinou o bot a responder: ' + topic)
+
+    # ---- os baus: as chances, as chaves e os eventos (o preco e esconder: q_setitem; o limite, a garantia e o resto: q_knob)
+    def q_chests(self, q):
+        l, c, b = self.b.cfg['loja'], self.s.control, self.b
+        if not l.get('sorteio'):
+            raise No('Este servidor ainda não tem baús.')
+        first, day = c.factory['loja'], b.shop.day_start(b.shop.today())
+        n = b.one("SELECT COUNT(*) n, COUNT(DISTINCT player) people, COALESCE(-SUM(amount),0) coins FROM ledger WHERE reason IN ('CHEST','FREE') AND at>=?", day)
+        own = {x['id']: {'odds': b.shop.own_odds(x), 'odds_first': x['chances'], 'way': 'win' if x.get('vitoria') else 'spheres' if (b.shop.key(x.get('chave')) or {}).get('esferas') else ''} for x in l['baus'] if 'chances' in x}
+        return {'chests': [{**i, **own.get(i['id'], {})} for i in self.q_items(q) if i['kind'] == 'chest'], 'odds': l['sorteio']['chances'], 'odds_first': first['sorteio']['chances'],
+                'groups': [g for g in c.knobs() if g['rows'][0]['id'].startswith('loja.')],
+                'keys': [{'id': k['id'], 'name': k['nome'], 'price': k.get('preco', -1), 'first': f.get('preco', -1), 'way': 'event' if k.get('evento') else 'spheres' if k.get('esferas') else '', 'chests': [x['nome'] for x in l['baus'] if x.get('chave') == k['id']]}
+                         for k, f in zip(l['chaves'], first['chaves'])],
+                'days': l['chaves_ganhas']['diario'], 'week': len(b.cfg['moedas']['diario']), 'live': (b.shop.season_event() or {}).get('id', ''),
+                'events': [{'id': e['id'], 'name': e['nome'], 'key': e['chave'], 'from': e['de'], 'until': e['ate']} for e in l['eventos']],
+                'today': [n['n'], n['people'], n['coins']],
+                'opened': [list(r) for r in b.all('SELECT chest, SUM(n), COUNT(*) FROM chests GROUP BY chest ORDER BY 2 DESC')],
+                'held': {r['item']: r['n'] for r in b.all('SELECT item, SUM(n) n FROM chest_keys GROUP BY item')}}
+
+    def q_setodds(self, q):
+        """De cada mil baus, quantos dao comum, rara, epica e lendaria; null: as originais. chest: so as de um bau que tem as suas."""
+        c, odds = self.s.control, q['odds']
+        own = next((x for x in self.b.cfg['loja']['baus'] if x['id'] == q.get('chest') and 'chances' in x), None)
+        if q.get('chest') and not own:
+            raise No('Esse baú usa as chances de todos.')
+        if odds is not None:
+            if not isinstance(odds, list) or len(odds) != 4:
+                raise No('Pedido inválido.')
+            has = {r for _, r in self.b.shop.prizes(own)} if own else range(4)      # (0 so onde o bau nao tem nada daquela)
+            for k, n in enumerate(odds):
+                number(n, k in has, 999 if k in has else 0)
+            if sum(odds) != 1000:
+                raise No('As quatro chances juntas precisam dar 100%.')
+        if own:
+            mine = {k: v for k, v in c.get('own_odds', {}).items() if k != own['id']}
+            c.put('own_odds', mine if odds in (None, own['chances']) else {**mine, own['id']: odds})
+            return self.note('chances do %s: ' % own['nome'] + ' / '.join(('%g%%' % (n / 10)).replace('.', ',') for n in self.b.shop.own_odds(own)))
+        c.put('chest_odds', None if odds == c.factory['loja']['sorteio']['chances'] else odds)
+        c.chest_rules()
+        self.note('chances dos baús: ' + ' / '.join(('%g%%' % (n / 10)).replace('.', ',') for n in self.b.cfg['loja']['sorteio']['chances']))
+
+    def q_setkey(self, q):
+        """O preco de uma chave; -1: nao se compra (so de evento, codigo ou presente); null: o original."""
+        c, k = self.s.control, self.b.shop.key(q['key'])
+        if not k:
+            raise No('Essa chave não existe.')
+        first = next(f.get('preco', -1) for f in c.factory['loja']['chaves'] if f['id'] == k['id'])
+        price = first if q['price'] is None else number(q['price'], -1, 1000000)
+        mine = {a: b for a, b in c.get('chest_keys', {}).items() if a != k['id']}
+        c.put('chest_keys', mine if price == first else {**mine, k['id']: price})
+        c.chest_rules()
+        self.note('%s: %s' % (k['nome'], 'fora da loja' if price < 0 else '%d Zeni' % price))
+
+    def q_setgiftdays(self, q):
+        """Em quais dias seguidos o presente do dia traz uma chave."""
+        c, days = self.s.control, q['days']
+        if not isinstance(days, list):
+            raise No('Pedido inválido.')
+        days = sorted({number(d, 1, len(self.b.cfg['moedas']['diario'])) for d in days})
+        c.put('chest_days', None if days == c.factory['loja']['chaves_ganhas']['diario'] else {'days': days})
+        c.chest_rules()
+        self.note('presente do dia com chave: ' + (', '.join('%dº' % d for d in days) or 'nenhum dia'))
+
+    def q_setchestevent(self, q):
+        """Cria (sem id) ou muda um evento: entre as datas, quem joga ganha a chave dele todos os dias."""
+        c, all_ = self.s.control, self.b.cfg['loja']['eventos']
+        old = next((e for e in all_ if e['id'] == q.get('id')), None)
+        if q.get('id') and not old:
+            raise No('Esse evento não existe mais.')
+        name, start, end = spoken(q['name'], 28), number(q['from'], 0, 1 << 40), number(q['until'], 0, 1 << 40)
+        if not self.b.shop.key(q['key']):
+            raise No('Essa chave não existe.')
+        if end <= start or end <= self.b.now():
+            raise No('O fim precisa vir depois do começo e de hoje.')
+        others = [e for e in all_ if e is not old]
+        if hit := next((e for e in others if e['de'] < end and start < e['ate']), None):
+            raise No('Nessas datas já tem o evento %s.' % hit['nome'])
+        if not old and len(others) >= 20:
+            raise No('São até 20 eventos. Apague um antigo.')
+        e = {'id': old['id'] if old else 'E' + secrets.token_hex(4).upper(), 'nome': name, 'chave': q['key'], 'de': start, 'ate': end}
+        c.put('chest_events', {'list': sorted(others + [e], key=lambda e: e['de'])})
+        c.chest_rules()
+        self.note('%s o evento %s' % ('mudou' if old else 'criou', name))
+
+    def q_dropchestevent(self, q):
+        c, all_ = self.s.control, self.b.cfg['loja']['eventos']
+        e = next((e for e in all_ if e['id'] == q['id']), None)
+        if not e:
+            raise No('Esse evento não existe mais.')
+        c.put('chest_events', {'list': [x for x in all_ if x is not e]})
+        c.chest_rules()
+        self.note('apagou o evento ' + e['nome'])
 
     def q_setpromo(self, q):
         c = self.s.control
@@ -645,13 +997,13 @@ class Panel:
 
     def q_newcode(self, q):
         """O codigo so aparece aqui: quem o guarda para mostrar de novo e o app que o criou."""
-        what = str(number(q['coins'], 1, 1000000)) if q.get('coins') else self.item(q)['id']
+        what = str(number(q['coins'], 1, 1000000)) if q.get('coins') else self.thing(q)['id']
         uses, days = number(q['uses'], 1, 100000), number(q['days'], 1, 3650)
         try:
             code = self.b.shop.make_code(what, uses, days, text(q.get('text', ''), 24))
         except ValueError as e:
             raise No('Esse código já existe.' if 'existe' in str(e) else 'O código precisa ter de 6 a 20 letras e números.')
-        self.note('criou um código de %s (%d uso(s), %d dia(s))' % (what + ' moedas' if q.get('coins') else self.item(q)['nome'], uses, days))
+        self.note('criou um código de %s (%d uso(s), %d dia(s))' % (what + ' moedas' if q.get('coins') else self.thing(q)['nome'], uses, days))
         c = self.b.one('SELECT * FROM codes ORDER BY rowid DESC LIMIT 1')
         return {'code': code, 'id': c['hash'][:16], 'until': c['until']}
 
@@ -684,7 +1036,7 @@ class Panel:
         c, b = self.s.control, self.b
         s, n = b.one('SELECT * FROM seasons WHERE n=?', b.season), c.get('notices') or {}
         return {**self.state(), 'names': list(controle.DOORS), 'welcome': c.get('welcome', ''), 'notices': {'texts': n.get('texts', []), 'every': n.get('every', 15)},
-                'out': (c.get('maint') or {}).get('out', False), 'mail_open': self.s.mail.open(), 'changed': len(c.get('knobs', {})), 'online': len(self.s.players), 'fights': len(self.fights()),
+                'out': (c.get('maint') or {}).get('out', False), 'mail_open': self.s.mail.open(), 'changed': sum(not k.startswith('loja.') for k in c.get('knobs', {})), 'online': len(self.s.players), 'fights': len(self.fights()),
                 'lobbies': [{'code': l.code, 'name': l.name, 'people': len(l.members)} for l in self.s.lobbies.values() if l.fixed],
                 'season': {'n': s['n'], 'start': s['start'], 'end': s['end'], 'turning': c.turning,
                            'placed': b.one('SELECT COUNT(*) FROM ranks WHERE season=? AND placed=1', b.season)[0], 'next': b.cfg['temporada']['dias']}}
@@ -750,7 +1102,7 @@ class Panel:
     def q_factory(self, q):
         c = self.s.control
         for path in list(c.get('knobs', {})):
-            if path in controle.RULE:
+            if path in controle.RULE and not path.startswith('loja.'):      # (os dos baus tem a tela deles)
                 c.turn(path, None)
         self.note('voltou todos os ajustes ao original')
 
@@ -863,7 +1215,7 @@ class Panel:
         if q.get('coins'):
             n = number(q['coins'], 1, 100000)
             return n, None, '%d ZENI' % n
-        i = self.item(q) if q.get('item') else None
+        i = self.thing(q, True) if q.get('item') else None
         return 0, i, i['nome'].upper() if i else ''
 
     def q_letter(self, q):
@@ -885,6 +1237,8 @@ class Panel:
                 n += 1
                 if coins:
                     self.b.shop.give(pid, coins, 'ADMIN', 'carta:' + ref)
+                elif item and self.b.shop.key(item['id']):
+                    self.b.shop.give_key(pid, item['id'], 'ADMIN', 'carta:' + ref)
                 elif item and not has:
                     self.b.run('INSERT INTO owned VALUES(?,?,?)', pid, item['id'], self.b.now())
         for pid in ids:

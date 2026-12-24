@@ -7,7 +7,7 @@ import time
 
 from banco import check_pass, hash_pass
 from lobby import Lobby
-from loja import No
+from loja import No, FIGHTERS
 from rede import line
 
 QUIET_S = 45
@@ -75,6 +75,15 @@ class Session:
     def do_p(self, _):
         return 'P\n'
 
+    def do_ms(self, rest):
+        """O ping do jogo ate aqui, que ele mesmo mediu (P e a resposta), para a lista do lobby."""
+        ms = max(0, min(9999, int(rest)))
+        if ms != getattr(self.p, 'ms', 0):
+            self.p.ms = ms
+            if self.p.lobby:
+                self.p.lobby.dirty = True
+        return ''
+
     # ---- perfil
     def do_prof(self, pid):
         b, pid = self.b, pid or self.p.pid
@@ -107,7 +116,7 @@ class Session:
         hid = self.s.players.get(pid)
         f = self.card(pid, p, r, rp, *(b.rank(rp) if rp >= 0 else (-1, 0, 0, 0)))[:-1]
         f += (b.shop.wallet(pid)['coins'] if me else -1, p['created'] or 0, 0 if hid and hid.session else b.now() - (p['seen'] or 0),
-              b.played(pid), *b.favourite(pid), b.face(pid), b.shop.look(pid)[0])
+              b.played(pid), *b.favourite(pid), b.face(pid), b.shop.look_on(pid, b.face(pid)))
         return 'CARD ' + '|'.join(map(str, f)) + '\n' + ''.join(self.hist(pid, m) for m in b.history(pid, 8)) + 'END\n'
 
     def do_find(self, name):
@@ -252,7 +261,47 @@ class Session:
         o += ['K %s\n' % c for c in self.b.cfg['loja']['categorias']]
         o += ['I %s|%s|%d|%d|%d|%s|%s\n' % (i['id'], i['cat'], i['preco'], s.has(p, i['id']), worn.get(i['cat']) == i['id'], i.get('icone', '-'), i['nome']) for i in s.items()[:90]
               if not i.get('so_codigo') or s.has(p, i['id'])]
+        o += ['Y %s|%d|%s\n' % (k['id'], n, k['nome']) for k in self.b.cfg['loja'].get('chaves', []) for n in [s.keys(p).get(k['id'], 0)] if n]
+        won = s.last_win(p)
+        if won:                                                   # (o bau da luta que ele acabou de vencer: a luta, as moedas, a raridade)
+            o.append('Q %s|%d|%d\n' % won)
+        o.append('W %s\n' % (s.suits_line(p) or '0'))            # (o traje de cada lutador)
+        o += ['H %d|%x\n' % x for x in s.some(p)]                # (trajes de alguns lutadores de um pacote; jogos antigos nao olham)
         return ''.join(o) + 'END\n'
+
+    def do_chests(self, _):
+        """Os baus: o preco, o que cada um tem com a raridade, o que a conta ja tirou, as chances e a garantia."""
+        s, p, r = self.b.shop, self.p.pid, self.b.cfg['loja'].get('sorteio')
+        if not r:
+            return 'NO GONE\n'
+        done, most = s.today_opened(p)                            # (no fim: quantos por dia, quantos hoje, quanto falta para o dia virar)
+        o = ['CHESTS %d\n' % s.wallet(p)['coins'], 'O %s\n' % '|'.join(map(str, r['chances'] + r['repetida'] + r['garantia'] + [most, done, s.day_start(s.today() + 1) - self.b.now()]))]
+        icon, keys, e = {i['id']: i.get('icone', '-') for i in s.b.cfg['loja']['itens']}, s.keys(p), s.season_event()
+        icon.update({k['id']: 'Y%d' % n for n, k in enumerate(s.b.cfg['loja'].get('chaves', []))})      # (Y: uma chave, pela ordem; Z: Zeni)
+        for c in s.chests():
+            if c.get('so_codigo') or c.get('vitoria'):
+                continue
+            k = s.key(c.get('chave', '')) or {'id': '-', 'preco': 0}         # (preco -1: essa chave nao se vende; no fim, quanto falta do evento dela)
+            way = 1 if k.get('evento') else 2 if k.get('esferas') else 0      # (de onde a chave vem; as chances, se o bau tem as dele; e do gratis, quanto falta e de quanto em quanto)
+            o.append('C %s|%s|%d|%s|%d|%d|%d|%s|%d|%d|%d|%d%s\n' % (c['id'], c['cat'], c['preco'], c['nome'], *s.dry(p, c['id']), k['id'], keys.get(k['id'], 0),
+                                                              k.get('preco', -1), e['ate'] - self.b.now() if e and e['chave'] == k['id'] else 0,
+                                                              way, ''.join('|%d' % n for n in [*(s.own_odds(c) or []), *([s.free_in(p, c), r.get('gratis', 120) * 60] if c.get('gratis') else [])])))
+            all_, got = ''.join(str(x) for _, x in s.prizes(c)), s.got(p, c)
+            parts = [(icon[k] + ('*' if len(s.who(k)) == FIGHTERS else ':' + ','.join(map(str, s.who(k)))), len(s.who(k))) for k in c.get('pacotes', [])]
+            if c.get('itens'):
+                parts.append((','.join(icon.get(k, k) for k in c['itens']), len(c['itens'])))
+            for what, n in parts:                                  # (os premios em ordem: uma linha de cada pacote, uma dos soltos)
+                o.append('P %s|%s|%s|%x\n' % (c['id'], what, all_[:n], got & (1 << n) - 1))
+                all_, got = all_[n:], got >> n
+        return ''.join(o) + 'END\n'
+
+    def do_open(self, rest):
+        cid, price = rest.split('|')
+        if self.s.control.shut('shop'):
+            raise No('GONE')
+        k, rarity, new, back = self.b.shop.open(self.p.pid, cid, int(price))
+        log.info('%s abriu %s por %s: premio %d, raridade %d%s', self.p.name, cid, price, k, rarity, '' if new else ', repetido, +%d' % back)
+        return 'OK OPEN %s|%d|%d|%d|%d\n' % (cid, k, rarity, new, back)
 
     def do_goals(self, _):
         s, p, now = self.b.shop, self.p.pid, self.b.now()
@@ -261,14 +310,29 @@ class Session:
                                               s.week_start() + 7 * 86400 - now)]
         o.append('P %s\n' % '|'.join(map(str, self.b.cfg['moedas']['diario'])))
         o += ['G %s|%s|%s|%d|%d|%d|%d\n' % g for g in s.goals(p)]
-        o += ['E %d|%s|%d\n' % (r['amount'], r['reason'], now - r['at']) for r in self.b.all('SELECT * FROM ledger WHERE player=? ORDER BY id DESC LIMIT 8', p)]
+        won, e, w = self.b.cfg['loja'].get('chaves_ganhas', {}), s.season_event(), self.b.cfg['loja']
+        if w.get('chaves'):                                       # (o que da chave: os dias do presente, os tres do dia, cada um da semana)
+            o.append('J %s|%d|%d\n' % (','.join(map(str, won.get('diario', []))), won.get('objetivos_do_dia', 0), won.get('objetivos_da_semana', 0)))
+        if e:
+            o.append('V %s|%s|%d\n' % (e['chave'], e['nome'], e['ate'] - now))
+        o += ['E %d|%s|%d\n' % (r['amount'], r['reason'], now - r['at']) for r in self.b.all('SELECT * FROM ledger WHERE player=? AND amount<>0 ORDER BY id DESC LIMIT 8', p)]
         return ''.join(o) + 'END\n'
 
     def do_daily(self, _):
-        return 'OK DAILY %d\n' % self.b.shop.take_daily(self.p.pid)
+        coins, keys = self.b.shop.take_daily(self.p.pid)
+        return 'OK DAILY %d%s\n' % (coins, '|' + ','.join(keys) if keys else '')
 
     def do_claim(self, gid):
-        return 'OK CLAIM %d\n' % self.b.shop.claim(self.p.pid, gid)
+        coins, keys = self.b.shop.claim(self.p.pid, gid)
+        return 'OK CLAIM %d%s\n' % (coins, '|' + ','.join(keys) if keys else '')
+
+    def do_buykey(self, rest):
+        kid, price = rest.split('|')
+        if self.s.control.shut('shop'):
+            raise No('GONE')
+        n = self.b.shop.buy_key(self.p.pid, kid, int(price))
+        log.info('%s comprou a chave %s por %s', self.p.name, kid, price)
+        return 'OK KEY %s|%d\n' % (kid, n)
 
     def do_buy(self, rest):
         item, price = rest.split('|')
@@ -293,8 +357,8 @@ class Session:
         return 'OK CODE %d|%s\n' % (coins, name)
 
     def do_wear(self, rest):
-        slot, item = rest.split('|')
-        self.b.shop.wear(self.p.pid, slot, item)
+        slot, item, *chr = rest.split('|')
+        self.b.shop.wear(self.p.pid, slot, item, int(chr[0]) if chr else None)
         return 'OK WEAR %s\n' % item
 
     # ---- salas e partidas abertas

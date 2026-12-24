@@ -223,9 +223,22 @@ static void menu_photo(int w, int h) {
     to = NULL;
 }
 #endif
+int plat_screen_hz(void) {   /* (the render thread: kept, asked again now and then) */
+    static int hz;
+    static uint32_t at;
+    if (!hz || (uint32_t)SDL_GetTicks() - at > 5000) {
+        const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
+        hz = m && m->refresh_rate > 1 ? (int)(m->refresh_rate + 0.5f) : 60;
+        at = (uint32_t)SDL_GetTicks();
+    }
+    return hz;
+}
 void plat_gl_present(int w, int h) {
     static int vsync = 1;
-    if (vsync != g_cfg[CF_VSYNC]) vsync = g_cfg[CF_VSYNC], eglSwapInterval(s_dpy, vsync);
+    /* (smooth motion times the pictures itself: a swap held for the screen's blank would hold the game too; the desktop's
+       compositor shows them whole either way) */
+    const int want = g_cfg[CF_SMOOTH] ? 0 : g_cfg[CF_VSYNC];
+    if (vsync != want) vsync = want, eglSwapInterval(s_dpy, vsync);
     s_presents++;
 #ifdef IW_ONLINE_MENU
     if (!s_menu_ready && !ui_up()) menu_photo(w, h);
@@ -904,7 +917,7 @@ int main(int argc, char **argv) {
         Uint64 now = SDL_GetTicks();
         if (preview) demo((double)(now - t0) / 1000.0);
         if (quit_after > 0 && (double)(now - t0) / 1000.0 > quit_after) run = 0;
-        if (s_shot && now - last_shot >= (Uint64)(shot_every * 1000.0)) {
+        if (s_shot && now - last_shot >= (Uint64)(shot_every * 1000.0) && (!getenv("IW_SHOT_FROM") || (double)(now - t0) / 1000.0 >= atof(getenv("IW_SHOT_FROM")))) {
             extern volatile uint32_t g_task_steps;
             static uint32_t fp, fs;
             char name[32];

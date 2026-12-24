@@ -30,7 +30,7 @@ static char s_mid[12], s_token[20], s_inv[64];
 static const struct { const char *word; int block; } k_heads[] = {
     {"PROF ", SES_PROF}, {"TOP ", SES_TOP}, {"SEASON ", SES_SEASON}, {"FRIENDS", SES_FRIENDS}, {"ROOMS", SES_ROOMS},
     {"MATCHES", SES_MATCHES}, {"LOBBIES", SES_LOBBIES}, {"THRONES ", SES_THRONES}, {"LB ", SES_LOBBY},
-    {"CARD ", SES_CARD}, {"FOUND", SES_FOUND}, {"SHOP ", SES_SHOP}, {"GOALS ", SES_GOALS}};
+    {"CARD ", SES_CARD}, {"FOUND", SES_FOUND}, {"SHOP ", SES_SHOP}, {"GOALS ", SES_GOALS}, {"CHESTS ", SES_CHESTS}};
 
 static uint64_t now_ms(void) { return plat_time_us() / 1000u; }
 int ses_field(const char *l, int i, char *out, int max) {
@@ -106,6 +106,8 @@ static void *ses_thread(void *arg) {
             continue;
         }
         uint64_t spoke = now_ms(), heard_at = spoke;
+        uint64_t timed = 0, timed_next = 0;    /* this game's ping to the server, by a P and its answer: told to it for the lobby */
+        int ms_told = -100;
         int in = -1, elsewhere = 0, ok = np_say(c, "P\n");   /* (the first line makes this connection the session) */
         LOCK;
         s_ask_out = s_ask_in;                /* (asked of a connection that is gone) */
@@ -118,13 +120,31 @@ static void *ses_thread(void *arg) {
             if (s_ask_out != s_ask_in) { snprintf(l, sizeof l, "%.158s\n", s_ask[s_ask_out++ % ASKS]); ok = -1; }
             UNLOCK;
             if (ok < 0) { ok = np_say(c, l); spoke = now_ms(); }
-            else if (now_ms() - spoke > 10000) { ok = np_say(c, "P\n"); spoke = now_ms(); }
+            else {
+                LOCK;
+                char on[4];    /* (a server that shows the pings says so: the eighth word of its lobby's head) */
+                ses_field(s_have[SES_LOBBY].head, 7, on, sizeof on);
+                UNLOCK;
+                const uint64_t t = now_ms();
+                if (on[0] == '1' && t >= timed_next && !timed) { ok = np_say(c, "P\n"); spoke = timed = t; timed_next = t + 5000; }
+                else if (t - spoke > 10000) { ok = np_say(c, "P\n"); spoke = t; }
+                if (on[0] != '1') ms_told = -100;
+            }
             int k = np_line(c, l, sizeof l, 40);
             if (k < 0 || now_ms() - heard_at > 30000) break;
             if (!k) continue;
             heard_at = now_ms();
             if (!strcmp(l, "ERR ELSEWHERE")) { elsewhere = 1; break; }
             if (np_turned_away(l)) { elsewhere = 2; break; }
+            if (timed && !strcmp(l, "P")) {
+                const int ms = (int)(now_ms() - timed);
+                timed = 0;
+                if (ms > ms_told + 8 || ms < ms_told - 8) {
+                    char say[16];
+                    snprintf(say, sizeof say, "MS %d\n", ms < 1 ? 1 : ms > 9999 ? 9999 : ms);
+                    ok = np_say(c, say), ms_told = ms, spoke = now_ms();
+                }
+            }
             LOCK;
             in = heard(l, in);
             UNLOCK;
@@ -268,6 +288,7 @@ int ses_hud(char *out, int max) {
     } else if (np_giving_up()) snprintf(out, (size_t)max, tr("KEEP HOLDING TO LEAVE THE FIGHT: YOU LOSE IT  %d"), np_giving_up());
     else {
         if (g_ses_show_ping && np_ping_ms() >= 0) at = snprintf(out, (size_t)max, "%d MS", np_ping_ms());
+        if (np_slow_rival()) at += snprintf(out + at, (size_t)(max - at), "%s%s", at ? "   " : "", tr("YOUR RIVAL'S GAME IS RUNNING SLOW"));
         if (n > 0) snprintf(out + at, (size_t)(max - at), tr(("%s%d WATCHING")), at ? "   " : "", n);
     }
     return out[0] != 0;

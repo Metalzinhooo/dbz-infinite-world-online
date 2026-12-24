@@ -38,9 +38,9 @@ typedef struct { uint32_t cloth[PARTS], c[SK_SOLIDS]; } Look;
 typedef struct { const char *name; Look look[6]; } Skin;
 static const Skin k_skins[SKIN_DEMON] = {
     {"GOKU BLACK GOLD", {
-        {{0x35354a, 0x35354a, 0xe0a828, 0xe0a828}, {0}}, {{0x6a3038, 0x6a3038, 0xffc860, 0xffc860}, {0}},
-        {{0x35354a, 0x35354a, 0xffd040, 0xffd040}, {0}}, {{0x2a2a52, 0x2a2a52, 0xffe070, 0xffe070}, {0}},
-        {{0x4a2a10, 0x4a2a10, 0xffe070, 0xffe070}, {0}}, {{0x202028, 0x202028, 0xe0a828, 0xe0a828, 0x8a1420}, {0}},
+        {{0x35354a, 0x35354a, 0xe0a828, 0xe0a828}, {0x2c2c40, 0xe8b038, 0x181822, 0x8a6a2c, 0xffd860, 0xfff0b0, 0x8a1c2c, 0xd8d4c8, 0xffd860, 0xfff4c8}}, {{0x6a3038, 0x6a3038, 0xffc860, 0xffc860}, {0x6a2830, 0xffc050, 0x3a1218, 0xa06030, 0xff8040, 0xffe0a0, 0x3a1218, 0xf0d0b0, 0xff9050, 0xffe8b0}},
+        {{0x35354a, 0x35354a, 0xffd040, 0xffd040}, {0x30304a, 0xffd040, 0x1a1a28, 0xa88430, 0xfff080, 0xfffbd0, 0xc87818, 0xf0ecdc, 0xffe870, 0xfffad8}}, {{0x2a2a52, 0x2a2a52, 0xffe070, 0xffe070}, {0x26264e, 0xffe070, 0x141430, 0xa89040, 0x70d8ff, 0xf0fcff, 0x3a58c0, 0xf0f0f4, 0x90e0ff, 0xf4fcff}},
+        {{0x4a2a10, 0x4a2a10, 0xffe070, 0xffe070}, {0x3c2414, 0xffd850, 0x1c100a, 0xb88830, 0xfff4a0, 0xffffe0, 0xe08818, 0xfff4d8, 0xfff090, 0xfffbe0}}, {{0x202028, 0x202028, 0xe0a828, 0xe0a828, 0x8a1420}, {0x1e1e28, 0xe8b030, 0x101016, 0x8a6424, 0xff3040, 0xffc070, 0x8a1420, 0xd8ccb0, 0xff5040, 0xffe0a0}},
     }},
     /*   shirt     trousers  under     boots          MAIN      TRIM      DARK      METAL     LIGHT1    LIGHT2    ACCENT    SILVER    GLASS     GLOW */
     {"GOKU ASTRONAUT", {
@@ -102,6 +102,7 @@ int magic_worn(int side) { from_env(); return s_magic[side & 1]; }
 static uint32_t mix(uint32_t a, uint32_t b, float t);
 static float ab(float v);
 static float fr(float v);
+static _Thread_local int s_supreme;         /* the colours asked for are a supreme one's */
 #include "casual_paint.h"
 #include "wild_paint.h"
 #include "fox_paint.h"
@@ -110,24 +111,42 @@ static uint32_t drawn(const uint32_t *c, int which, float x, float y);
 static void recolour(uint32_t *px, uint32_t n, uint32_t from, uint32_t to, int num, int den);
 #include "demons_paint.h"
 #include "packs_paint.h"
+/* Goku's own two (the astronaut, the first demons), supreme */
+static Look supreme_look(const Look *l, int pack) {
+    const Fiend *f = &k_supreme[pack];
+    Look o = *l;
+    const uint32_t cloth[PARTS] = {f->cloth[D_TOP], f->cloth[D_LEGS], f->cloth[D_TRIM], f->cloth[D_BOOTS], 0};
+    for (int i = 0; i < FUR; i++) if (o.cloth[i]) o.cloth[i] = cloth[i];
+    const uint32_t c[SK_SOLIDS] = {f->plate, f->bone, mix(f->plate, 0, .6f), mix(f->bone, f->plate, .4f), f->fire, f->light, f->web, mix(f->bone, 0xffffff, .35f), o.c[SK_GLASS], f->light};
+    memcpy(o.c, c, sizeof o.c);
+    return o;
+}
+static int lum(int r, int g, int b);
+#include "simple_paint.h"
 uint32_t skin_side_look[2];
 /* what a picture is for a skin: v as it is, or 0 when it is not one of its */
+static uint32_t variant(uint64_t hash, uint32_t v);
 uint32_t skin_variant(uint64_t hash, uint32_t v) {
     if (v & SK_GUESS) {
         const uint32_t his = v & 0x1FFF, other = skin_side_look[v & SK_GUESS_1 ? 1 : 0], w = his ? skin_variant(hash, his) : 0;
         return w ? w : other ? skin_variant(hash, other) : 0;
     }
+    int sup;
+    return variant(hash, sk_plain(v, &sup)) ? v : 0;
+}
+static uint32_t variant(uint64_t hash, uint32_t v) {
     if (v & SK_PALETTE) {
         /* (on Goku's own suits not the toon ramp, whose pass goes by with the pieces' look too: it is what shades them) */
-        if ((v >> 4 & 255) != SKIN_ASTRONAUT && (v >> 4 & 255) != SKIN_DEMON) return v;
+        if ((SK_WHO(v)) != SKIN_ASTRONAUT && (SK_WHO(v)) != SKIN_DEMON) return v;
         for (const Cloth *c = k_goku; hash && c->hash; c++) if (c->hash == hash) return v;
         return 0;
     }
-    if ((v >> 4 & 255) >= SK_DEMONS) return hash && demon_cloth(pack_look((int)(v >> 4 & 255)) % DEMONS, hash) ? v : 0;
-    if ((v >> 4 & 255) >= SKIN_RANGER && skin_chr((int)(v >> 4 & 255)) != CHR_GOKU) return hash && wild_cloth((int)(v >> 4 & 255), hash) ? v : 0;
+    if ((v & 7) >= RICH_FORM) return hash && (SK_WHO(v)) >= SK_DEMONS && demon_cloth((int)((SK_WHO(v)) - SK_DEMONS) % DEMONS, hash) ? v : 0;
+    if ((SK_WHO(v)) >= SK_DEMONS) return hash && demon_cloth(pack_look((int)(SK_WHO(v))) % DEMONS, hash) ? v : 0;
+    if ((SK_WHO(v)) >= SKIN_RANGER && skin_chr((int)(SK_WHO(v))) != CHR_GOKU) return hash && wild_cloth((int)(SK_WHO(v)), hash) ? v : 0;
     for (const Cloth *c = k_goku; hash && c->hash; c++)
         if (c->hash == hash) return v;
-    if (hash && (v >> 4 & 255) == SKIN_POSTBOY)
+    if (hash && (SK_WHO(v)) == SKIN_POSTBOY)
         for (int i = 0; k_piccolo[i].hash; i++) if (k_piccolo[i].hash == hash) return v;
     return 0;
 }
@@ -139,7 +158,7 @@ static void recolour(uint32_t *px, uint32_t n, uint32_t from, uint32_t to, int n
         int l = lum(p[0], p[1], p[2]);
         /* the cloth's own hue, at any shade: the rest (skin, red trims, white) stays */
         int dr = p[0] * full - fr * l, dg = p[1] * full - fg * l, db = p[2] * full - fb * l, far = 34 * full;
-        if (p[3] == 1 || abs(dr) > far || abs(dg) > far || abs(db) > far) continue;
+        if (p[3] || abs(dr) > far || abs(dg) > far || abs(db) > far) continue;
         for (int k = 0; k < 3; k++) {
             int v = (int)(to >> (16 - 8 * k) & 255) * l / full * num / den;
             p[k] = (uint8_t)(v > 255 ? 255 : v);
@@ -151,8 +170,10 @@ static void recolour(uint32_t *px, uint32_t n, uint32_t from, uint32_t to, int n
 static void palette(int skin, int form, const Look *l, uint32_t *px, uint32_t w, uint32_t h);
 static void solids(const uint32_t *c, uint32_t *px, uint32_t w, uint32_t h);
 void skin_texture(uint64_t hash, uint32_t v, uint32_t *px, uint32_t w, uint32_t h) {
-    const uint32_t s = v >> 4 & 255, form = (v & 15) < 6 ? v & 15 : 0, n = w * h;
+    v = sk_plain(v, &s_supreme);
+    const uint32_t s = SK_WHO(v), form = (v & 7) < 6 ? v & 7 : 0, n = w * h;
     if (s >= SK_DEMONS && s < SK_DEMONS + DEMONS * PACKS) {
+        if ((v & 7) >= RICH_FORM) { if (!(v & SK_PALETTE)) simple_texture((int)s - SK_DEMONS, (v & 7) == RICH_FORM, hash, px, w, h); return; }
         if (v & SK_PALETTE) demon_palette(pack_look((int)s), (int)form, px, w, h);
         else demon_texture(pack_look((int)s), (int)form, hash, px, w, h);
         return;
@@ -161,6 +182,8 @@ void skin_texture(uint64_t hash, uint32_t v, uint32_t *px, uint32_t w, uint32_t 
     if (s >= SKIN_RANGER && skin_chr((int)s) != CHR_GOKU && !(v & SK_PALETTE)) { wild_texture((int)s, hash, px, w, h); return; }
     if ((s == SKIN_DRIVER || s == SKIN_POSTBOY) && !(v & SK_PALETTE) && form != 5) { casual_texture((int)s, (int)form, hash, px, w, h); return; }
     const Look *l = s == SKIN_NOMAD || s == SKIN_COAT_GOKU ? &k_robe_look[s == SKIN_COAT_GOKU][form == 1] : s >= SKIN_DRIVER ? &k_fourth : &k_skins[s - 1].look[form];
+    Look own;
+    if (s_supreme) own = supreme_look(l, s == SKIN_ASTRONAUT ? PACK_SPACE : PACK_DEMON), l = &own;
     if (v & SK_PALETTE) { palette((int)s, (int)form, l, px, w, h); return; }
     for (const Cloth *c = k_goku; c->hash; c++) {
         if (c->hash != hash || !l->cloth[c->part]) continue;
@@ -205,7 +228,17 @@ static void *warm(void *arg) {
 }
 /* *px, w by h, in its place: 1 when it is */
 int skin_large(uint32_t v, uint32_t **px, uint32_t *w, uint32_t *h) {
-    const uint32_t s = v >> 4 & 255, form = (v & 15) < 6 ? v & 15 : 0;
+    v = sk_plain(v, &s_supreme);
+    const uint32_t s = SK_WHO(v), form = (v & 7) < 6 ? v & 7 : 0;
+    if (v & SK_PALETTE && s >= SK_DEMONS + DEMONS * PACK_NATAL && s < SK_DEMONS + DEMONS * PACKS) {       /* (what is knitted and tied has fine lines) */
+        uint32_t *q = malloc(256 * 256 * 4);
+        if (!q) return 0;
+        demon_palette(pack_look((int)s), (int)form, q, 256, 256);
+        for (int i = 0; i < 256 * 256; i++) q[i] |= 0xFF000000u;
+        free(*px);
+        *px = q, *w = *h = 256;
+        return 1;
+    }
     if (!(v & SK_PALETTE) || s < SKIN_DRIVER || s > SKINS || pack_of((int)s) >= 0) return 0;
     const uint32_t *from = fine((int)s, light_of((int)s, (int)form));
     uint32_t *q = from ? malloc((size_t)FINE * FINE * 4) : NULL;

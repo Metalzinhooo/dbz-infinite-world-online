@@ -21,6 +21,7 @@ final class Options {
     static final Options[] ALL = {
         new Options(C, "language", null, "Idioma", "Os menus novos, as configura\u00e7\u00f5es e o online. A hist\u00f3ria fica em ingl\u00eas, como no disco.", new String[] {"Do celular", "Portugu\u00eas", "English", "Espa\u00f1ol", "Fran\u00e7ais", "Deutsch", "Italiano"}, new String[] {"", "pt", "en", "es", "fr", "de", "it"}),
         new Options(C, "resolution", null, "Resolu\u00e7\u00e3o", "Menos de 100% deixa o jogo mais leve em celulares fracos.", new String[] {"100%", "90%", "80%", "70%"}, new String[] {"4", "3", "2", "1"}),
+        new Options(S, "auto_perf", null, "Desempenho autom\u00e1tico", "Online: se o celular n\u00e3o der conta, a imagem fica mais leve.", new String[] {"Ligado", "Desligado"}, new String[] {"1", "0"}),
         new Options(C, "wide", "IW_WIDE", "Formato da tela", "16:9 mostra mais cen\u00e1rio. 4:3 \u00e9 o do PS2.", new String[] {"16:9", "4:3"}, new String[] {"1", "0"}),
         new Options(S, "menus", null, "Menus em 16:9", "Esticados at\u00e9 as bordas ou no formato original.", new String[] {"Esticados", "Moldura", "Barras"}, new String[] {"stretched", "border", "black"}),
         new Options(S, "hud", null, "Barras de vida em 16:9", "Onde ficam vida, ki e tempo na luta.", new String[] {"Nas bordas", "No centro", "Esticadas"}, new String[] {"edges", "middle", "stretched"}),

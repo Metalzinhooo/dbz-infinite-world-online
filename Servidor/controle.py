@@ -60,6 +60,18 @@ KNOBS = [
         ('integridade.disputa_rp', 'Perde por resultado falso', 0, 200, 'RP', ''),
         ('integridade.par_dia_max', 'Ranqueadas com o mesmo rival', 1, 100, 'por dia', ''),
         ('moedas.temporada_por_patente', 'Prêmio por patente no fim', 0, 20000, 'moedas', '')]),
+    ('Limites e garantia', [
+        ('loja.sorteio.gratis', 'Baú grátis a cada', 5, 1440, 'minutos', '120 são 2 horas.'),
+        ('loja.sorteio.por_dia', 'Baús por dia, por conta', 0, 200, 'baús', '0: sem limite.'),
+        ('loja.sorteio.garantia.0', 'Épica garantida em até', 2, 10000, 'baús', 'Quem abre tantos seguidos sem uma, ganha uma.'),
+        ('loja.sorteio.garantia.1', 'Lendária garantida em até', 10, 100000, 'baús', 'Quanto menor, mais lendárias saem no total.')]),
+    ('Zeni de volta por repetida', [
+        ('loja.sorteio.repetida.0', 'Comum', 0, 90, '% do preço', ''), ('loja.sorteio.repetida.1', 'Rara', 0, 100, '% do preço', ''),
+        ('loja.sorteio.repetida.2', 'Épica', 0, 300, '% do preço', ''), ('loja.sorteio.repetida.3', 'Lendária', 0, 1000, '% do preço', '')]),
+    ('Chaves de graça', [
+        ('loja.chaves_ganhas.vitoria', 'Baú de moedas para quem vence', False, True, '', ''),
+        ('loja.chaves_ganhas.objetivos_do_dia', 'Uma por fazer os três do dia', False, True, '', ''),
+        ('loja.chaves_ganhas.objetivos_da_semana', 'Uma por fazer os três da semana', False, True, '', '')]),
     ('Versão do jogo', [('versao.exigir', 'Só a versão mais nova joga online', False, True, '', '')]),
     ('Proteção', [
         ('conexoes.total', 'Conexões ao mesmo tempo', 100, 10000, 'conexões', ''),
@@ -108,6 +120,7 @@ class Control:
             if path in RULE and fits(path, v) is not None:
                 at, k = place(server.cfg, path)
                 at[k] = v
+        self.chest_rules()
         if self.get('fixed'):
             server.cfg['lobby']['fixos'] = list(self.get('fixed'))
         self.b.shop.control = self
@@ -136,6 +149,17 @@ class Control:
                 rows.append({'id': path, 'name': name, 'low': low, 'high': high, 'unit': unit, 'what': what, 'value': a[k], 'first': f[j]})
             out.append({'name': group, 'rows': rows})
         return out
+
+    def chest_rules(self):
+        """Poe no config o que o dono mudou dos baus e nao e um numero so: as chances, as chaves, os dias que dao chave, os eventos."""
+        l, f = self.s.cfg['loja'], self.factory['loja']
+        if 'sorteio' not in f:
+            return
+        prices = self.get('chest_keys', {})
+        l['chaves'] = [{**{a: b for a, b in k.items() if a != 'preco'}, **({'preco': p} if p >= 0 else {})} for k in f['chaves'] for p in [prices.get(k['id'], k.get('preco', -1))]]
+        l['sorteio']['chances'] = list(self.get('chest_odds') or f['sorteio']['chances'])
+        l['chaves_ganhas']['diario'] = list(self.get('chest_days', {'days': f['chaves_ganhas']['diario']})['days'])
+        l['eventos'] = copy.deepcopy(self.get('chest_events', {'list': f['eventos']})['list'])
 
     def turn(self, path, v):
         """v None: volta ao que era. -> o valor que ficou, ou None se nao cabe"""
