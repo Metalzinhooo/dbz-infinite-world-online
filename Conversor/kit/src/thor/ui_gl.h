@@ -39,3 +39,53 @@ static void ui_gl_draw(int w, int h) {
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
+#ifdef __ANDROID__
+/* The same in the game's own context, everything it touches put back: a phone's tiled GPU (Mali) loses the picture drawn
+   so far when the window goes to another context, and all under the port's screen was black. */
+static void ui_gl_over(int w, int h) {
+    static const GLenum caps[] = {GL_BLEND, GL_SCISSOR_TEST, GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST};
+    enum { CAPS = sizeof caps / sizeof *caps };
+    GLboolean on[CAPS], mask[4], norm;
+    GLint prog, unit, tex, buf, fbo, view[4], sr, dr, sa, da, eq, ea, align, used, size, type, step, abuf;
+    void *at;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &buf);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+    glGetIntegerv(GL_VIEWPORT, view);
+    glGetIntegerv(GL_BLEND_SRC_RGB, &sr), glGetIntegerv(GL_BLEND_DST_RGB, &dr);
+    glGetIntegerv(GL_BLEND_SRC_ALPHA, &sa), glGetIntegerv(GL_BLEND_DST_ALPHA, &da);
+    glGetIntegerv(GL_BLEND_EQUATION_RGB, &eq), glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &ea);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
+    glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &used);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &size);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &type);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &step);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &abuf);
+    { GLint n; glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &n); norm = (GLboolean)n; }
+    glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &at);
+    for (int i = 0; i < CAPS; i++) if ((on[i] = glIsEnabled(caps[i]))) glDisable(caps[i]);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glBlendEquation(GL_FUNC_ADD);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    ui_gl_draw(w, h);
+    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)abuf);
+    glVertexAttribPointer(0, size, (GLenum)type, norm, step, at);
+    if (!used) glDisableVertexAttribArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)buf);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, align);
+    glBlendEquationSeparate((GLenum)eq, (GLenum)ea);
+    glBlendFuncSeparate((GLenum)sr, (GLenum)dr, (GLenum)sa, (GLenum)da);
+    for (int i = 0; i < CAPS; i++) if (on[i]) glEnable(caps[i]); else glDisable(caps[i]);
+    glColorMask(mask[0], mask[1], mask[2], mask[3]);
+    glViewport(view[0], view[1], view[2], view[3]);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fbo);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
+    glActiveTexture((GLenum)unit);
+    glUseProgram((GLuint)prog);
+}
+#endif

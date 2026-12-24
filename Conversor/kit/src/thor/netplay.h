@@ -7,7 +7,7 @@ enum { NP_IDLE, NP_HOSTING, NP_JOINING, NP_CONNECTED, NP_PLAYING, NP_FAILED, NP_
 #define NP_PORT 7777
 #define NP_NAME 12            /* a player's name, its end included */
 #define NP_ROOMS 32
-#define GAME_VERSION "1.7"    /* this game's, as VERSION in launcher.py */
+#define GAME_VERSION "1.7.1"    /* this game's, as VERSION in launcher.py */
 void np_look_latest(void);                /* asks the server now and then which version is the newest */
 const char *np_latest(void);              /* the one that is out and newer than this, "": none that is known */
 int np_must_update(void);                 /* ... and the server takes only that one */

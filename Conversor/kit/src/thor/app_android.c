@@ -33,7 +33,7 @@ static ANativeWindow *s_win;
 static int s_drop, s_gl;
 static EGLDisplay s_dpy;
 static EGLConfig s_cfg;
-static EGLContext s_ctx, s_ui_ctx;   /* the game's; the port's screens' (ui.h), so that neither upsets the other */
+static EGLContext s_ctx;
 static volatile int s_ui_ready;
 static EGLSurface s_surf;
 static int s_w = THOR_TOP_W, s_h = THOR_TOP_H;   /* the window's, asked for by MainActivity: at most the screen's own */
@@ -67,7 +67,6 @@ int plat_gl_init(void) {
     if (!eglChooseConfig(s_dpy, ca, &s_cfg, 1, &n) || !n) return -1;
     s_ctx = eglCreateContext(s_dpy, s_cfg, EGL_NO_CONTEXT, cta);
     if (s_ctx == EGL_NO_CONTEXT) return -1;
-    s_ui_ctx = eglCreateContext(s_dpy, s_cfg, EGL_NO_CONTEXT, cta);
     pthread_mutex_lock(&s_mx);
     int r = surface_open();
     s_gl = 1;
@@ -85,11 +84,8 @@ void plat_gl_present(int w, int h) {
         surface_open();
     } else {
         pthread_mutex_unlock(&s_mx);
-        if (ui_shown() && s_ui_ready && s_ui_ctx != EGL_NO_CONTEXT && eglMakeCurrent(s_dpy, s_surf, s_surf, s_ui_ctx)) {
-            ui_gl_draw(s_w, s_h);
-            eglSwapBuffers(s_dpy, s_surf);
-            eglMakeCurrent(s_dpy, s_surf, s_surf, s_ctx);
-        } else eglSwapBuffers(s_dpy, s_surf);
+        if (ui_shown() && s_ui_ready) ui_gl_over(s_w, s_h);
+        eglSwapBuffers(s_dpy, s_surf);
         return;
     }
     pthread_mutex_unlock(&s_mx);

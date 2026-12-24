@@ -140,6 +140,13 @@ HLE(hle_scePadRead) {
             if (b & 0x4000) d[7] = 0xFF;
         }
     }
+#ifdef __ANDROID__
+    /* the story's fields move by the stick only, and the one on the glass is a d-pad: there it is the left stick too */
+    if (port == 0 && (b & 0xf000u) && d[6] == 0x80 && d[7] == 0x80 && !netplay_active() && pad_dm_field()) {
+        d[6] = b & 0x8000 ? 0x00 : b & 0x2000 ? 0xFF : 0x80;
+        d[7] = b & 0x1000 ? 0x00 : b & 0x4000 ? 0xFF : 0x80;
+    }
+#endif
     /* pressure: right left up down triangle circle cross square L1 R1 L2 R2 */
     static const uint16_t pb[12] = {0x2000, 0x8000, 0x1000, 0x4000, 0x0010, 0x0020, 0x0040, 0x0080,
                                     0x0004, 0x0008, 0x0001, 0x0002};
