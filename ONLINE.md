@@ -15,7 +15,7 @@ Tudo é código nativo compilado no executável. Não há overlay nem janela aux
 | `runtime/ui.c`, `thor/ui.h`, `thor/ui_draw.h`, `thor/ui_gl.h` | as telas próprias: configurações, loja e perfil (desenhadas em CPU, postas por cima do quadro); também o mouse |
 | `runtime/config.c`, `thor/config.h` | `config.txt`: opções e botões de cada controle |
 | `runtime/lang.c`, `thor/lang_table.h` | os textos nos seis idiomas; a chave é o texto em inglês |
-| `runtime/balance.c` | as regras que são nossas: sem Aura Burst, vida fixa, cápsulas fora |
+| `runtime/balance.c` | as regras que são nossas (com `burst.h` e `comp.h`): Aura Burst, vida fixa, cápsulas fora |
 | `runtime/replay.[ch]` | grava e lê os replays |
 | `runtime/netses.c`, `thor/netses.h` | a sessão com o servidor: conta, perfil, ranking, amigos, lobbies, chat |
 | `runtime/netplay.c`, `thor/netplay.h` | conexão da partida, troca de controles, votação, espectador, queda e volta, divergência |
@@ -103,13 +103,15 @@ jogos conhecem a votação; quem assiste e os replays veem a mesma.
 
 ## Regras da luta
 
-- **L2 (Aura Burst) não existe**, em nenhum modo, nem para a CPU, e o botão nem sai do jogo durante uma luta online. No jogo ele é um passo da árvore de golpes do lutador
-  (marca `0x4000`); a pergunta "este passo pode?" (`0x200e40`) responde sempre não para ele.
-- **Toda partida online tem 5 barras de vida** para os dois. A linha Health Bars some da seleção de personagens e as
-  cápsulas verdes de vida (108 a 112, de +500 a +4000) são retiradas ao preparar a luta.
-- **Ranqueada não tem cápsulas amarelas** (tipo 1 na tabela do jogo, em `0x473b40`): saem no mesmo momento.
-- As listas vêm da tabela do próprio jogo, e a troca é feita igual nos dois jogos e em quem assiste. Fora do online só
-  o L2 muda.
+- **As mesmas regras em toda luta online**, casual ou ranqueada (`runtime/comp.h`): as de campeonato. A mecânica é a do disco.
+- **Sem L2 (Aura Burst).** Fora do online, a História tem o original e o Versus e o treino, o que estiver em Configurações
+  (`runtime/burst.h`: Clássico, Novo ou Desligado). Ele é um passo da árvore de golpes do lutador (marca `0x4000`).
+- **5 barras de vida** para os dois. A linha Health Bars some da seleção de personagens.
+- **Sem cápsulas**: as seis de cada lutador (equipamento, itens e vida; tabela do jogo em `0x473b40`) são retiradas ao
+  preparar a luta. Golpes especiais e transformações não são cápsulas dessas e continuam.
+- **Sem o palco World Tournament** no voto nem no sorteio (`runtime/stagevote.c`).
+- A troca é feita igual nos dois jogos e em quem assiste. As regras têm um número (`RULES` em `runtime/netplay.c`): suba-o a cada
+  mudança que uma luta mostraria. Entre jogos de números diferentes valem as do disco.
 
 ## Replays
 
@@ -315,6 +317,8 @@ lançamento.
 - `LATEST`, sem conta, responde `LATEST 1.8 1` (1: só essa joga online).
 - Com uma versão mais nova publicada, a antiga ouve `ERR VERSION`: não entra em fila, sala, lobby nem plateia. Quem está numa luta termina,
   e o save da conta continua sendo lido e gravado.
+- O launcher baixa o `.exe` novo do GitHub, confere o SHA-256 que o GitHub informa e troca a pasta; se algo falhar, volta ao que era. No
+  Android, o instalador faz o mesmo com o `.apk` e refaz o jogo (`android/java/.../Update.java`).
 - No jogo, a tela "Nova versão disponível" abre no menu principal uma vez e sempre que se escolhe ONLINE. O launcher mostra uma faixa, e o do
   Android, um botão.
 - O dono pode desligar a exigência no app: Ajustes do jogo, "Só a versão mais nova joga online" (`versao.exigir` no `config.json`).

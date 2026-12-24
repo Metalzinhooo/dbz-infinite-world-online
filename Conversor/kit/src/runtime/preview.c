@@ -426,7 +426,7 @@ static int rig_pose(Rig *r, float frame) {
     p->side = 0, p->chr = chr, p->costume = 0, p->form = form, p->seq = 1;
     pose_end(d);
     if (!take(0)) goto out;
-    s_side = 0, s_matched = 1, s_passes[0].cloth.n = 0, s_passes[0].narm = 0;
+    s_side = 0, s_matched = 1, s_passes[0].cloth.n = 0;
     for (uint32_t i = 0; i < nb; i++) {                    /* the skin, into the packets */
         const uint32_t ms = w32(d + g + bt + 80 * i + 52);
         if (!ms || !in(g + ms, 16) || !w32(d + g + ms + 8)) continue;

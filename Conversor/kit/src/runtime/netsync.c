@@ -16,6 +16,7 @@
 #define GPA(o) ((IW_GP - (o)) & (IW_RAM_SIZE - 1u))
 void __real_F_0014cff0(CPU *restrict c, uint8_t *restrict m);
 void __real_F_001425f0(CPU *restrict c, uint8_t *restrict m);
+void __real_F_00142710(CPU *restrict c, uint8_t *restrict m);
 void F_00156438(CPU *restrict c, uint8_t *restrict m);      /* ADXF_GetStat(handle) */
 void F_001544c8(CPU *restrict c, uint8_t *restrict m);      /* ADXF_GetPtStat(partition) */
 void F_00159298(CPU *restrict c, uint8_t *restrict m);      /* ADXM_ExecMain() */
@@ -43,13 +44,35 @@ void __wrap_F_0014cff0(CPU *restrict c, uint8_t *restrict m) {
     __real_F_0014cff0(c, m);
 }
 
-/* the end of a step: the wait for its blank, then its time (blanks gone by * gp - 0x7614's length of one) */
-void __wrap_F_001425f0(CPU *restrict c, uint8_t *restrict m) {
-    __real_F_001425f0(c, m);
-    if (!netplay_active()) return;
+/* the end of a step: the wait for its blank, then its time (blanks gone by * gp - 0x7614's length of one). 0x142710 is
+ * the one the game's main loop calls (0x1498d0); 0x1425f0, the same, only while the game starts. */
+#ifdef IW_PC_DEBUG
+int lab_on(void);
+#else
+#define lab_on() 0
+#endif
+static void even_time(uint8_t *m) {
+    if (!netplay_active() && !lab_on()) return;
     float one, t;
     memcpy(&one, m + GPA(0x7614), 4);
     t = (float)(rd32(m, GPA(0x761c)) + 1) * one;
     memcpy(m + GPA(0x7610), &t, 4);
 }
+void __wrap_F_001425f0(CPU *restrict c, uint8_t *restrict m) { __real_F_001425f0(c, m); even_time(m); }
+void __wrap_F_00142710(CPU *restrict c, uint8_t *restrict m) { __real_F_00142710(c, m); even_time(m); }
+
+/* The game's save, made and read back also on the way into a match, is scrambled by the fight's own random numbers
+ * (F_00127ca0, gp - 0x7fe8), as many as what is in it asks for: each player's save left another number behind, and the
+ * two games parted at the first thing left to chance. In a match the save leaves the number as it found it. */
+#define SAVE_KEEPS_CHANCE(at) \
+    void __real_F_##at(CPU *restrict c, uint8_t *restrict m); \
+    void __wrap_F_##at(CPU *restrict c, uint8_t *restrict m) { \
+        const int32_t was = rd32(m, GPA(0x7fe8)); \
+        __real_F_##at(c, m); \
+        if (netplay_active()) memcpy(m + GPA(0x7fe8), &was, 4); \
+    }
+SAVE_KEEPS_CHANCE(002ace00)
+SAVE_KEEPS_CHANCE(002acf40)
+SAVE_KEEPS_CHANCE(002ad260)
+SAVE_KEEPS_CHANCE(002acc10)
 #endif

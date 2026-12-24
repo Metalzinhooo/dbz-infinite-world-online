@@ -52,9 +52,13 @@ LIGAÇÃO DIRETA: os controles vão direto de um jogador ao outro, para a luta n
 travar. O jogo do adversário recebe o seu endereço IP. Para desligar:
 CONFIGURAÇÕES > ONLINE.
 
-REGRAS: o poder do L2 (Aura Burst) foi removido do jogo inteiro. Online
-todos têm 5 barras de vida, sem cápsulas verdes de vida; na ranqueada
-também não há cápsulas amarelas.
+REGRAS: toda luta online, casual ou ranqueada, tem as mesmas regras, as de
+campeonato: 5 barras de vida, sem itens nem cápsulas de equipamento, sem o
+poder do L2 (Aura Burst) e sem o palco World Tournament. Na História o L2 é o
+original; no Versus e no treino você escolhe em CONFIGURAÇÕES (F1).
+
+ATUALIZAÇÃO: quando sai uma versão nova, clique em "Atualizar agora" no
+launcher ou no app. Saves, conta e configurações continuam.
 
 Online todos lutam com o mesmo progresso padrão e todos os lutadores: o seu
 save não conta e não muda. Na seleção você não vê nem ouve o que o oponente escolhe. Depois da luta

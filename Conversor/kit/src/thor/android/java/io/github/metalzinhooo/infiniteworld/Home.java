@@ -106,7 +106,7 @@ final class Home extends FrameLayout {
         TextView go = k.button(disc ? "JOGAR" : "ESCOLHER O .ISO", true, disc ? a::go : a::pick);
         go.setTextSize(22);
         b.addView(go, k.at(0, k.px(62), 1, 16, 0));
-        b.addView(old ? k.button("Atualizar", false, a::news) : k.button("Editar bot\u00f5es", false, a::edit), k.at(-2, k.px(62), 0, 10, 0));
+        b.addView(old ? k.button("Atualizar", false, a::update) : k.button("Editar bot\u00f5es", false, a::edit), k.at(-2, k.px(62), 0, 10, 0));
         l.addView(b, k.at(-1, -2, 0, 0, 0));
         l.addView(new View(a), k.at(1, 0, 1, 0, 0));
         LinearLayout s = k.box(true);
@@ -175,7 +175,7 @@ final class Home extends FrameLayout {
             k.row("Seu .iso", a.discName(), k.button(a.hasDisc() ? "Trocar" : "Escolher", false, a::pick)),
             k.row("Saves e replays", many(a.count("mc0"), "save", "saves") + " e " + many(a.count("replays"), "replay", "replays") + ". Desinstalar o app apaga tudo isso.", k.button("Onde ficam", false, () -> a.tell("Pasta dos dados", a.data().getPath() + "\n\nPelo cabo USB, o PC abre essa pasta: copie mc0 (saves) e replays para guardar."))),
             k.row("Conta", a.account().equals("nenhuma") ? "Voc\u00ea entra ou cria uma dentro do jogo." : a.account() + ". Para sair dela: no jogo, ONLINE, PLAYER PROFILE, LOG OUT.", null),
-            k.row("Novas vers\u00f5es", "Vers\u00e3o " + a.version() + ". Atualize por onde instalou: o instalador do celular ou o launcher do PC.", k.button("Ver no GitHub", false, a::news))), k.at(-1, -2, 0, 0, 7));
+            k.row("Novas vers\u00f5es", "Vers\u00e3o " + a.version() + (a.wanted.isEmpty() ? "." : ". Saiu a " + a.wanted + "."), a.wanted.isEmpty() ? k.button("Ver no GitHub", false, a::page) : k.button("Atualizar", true, a::update))), k.at(-1, -2, 0, 0, 7));
         return l;
     }
 }

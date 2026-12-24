@@ -17,6 +17,7 @@ __pycache__/
 /_*
 logs/
 /capturas/
+/atualizacao/
 /estado.json
 /launcher-error.txt
 /backups/

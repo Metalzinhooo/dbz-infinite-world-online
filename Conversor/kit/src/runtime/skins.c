@@ -117,7 +117,12 @@ uint32_t skin_variant(uint64_t hash, uint32_t v) {
         const uint32_t his = v & 0x1FFF, other = skin_side_look[v & SK_GUESS_1 ? 1 : 0], w = his ? skin_variant(hash, his) : 0;
         return w ? w : other ? skin_variant(hash, other) : 0;
     }
-    if (v & SK_PALETTE) return v;
+    if (v & SK_PALETTE) {
+        /* (on Goku's own suits not the toon ramp, whose pass goes by with the pieces' look too: it is what shades them) */
+        if ((v >> 4 & 255) != SKIN_ASTRONAUT && (v >> 4 & 255) != SKIN_DEMON) return v;
+        for (const Cloth *c = k_goku; hash && c->hash; c++) if (c->hash == hash) return v;
+        return 0;
+    }
     if ((v >> 4 & 255) >= SK_DEMONS) return hash && demon_cloth(pack_look((int)(v >> 4 & 255)) % DEMONS, hash) ? v : 0;
     if ((v >> 4 & 255) >= SKIN_RANGER && skin_chr((int)(v >> 4 & 255)) != CHR_GOKU) return hash && wild_cloth((int)(v >> 4 & 255), hash) ? v : 0;
     for (const Cloth *c = k_goku; hash && c->hash; c++)
@@ -287,7 +292,7 @@ static void palette(int skin, int form, const Look *l, uint32_t *px, uint32_t w,
             uint32_t c;
             if (v < .25f) {
                 const uint32_t k = (uint32_t)(u * 8) + 8 * (uint32_t)(v * 8);
-                c = k10[k < SK_SOLIDS ? k : 0];
+                c = !casual && k == SK_SHADE ? mix(k10[SK_MAIN], 0x181420, .24f) : !casual && k == SK_FOLD ? mix(k10[SK_MAIN], 0x100c14, .82f) : k10[k < SK_SOLIDS ? k : 0];
             } else if (casual)
                 c = skin == SKIN_RANGER ? fox_drawn(k10, u, v) : skin > SKIN_RANGER ? robes_drawn(skin - SKIN_MONK, k10, u, v) : casual_drawn(k10, skin == SKIN_POSTBOY, u, v);
             else

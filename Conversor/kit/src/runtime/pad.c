@@ -12,6 +12,13 @@
 #define HLE(name) void name(CPU *restrict c, uint8_t *restrict m)
 
 static int s_pressure;
+#ifdef IW_PC_DEBUG
+int lab_on(void);                       /* (lab.h, the test bench) */
+uint32_t lab_pad(int port, int run);
+#else
+#define lab_on() 0
+#define lab_pad(p, r) 0u
+#endif
 void plat_rumble(int small, int large);    /* (the app) */
 
 HLE(hle_scePadInit) { (void)m; set_ret(c, 1); }
@@ -75,7 +82,7 @@ static int fight_runs(int *paused) {
 /* scePadGetState: 6 = stable, 0 = disconnected */
 HLE(hle_scePadGetState) {
     (void)m;
-    set_ret(c, (A1 == 0 && (A0 == 0 || (A0 == 1 && (netplay_active() || np_left())))) ? 6 : 0);
+    set_ret(c, (A1 == 0 && (A0 == 0 || (A0 == 1 && (netplay_active() || np_left() || lab_on())))) ? 6 : 0);
 }
 HLE(hle_scePadGetReqState) { (void)m; set_ret(c, 0); }
 HLE(hle_scePadSetReqState) { (void)m; set_ret(c, 0); }
@@ -86,7 +93,7 @@ HLE(hle_scePadRead) {
     (void)m;
     int port = (int)A0;
     uint8_t *p = gptr(A2);
-    if (!p || A1 != 0 || (port != 0 && !(port == 1 && (netplay_active() || np_left())))) {
+    if (!p || A1 != 0 || (port != 0 && !(port == 1 && (netplay_active() || np_left() || lab_on())))) {
         if (p) {   /* no controller there: a failed read, and nothing pressed (the buttons are active low: all zeros
                       would be every button held, the guard and the ki charge with them, for a game that reads it) */
             memset(p, 0, 32);
@@ -107,6 +114,7 @@ HLE(hle_scePadRead) {
         b = port == 0 ? plat_pad_buttons() : 0;   /* active high, PS2 bit order */
         if (port == 0) plat_pad_sticks(sticks);
         else memset(sticks, 0x80, 4);
+        if (lab_on()) { int paused, run = fight_runs(&paused); if (run) b = lab_pad(port, !paused); }
         if (port == 0 && np_left()) {                /* the other player is gone: START, until the fight waits */
             int paused, run = fight_runs(&paused);
             if (rematch_up()) b = 0;                                      /* (rematch.c takes the way out) */

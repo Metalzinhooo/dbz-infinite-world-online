@@ -18,6 +18,10 @@ void ui_corner(int lit);                     /* (the game's thread) each step of
 int ui_corner_on(void);
 void ui_corner_go(void);
 int ui_corner_mouse(float x, float y, int hit);      /* the pointer, 0 to 1 over the whole picture; 1: it is on it */
+/* the languages' flags in the corner of the menu that asks who plays */
+void ui_flags(void);                         /* (the game's thread) each step of that menu */
+int ui_flags_pad(int key);                   /* ... a press, UK_*: 0 not theirs, 1 moved, 2 chosen, 3 back */
+int ui_flags_lit(void);                      /* the pad is on them */
 int ui_shown(void);                          /* a screen, or that button: ui_pixels is to be drawn */
 uint32_t ui_pad(uint32_t buttons);           /* (the game's thread) what is left of the pad for the game */
 int ui_typing(void);                         /* a text is being written: the keyboard is the screen's */
@@ -53,5 +57,6 @@ int plat_pad_kind(void);                     /* PK_*, -1 none connected */
 const char *plat_key_name(int scancode);
 void plat_restart(void);                     /* the game closed and opened again */
 void plat_open_url(const char *url);          /* in the browser, or the app it belongs to */
+int plat_update(int go);                       /* can the launcher bring the new version (0 no)? go: it is asked to, and the game ends */
 int plat_can(int what);                      /* 1 a window (size, full screen), 2 a keyboard's keys, 3 restart, 4 controllers' buttons */
 #endif

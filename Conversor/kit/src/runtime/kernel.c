@@ -1554,6 +1554,16 @@ static int evb_on(void) {
     extern volatile uint32_t g_ab_mask;
     return s_evb && !(g_ab_mask & 2048u);
 }
+#ifdef IW_PC_DEBUG
+/* (the test build, IW_FAST=n: so many times the console's pace, for the bench of lab.h) */
+static unsigned test_speed(void) {
+    static unsigned n;
+    if (!n) { const char *e = getenv("IW_FAST"); n = e && atoi(e) > 0 ? (unsigned)atoi(e) : 1u; }
+    return n;
+}
+#else
+#define test_speed() 1u
+#endif
 
 /* ---- the decimation's clock (tasks.c): in a fight, the game's steps against 60 a second. A step the game starts
    behind it leaves its draw tasks out, and the vertical blank that ends a step the game is behind for comes as soon
@@ -1574,7 +1584,7 @@ int kernel_dec_step_start(int active) {
         s_dec_was = 0;
         return 0;
     }
-    const double period = IW_NTSC ? 16683.0 : 20000.0;
+    const double period = (IW_NTSC ? 16683.0 : 20000.0) / test_speed();
     uint64_t now = rt_now_us();
     if (s_dec_cap < 0) {
         const char *e = getenv("IW_DECIMATE_CAP");
@@ -1600,7 +1610,7 @@ int kernel_dec_step_start(int active) {
 }
 /* the step just begun: when it was due on the decimation's clock (gs_gles.c's pace), 0 outside it */
 uint64_t kernel_dec_nominal_us(void) {
-    const double period = IW_NTSC ? 16683.0 : 20000.0;
+    const double period = (IW_NTSC ? 16683.0 : 20000.0) / test_speed();
     if (!s_dec_was || !s_dec_steps)
         return 0;
     return s_dec_t0 + (uint64_t)((double)(s_dec_steps - 1) * period);
@@ -1608,7 +1618,7 @@ uint64_t kernel_dec_nominal_us(void) {
 static int s_dec_why;   /* (dec_flip_due's: 0 the step late, 1 early for a step to be drawn, 2 the game ahead) */
 extern int dec_draw_ready(void);
 static int dec_flip_due(uint64_t now) {   /* the step just done is late: its blank now */
-    const double period = IW_NTSC ? 16683.0 : 20000.0;
+    const double period = (IW_NTSC ? 16683.0 : 20000.0) / test_speed();
     if (!s_dec_was || !g_dec_active)
         return 0;
     uint64_t due = s_dec_t0 + (uint64_t)((double)s_dec_steps * period);
@@ -1640,7 +1650,7 @@ static int dec_flip_due(uint64_t now) {   /* the step just done is late: its bla
 /* the timer thread: VBLANK start / end at the video rate (59.94 Hz NTSC, 50 Hz PAL), alarms; runs handlers when the EE is idle */
 static void timer_thread(void *arg) {
     (void)arg;
-    const uint64_t period = IW_NTSC ? 16683 : 20000;
+    const uint64_t period = (IW_NTSC ? 16683u : 20000u) / test_speed();
     uint64_t next = rt_now_us() + period;
     int phase = 0;
     for (;;) {

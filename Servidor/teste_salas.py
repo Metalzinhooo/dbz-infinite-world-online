@@ -18,6 +18,7 @@ import unittest
 
 import banco
 import comandos
+from types import SimpleNamespace
 import controle
 import decisao
 import painel
@@ -2032,6 +2033,15 @@ class Painel(Base):
         await self.gone(x.mid)
         await asyncio.sleep(.1)
         self.assertEqual([(r['name'], r['bad']) for r in (await self.ok('commands'))['rows']], [('ANA', {'suspeito': 1})])
+
+    async def test_jogo_fora_das_regras(self):
+        cheat, *rivals = [SimpleNamespace(pid=self.s.bank.create(n, '')) for n in ('ZED', 'ANA', 'BIA', 'CID', 'DAN')]
+        for i, r in enumerate(rivals):
+            self.s.watch.parted(SimpleNamespace(mid='R%d' % i, players=[cheat, r]), 0)
+            await asyncio.sleep(1.2)
+            flagged = self.s.bank.one("SELECT COUNT(*) FROM inputs WHERE player=? AND bad LIKE '%regras%'", cheat.pid)[0]
+            self.assertEqual((flagged, self.s.bank.player(cheat.pid)['banned']), (max(0, i - 1), int(i == 3)))
+        self.assertEqual(self.s.bank.one("SELECT COUNT(*) FROM inputs WHERE player=?", rivals[0].pid)[0], 0)
 
     def test_leitura(self):
         def read(steps):

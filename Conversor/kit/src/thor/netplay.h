@@ -7,7 +7,7 @@ enum { NP_IDLE, NP_HOSTING, NP_JOINING, NP_CONNECTED, NP_PLAYING, NP_FAILED, NP_
 #define NP_PORT 7777
 #define NP_NAME 12            /* a player's name, its end included */
 #define NP_ROOMS 32
-#define GAME_VERSION "1.7.1"    /* this game's, as VERSION in launcher.py */
+#define GAME_VERSION "1.8"    /* this game's, as VERSION in launcher.py */
 void np_look_latest(void);                /* asks the server now and then which version is the newest */
 const char *np_latest(void);              /* the one that is out and newer than this, "": none that is known */
 int np_must_update(void);                 /* ... and the server takes only that one */
@@ -40,6 +40,7 @@ int np_watchers(void);
 int np_by_server(void);      /* the match goes by the server */
 int np_one_fight(void);                                  /* the match is a single fight: after it, the main menu */
 int np_is_ranked(void);
+int np_comp(void);                                       /* the rules of ours in this match: 0 none, 1 the mod's (not in use), 2 a tournament's */
 #define ONLINE_BARS 5                                    /* the health every fighter has in a match (runtime/balance.c, secret.c) */
 int np_leaving(void);
 uint32_t np_leave_buttons(int menu);

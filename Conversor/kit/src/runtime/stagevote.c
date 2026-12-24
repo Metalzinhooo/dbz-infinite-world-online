@@ -49,6 +49,8 @@ static struct {
 void sv_reset(void) { sv.phase = OFF; }
 
 /* the wheel's task: its function, and its work */
+/* with a tournament's rules, not the World Tournament's (0: one can fall out of its ring) */
+static int barred(int place) { return np_comp() == 2 && sv.stage[place] == 0; }
 static uint32_t word(uint32_t a) { uint32_t v; memcpy(&v, g_ram + (a & (IW_RAM_SIZE - 1u) & ~3u), 4); return v; }
 static uint32_t wheel(uint32_t *work) {
     uint32_t n = word(0x4acd58u);
@@ -64,7 +66,9 @@ static void begin(uint32_t work) {
     sv.n = g_ram[work + 239u];
     if (sv.n < 1 || sv.n > PLACES) return;
     for (int i = 0; i < sv.n; i++) sv.stage[i] = g_ram[work + 44u + 12u * (uint32_t)i];
-    sv.pos[0] = sv.pos[1] = g_ram[work + 238u] % sv.n;
+    int at = g_ram[work + 238u] % sv.n;
+    for (int i = 0; i < sv.n && barred(at); i++) at = (at + 1) % sv.n;
+    sv.pos[0] = sv.pos[1] = at;
     sv.last[0] = sv.last[1] = ~0u;       /* (what is held already is no press) */
     sv.phase = VOTING;
     rt_log("online: the vote for the stage begins (step %u)", np_step());
@@ -85,7 +89,7 @@ static void hear(int i, uint32_t b, const uint8_t st[4]) {
     if (press & B_CROSS) { sv.ok[i] = 1; return; }
     if (press & B_TRIANGLE) { sv.phase = GOING_BACK, sv.at = sv.t, sv.by = i; return; }
     if (sv.held[i] == 1 || (sv.held[i] > 24 && sv.held[i] % 16u == 0)) {
-        sv.pos[i] = (sv.pos[i] + (way == B_RIGHT ? 1 : sv.n - 1)) % sv.n;
+        for (int k = 0; !k || (k < sv.n && barred(sv.pos[i])); k++) sv.pos[i] = (sv.pos[i] + (way == B_RIGHT ? 1 : sv.n - 1)) % sv.n;
         sv.moved = i;
     }
 }
@@ -113,6 +117,11 @@ void sv_step(uint32_t *b0, uint8_t *s0, uint32_t *b1, uint8_t *s1, int side, uin
             sv.same = sv.pos[0] == sv.pos[1];
             sv.by = sv.same ? 0 : (int)(lot >> 23 & 1);
             sv.won = sv.pos[sv.by];
+            if (np_comp() == 2 && sv.stage[sv.won] == PLACES - 1) {      /* ("any": drawn here, as the game could draw the barred one) */
+                int can[PLACES], n = 0;
+                for (int i = 0; i < sv.n; i++) if (sv.stage[i] != PLACES - 1 && !barred(i)) can[n++] = i;
+                if (n) sv.won = can[(lot >> 8 & 0x7FFFu) % (uint32_t)n];
+            }
             sv.ok[0] = sv.ok[1] = 1;
             sv.phase = SHOWING, sv.at = sv.t;
             rt_log("online: the votes for the stage: %d and %d: %d (step %u)", sv.stage[sv.pos[0]], sv.stage[sv.pos[1]], sv.stage[sv.won], step);

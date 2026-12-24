@@ -10,6 +10,8 @@ todo tamanho de letra passam por ela, e todo texto que pode crescer é medido an
 import argparse
 import base64
 import ctypes
+import hashlib
+import http.client
 import json
 import math
 import operator
@@ -47,6 +49,9 @@ CONFIG = os.path.join(LAUNCH, 'config.json')
 LOGS = os.path.join(LAUNCH, 'logs')
 BACKUPS = os.path.join(LAUNCH, 'backups')
 SAVES = os.path.join(JOGO, 'mc0')                    # (o cartão de memória: runtime/mc.c)
+UPDATE = os.path.join(LAUNCH, 'atualizacao')           # (o .exe da versão nova, enquanto baixa e instala)
+ASKED = os.path.join(JOGO, 'atualizar.txt')            # (o jogo deixa quando a pessoa pede a atualização no aviso dele: runtime/ui.c)
+MARK = os.path.join(LAUNCH, 'Conversor', 'instalado.txt')      # (o .exe único deixa: só uma pasta feita por ele se atualiza sozinha)
 MENU_PIC = os.path.join(JOGO, 'menu.bmp')             # (a foto do menu principal, que o jogo guarda: thor/app_sdl.c)
 FONT_BIN = os.path.join(LAUNCH, 'Conversor', 'kit', 'src', 'thor', 'font.bin')
 SETTINGS = os.path.join(JOGO, 'settings.txt')        # (runtime/ux.c: o jogo lê ao abrir e grava no menu HACKS)
@@ -676,7 +681,7 @@ PROTO = 6                    # NP_VERSION em runtime/netplay.c: o jogo e o servi
 KIT = os.path.join(LAUNCH, 'Conversor', 'kit')     # o pacote do PC vem sem kit/android; o do Android, sem kit/win
 FAZ_APK = os.path.isfile(os.path.join(KIT, 'android', 'infinite-world.apk'))
 SO_APK = FAZ_APK and not os.path.isdir(os.path.join(KIT, 'win'))
-VERSION = '1.7.1'          # a desta cópia (GAME_VERSION em thor/netplay.h é a mesma); as publicadas são as tags do GitHub
+VERSION = '1.8'          # a desta cópia (GAME_VERSION em thor/netplay.h é a mesma); as publicadas são as tags do GitHub
 REPO = 'Metalzinhooo/dbz-infinite-world-online'
 REGIONS = (('', '—'), ('SA', 'SA'), ('NA', 'NA'), ('EU', 'EU'), ('AF', 'AF'), ('AS', 'AS'), ('OC', 'OC'))
 
@@ -723,18 +728,125 @@ def ask_server(s):
     return dict(zip(('proto', 'oldest', 'players', 'rooms', 'lobbies', 'matches', 'season', 'end'), map(int, m.groups())), ms=ms)
 
 
+def parts(v):
+    return [int(n) for n in re.findall(r'\d+', v)]
+
+
+def whats_new(body):
+    """O texto da publicação -> (o resumo do título, até 4 novidades), sem a formatação da página"""
+    def plain(t):
+        t = re.sub(r'!\[[^\]]*\]\([^)]*\)', '', t)
+        return re.sub(r'\s+', ' ', re.sub(r'[*`]|<[^>]+>', '', re.sub(r'\[([^\]]*)\]\([^)]*\)', r'\1', t))).strip(' .')
+    body = re.sub(r'```.*?```', '', body or '', flags=re.S)
+    lines = [l.strip() for l in body.splitlines()]
+    first = plain(next((l for l in lines if l and not l.startswith(('#', '!'))), ''))
+    items, on = [], False
+    for l in lines:
+        if l.startswith('#'):
+            on = bool(re.search(r'nov|mud|corrig|melhor', l, re.I))
+        elif on and re.match(r'[-*] ', l):
+            items.append(plain(l[2:]))
+        elif on and l.startswith('|') and not re.match(r'^[|:\- ]+$', l):
+            items.append(plain([c for c in l.strip('|').split('|') if c.strip()][-1]) if l.strip('| ') else '')
+            if len(items) == 1 and re.match(r'Na \d', items[0]):      # (o cabeçalho de uma tabela antes/depois)
+                items.pop()
+    return (first.split(': ', 1)[1] if re.match(r'.{0,60}v?\d+\.\d+[\d.]*: ', first) else ''), [i for i in items if i][:4]
+
+
 def newer_release():
-    """A versão publicada mais nova que esta, ou None; ValueError com o motivo"""
+    """A versão publicada mais nova que esta -> {v, url, size, sha, title, items}, ou None; ValueError com o motivo"""
     try:
         q = urllib.request.Request('https://api.github.com/repos/%s/releases/latest' % REPO, headers={'User-Agent': 'InfiniteWorld'})
         with urllib.request.urlopen(q, timeout=8) as f:
-            tag = str(json.loads(f.read(1 << 20))['tag_name']).lstrip('v')
-    except (OSError, ValueError, KeyError, TypeError):
+            d = json.loads(f.read(1 << 20))
+        tag = str(d['tag_name']).lstrip('v')
+        if parts(tag) <= parts(VERSION) or not re.fullmatch(r'[\d.]{1,15}', tag):
+            return None
+        up = {'v': tag, 'url': '', 'size': 0, 'sha': ''}
+        up['title'], up['items'] = whats_new(d.get('body'))
+        for a in d.get('assets') or ():
+            url, sha = str(a.get('browser_download_url')), str(a.get('digest') or '')
+            if url.endswith('-windows-x64.exe') and url.startswith('https://github.com/%s/releases/download/' % REPO) and re.fullmatch('sha256:[0-9a-f]{64}', sha):
+                up.update(url=url, size=int(a['size']), sha=sha[7:])
+        return up
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
         raise ValueError('Não consegui ver as versões no GitHub agora.') from None
 
-    def parts(v):
-        return [int(n) for n in re.findall(r'\d+', v)]
-    return tag if parts(tag) > parts(VERSION) else None
+
+class Stopped(Exception):
+    pass
+
+
+def fetch(up, tell, stop):
+    """Baixa a versão nova, continuando de onde parou, e confere o SHA-256 -> o arquivo; ValueError com o motivo"""
+    to = os.path.join(UPDATE, 'DBZ-Infinite-World-Online-v%s-windows-x64.exe' % up['v'])
+    part, tries = to + '.parte', 0
+
+    def size():
+        return os.path.getsize(part) if os.path.isfile(part) else 0
+
+    def good(p):
+        h = hashlib.sha256()
+        with open(p, 'rb') as f:
+            while b := f.read(1 << 20):
+                h.update(b)
+        return h.hexdigest() == up['sha']
+    try:
+        os.makedirs(UPDATE, exist_ok=True)
+        if os.path.isfile(to) and good(to):
+            return to
+        if size() > up['size']:
+            os.remove(part)
+    except OSError as e:
+        raise ValueError('Não consegui gravar na pasta do launcher: %s.' % (e.strerror or e)) from None
+    while (have := size()) < up['size']:
+        try:
+            q = urllib.request.Request(up['url'], headers=dict({'User-Agent': 'InfiniteWorld'}, **({'Range': 'bytes=%d-' % have} if have else {})))
+            with urllib.request.urlopen(q, timeout=20) as f:
+                have = have if f.status == 206 else 0
+                try:
+                    out = open(part, 'ab' if have else 'wb')
+                except OSError as e:
+                    raise ValueError('Não consegui gravar na pasta do launcher: %s.' % (e.strerror or e)) from None
+                with out:
+                    while have < up['size'] and (b := f.read(1 << 17)):
+                        if stop.is_set():
+                            raise Stopped
+                        try:
+                            out.write(b)
+                            out.flush()
+                        except OSError as e:
+                            raise ValueError('Não consegui gravar a atualização: %s. Veja se há espaço no disco.' % (e.strerror or e)) from None
+                        have, tries = have + len(b), 0
+                        tell(have)
+        except (OSError, http.client.HTTPException):
+            pass
+        if have < up['size']:                 # (a internet caiu: tenta de novo, do ponto em que estava)
+            tries += 1
+            if tries > 5:
+                raise ValueError('A internet caiu durante o download. O que já baixou ficou guardado: tente de novo.')
+            if stop.wait(min(tries, 3)):
+                raise Stopped
+    try:
+        if not good(part):
+            os.remove(part)
+            raise ValueError('O arquivo chegou com defeito e foi apagado. Nada mudou aqui: tente de novo.')
+        os.replace(part, to)
+    except OSError as e:
+        raise ValueError('Não consegui guardar a atualização: %s.' % (e.strerror or e)) from None
+    return to
+
+
+def tidy_update():
+    """O que uma atualização já feita deixou"""
+    try:
+        for f in os.listdir(UPDATE):
+            m = re.fullmatch(r'DBZ-Infinite-World-Online-v([\d.]+)-windows-x64\.exe(\.parte)?', f)
+            if m and parts(m[1]) <= parts(VERSION):
+                os.remove(os.path.join(UPDATE, f))
+        os.rmdir(UPDATE)
+    except OSError:
+        pass
 
 
 class Spot:
@@ -804,7 +916,8 @@ class App:
         self.uid, self.tab = 0, 'jogo'
         self.proc, self.played, self.came_back = None, 0, True
         self.toast_job, self.toast_pic = None, None
-        self.new = None                  # a versão mais nova que esta, quando há
+        self.new, self.up = None, None   # a versão mais nova que esta, quando há, e o que se sabe dela
+        self.load, self.pop, self.strip_id = {'state': 'idle'}, None, None      # o download dela; a janela dela; o texto da faixa
 
         self.canvas = Board(root, width=w, height=h, bg=BG, highlightthickness=0, bd=0)
         self.canvas.pack(fill='both', expand=True)
@@ -823,6 +936,8 @@ class App:
         self.listen()
         self.watch()
         self.root.after(1500, self.look_update)
+        self.root.after(400, self.after_update)
+        self.root.after(8000, tidy_update)
 
     # ---- medidas e desenho
     def px(self, v):
@@ -1303,9 +1418,104 @@ class App:
     def update_strip(self, y):
         """Há uma versão nova: a faixa fica até a pessoa trocar. Devolve onde acaba"""
         self.put(X0, y, self.box_pic(CW, 46, 10, '#FF8A34', '#D8480C', '#FFD27A', 2))
-        self.txt(X0 + 20, y + 23, 'Saiu a versão %s. Atualize para jogar online.' % self.new, 'bb', '#FFFFFF', 'w', w=CW - 260)
-        self.button(X1 - 176, y + 6, 'Baixar a ' + self.new, self.open_releases, w=168, h=34)
+        self.strip_id = self.txt(X0 + 20, y + 23, self.strip_text(), 'bb', '#FFFFFF', 'w', w=CW - 260)
+        self.button(X1 - 176, y + 6, {'down': 'Ver download', 'ready': 'Instalar'}.get(self.load['state'], 'Atualizar'), self.open_update, w=168, h=34)
         return y + 46
+
+    def strip_text(self):
+        return {'down': 'Baixando a versão %s: %d%%' % (self.new, self.load.get('got', 0) * 100 // max(1, (self.up or {}).get('size', 0))),
+                'ready': 'A versão %s está baixada e pronta para instalar.' % self.new}.get(self.load['state'], 'Saiu a versão %s. Atualize para jogar online.' % self.new)
+
+    # ---- a atualização
+    def open_update(self):
+        """A janela da versão nova. Uma pasta que não veio do .exe único (ou o pacote do Android) só tem a página para baixar"""
+        if SO_APK or not (self.up and self.up['url']) or not os.path.isfile(MARK):
+            self.open_releases()
+        elif not self.pop:
+            self.pop = UpdateWindow(self)
+
+    def load_changed(self):
+        if self.pop:
+            self.pop.draw()
+        if self.page_name == 'jogo' and not self.busy:
+            self.show('jogo')
+
+    def start_load(self):
+        if self.load['state'] == 'down':
+            return
+        up, stop = self.up, threading.Event()
+        self.load = load = {'state': 'down', 'got': 0, 'stop': stop, 'seen': []}
+
+        def tell(n):
+            load['got'] = n
+        self.work(lambda: fetch(up, tell, stop), lambda p: self.load_done(load, p), lambda e: self.load_failed(load, e))
+        self.load_changed()
+        self.load_tick(load)
+
+    def load_tick(self, load):
+        """O andamento, quatro vezes por segundo"""
+        if self.load is not load or load['state'] != 'down':
+            return
+        now = time.time()
+        load['seen'] = [s for s in load['seen'] if now - s[0] < 6] + [(now, load['got'])]
+        if self.pop:
+            self.pop.progress()
+        if self.page_name == 'jogo' and not self.busy and self.strip_id:
+            self.set_text(self.strip_id, self.strip_text())
+        self.root.after(250, lambda: self.load_tick(load))
+
+    def load_done(self, load, path):
+        load.update(state='ready', path=path)
+        if self.pop and not self.busy and not game_running():      # (a pessoa está olhando: segue direto)
+            self.pop.draw()
+            self.root.after(900, lambda: self.pop and self.install())
+        else:
+            self.load_changed()
+            if not self.busy:
+                self.open_update()
+
+    def load_failed(self, load, e):
+        load.update(state='idle' if isinstance(e, Stopped) else 'error', error=str(e))
+        self.load_changed()
+        if load['state'] == 'error' and not self.pop:
+            self.toast('A atualização parou. Clique em Atualizar para continuar.', RED)
+
+    def install(self):
+        """Passa a vez ao .exe da versão nova: ele espera este launcher fechar, troca os arquivos e o abre de novo"""
+        if self.load['state'] != 'ready':
+            return
+        if self.busy or game_running():
+            self.load['note'] = 'Espere o jogo terminar de compilar.' if self.busy else 'Feche o jogo primeiro e clique em Instalar.'
+            self.load_changed()
+            return
+        self.state['atualizando'] = self.new
+        save_json(STATE, self.state)
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('_PYI', '_MEI', 'TCL_', 'TK_'))}
+        try:
+            subprocess.Popen([self.load['path'], '--atualizar', LAUNCH, str(os.getpid())], cwd=os.environ.get('SystemRoot') or None, env=env)
+        except OSError as e:
+            self.state.pop('atualizando', None)
+            save_json(STATE, self.state)
+            self.load.update(state='error', error='O Windows não deixou abrir o instalador: %s.' % (e.strerror or e))
+            self.load_changed()
+            return
+        self.root.destroy()
+
+    def after_update(self):
+        """A primeira vez depois da troca: diz como foi e já compila o jogo na versão nova"""
+        v = self.state.pop('atualizando', None)
+        if not v:
+            return
+        save_json(STATE, self.state)
+        if parts(v) != parts(VERSION):
+            self.toast('A %s não foi instalada. Você continua na %s.' % (v, VERSION), RED)
+            return
+        iso = next(iter(self.isos()), None)
+        if iso and builder and game_ready() and not game_running():
+            self.start_build(iso)
+            self.toast('Launcher na %s. Compilando o jogo…' % VERSION)
+        else:
+            self.toast('Pronto: você está na versão %s.' % VERSION)
 
     def open_releases(self):
         os.startfile('https://github.com/%s/releases/latest' % REPO)
@@ -1371,7 +1581,8 @@ class App:
             return
         self.played = time.time()
         try:
-            self.proc = subprocess.Popen([EXE], cwd=JOGO, env=dict(os.environ, **({} if os.path.isfile(MENU_PIC) else {'IW_MENU_PHOTO': MENU_PIC})))
+            self.proc = subprocess.Popen([EXE], cwd=JOGO, env=dict(os.environ, **({} if os.path.isfile(MENU_PIC) else {'IW_MENU_PHOTO': MENU_PIC}),
+                                                                         **({} if self.cfg.get('close_on_play', False) else {'IW_LAUNCHER': '1'})))      # (IW_LAUNCHER: este launcher continua aberto)
         except Exception as e:
             messagebox.showerror('Jogo', f'Não consegui abrir o jogo: {e}')
             return
@@ -1634,12 +1845,16 @@ class App:
         if not self.busy and self.page_name == 'jogo' and next(iter(self.isos()), None) != self._last_iso_seen:
             self.show('jogo')
         self.game_over()
+        if self.up and not self.busy and os.path.isfile(ASKED):
+            self.restore()
+            self.forget_asked()
+            self.open_update()
 
     # ---- página Online
     def draw_online(self):
         if self.new:
             y = self.head('Atualize para jogar online', 'Saiu a versão %s. A sua é a %s: o servidor só aceita a mais nova.' % (self.new, VERSION))
-            self.button(X1 - 184, TOP + 14, 'Baixar a ' + self.new, self.open_releases, 'pri', w=168, h=36)
+            self.button(X1 - 184, TOP + 14, 'Atualizar', self.open_update, 'pri', w=168, h=36)
         else:
             y = self.head('Online', 'O modo ONLINE é a última opção do menu principal do jogo. Aqui ficam os seus dados.')
         o = read_kv(ONLINE)
@@ -1774,30 +1989,50 @@ class App:
         self.work(newer_release, self.found_update, lambda e: None)
         self.root.after(1800000, self.look_update)
 
-    def found_update(self, v):
-        """A versão nova fica numa faixa na página Jogo e na Online, e pergunta uma vez. Quem está atrás não entra online: quem recusa é o servidor."""
-        if v == self.new:
+    def forget_asked(self):
+        try:
+            os.remove(ASKED)
+        except OSError:
+            pass
+
+    def set_update(self, up):
+        """Guarda o que se sabe da versão nova; um download em andamento ou pronto da mesma versão continua valendo"""
+        v = up and up['v']
+        if not up:
+            self.forget_asked()
+        changed = v != self.new
+        if changed and self.load['state'] == 'down':
+            return False
+        self.new, self.up = v, up
+        if changed:
+            self.load = {'state': 'idle'}
+            if self.pop:                     # (a janela falava da outra)
+                self.pop.hide()
+        return changed
+
+    def found_update(self, up):
+        """A versão nova fica numa faixa na página Jogo e na Online, e a janela dela abre uma vez. Quem está atrás não entra online: quem recusa é o servidor."""
+        if not self.set_update(up):
             return
-        self.new = v
         if self.page_name == 'jogo' and not self.busy:
             self.show('jogo')
-        if not v or self.busy or self.state.get('avisada') == v:
+        if not up or self.busy or self.state.get('avisada') == self.new:
             return
-        self.state['avisada'] = v
+        self.state['avisada'] = self.new
         save_json(STATE, self.state)
-        if messagebox.askyesno('Atualização', 'Saiu a versão %s do launcher.\nQuem está numa versão mais antiga não consegue jogar online.\n\nAbrir a página para baixar?' % v):
-            self.open_releases()
+        if up['url'] and os.path.isfile(MARK) and not SO_APK:      # (sem ela: a faixa basta, nada de abrir o navegador sozinho)
+            self.open_update()
 
     def check_update(self):
         i, button = self.update_id, self.update_btn
         button.set(False)
 
-        def done(v):
+        def done(up):
             button.set(True)
-            self.canvas.itemconfig(i, text='Você tem a mais nova.' if not v else 'Saiu a %s. Abri a página dela.' % v, fill=GREEN if not v else HOT)
-            self.new = v
-            if v:
-                self.open_releases()
+            self.canvas.itemconfig(i, text='Você tem a mais nova.' if not up else 'Saiu a %s.' % up['v'], fill=GREEN if not up else HOT)
+            self.set_update(up)
+            if up:
+                self.open_update()
 
         def bad(e):
             button.set(True)
@@ -1936,6 +2171,164 @@ class App:
             return
         if messagebox.askyesno('Cache', 'Apagar o código traduzido e os objetos? O próximo build será completo (alguns minutos). O jogo pronto fica.'):
             self.work(builder.clear_cache, lambda _: self.toast('Cache limpo.'), lambda e: messagebox.showerror('Cache', str(e)))
+
+
+class UpdateWindow(App):
+    """A janela da versão nova, por cima do launcher escurecido, com os mesmos desenhos e botões dele. As sete esferas acendem com o download."""
+    WIDE, HIGH = 660, 508
+
+    def __init__(self, app):
+        self.app, main = app, app.root
+        self.k, self.pics, self.sizes = app.k, app.pics, app.sizes
+        self.busy, self.page_name, self.uid = False, 'update', 0
+        self.spots, self.entries, self.focus, self.default = {'bar': [], 'side': [], 'page': []}, [], None, None
+        w, h = self.px(self.WIDE), self.px(self.HIGH)
+        x, y, mw, mh = main.winfo_x(), main.winfo_y(), main.winfo_width(), main.winfo_height()
+        self.shade = tk.Toplevel(main, bg='#05080D')
+        self.root = tk.Toplevel(main, bg=BG)
+        for t, place in ((self.shade, (mw, mh, x, y)), (self.root, (w, h, x + (mw - w) // 2, y + (mh - h) // 2))):
+            t.withdraw()
+            t.overrideredirect(True)
+            t.transient(main)
+            t.geometry('%dx%d+%d+%d' % place)
+        self.shade.attributes('-alpha', .62)
+        self.canvas = Board(self.root, width=w, height=h, bg=BG, highlightthickness=0, bd=0)
+        self.canvas.pack()
+        for key, fn in (('<Tab>', lambda e: self.move_focus(1)), ('<Shift-Tab>', lambda e: self.move_focus(-1)), ('<Return>', self.key_enter),
+                        ('<space>', self.key_space), ('<Escape>', lambda e: self.hide())):
+            self.root.bind(key, fn)
+        self.frame()
+        self.draw()
+        self.shade.deiconify()
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+        self.canvas.focus_set()
+        try:
+            self.root.grab_set()
+        except tk.TclError:                  # (minimizado: sem a trava, a janela funciona igual)
+            pass
+
+    def hide(self):
+        if self.app.pop is self:
+            self.app.pop = None
+            self.root.grab_release()
+            self.root.destroy()
+            self.shade.destroy()
+            self.app.canvas.focus_set()
+
+    def frame(self):
+        c, w, h = self.canvas, self.WIDE, self.HIGH
+        self.put(0, 0, self.box_pic(w, h, 0, *FRAME, 2), tag='back')
+        self.put(0, 0, self.box_pic(w, 40, 0, '#FF9A48', '#F0681C'), tag='back')
+        self.put(0, 0, self.box_pic(w, 2, 0, '#FFC890'), tag='back')
+        for i in range(8):
+            x, t = 236 + 42 * i, 26 - 3.1 * i
+            c.create_polygon([self.px(v) for v in (x + 16, 2, x + 16 + t, 2, x + t, 39, x, 39)], fill='#FB8636' if i % 2 else '#FF944A', outline='', tags='back')
+        self.put(8, 44, self.box_pic(w - 16, h - 52, 13, '#1E2C3E', '#141E2C', '#60220A', 2), tag='back')
+        self.put(26, 21, self.ball(28, 4), 'center', 'back')
+        self.txt(48, 21, 'ATUALIZAÇÃO', 'bar', TEXT, 'w', tag='back')
+        c.create_rectangle(0, 0, self.px(w) - 1, self.px(h) - 1, outline='#4A1602', tags='back')
+        x, tag = w - 48, self.new_tag()
+        r = c.create_image(self.px(x), self.px(6), anchor='nw', tags=tag)
+        g = c.create_image(self.px(x + 18), self.px(21), tags=tag)
+
+        def paint(st):
+            k = (('#D8323A', '#9A1420', '#4A0A08'), ('#FF857C', '#D22F3A', GOLD[0]), ('#A81C28', '#8A121E', '#4A0A08'), ('#D8323A', '#9A1420', '#4A0A08'))[st]
+            c.itemconfig(r, image=self.box_pic(36, 29, 8, *k))
+            c.itemconfig(g, image=self.icon('x', 22, TEXT))
+        self.spot('bar', (x, 6, 36, 29), self.hide, paint, tag)
+
+    def draw(self):
+        up, load, w = self.app.up, self.app.load, self.WIDE
+        st = load['state']
+        self.clear_page()
+        self.lit = None
+        x, room = 32, w - 64
+        title, color = {'idle': ('Nova versão disponível', HOT), 'down': ('Baixando a atualização', HOT), 'ready': ('Tudo pronto', GREEN), 'error': ('A atualização parou', RED)}[st]
+        self.txt(w / 2, 60, title, 'h1', color, 'n', w=room)
+        # de qual para qual
+        a, b = VERSION, up['v']
+        wa, wb = self.width(a, 'go') + 30, self.width(b, 'go') + 30
+        at = (w - wa - wb - 44) / 2
+        self.put(at, 104, self.box_pic(wa, 36, 10, INNER, None, EDGE2))
+        self.txt(at + wa / 2, 122, a, 'go', DIM, 'center')
+        self.put(at + wa + 22, 122, self.icon('play', 20, ORANGE), 'center')
+        self.put(at + wa + 44, 104, self.box_pic(wb, 36, 10, *GOLD))
+        self.txt(at + wa + 44 + wb / 2, 122, b, 'go', INK, 'center')
+        # as esferas
+        self.card(x, 154, room, 82, INNER, None)
+        self.balls = [self.put(w / 2 + (i - 3) * 78, 195, self.ball(56, i + 1, st == 'ready'), 'center') for i in range(7)]
+        y, h = 248, 168
+        self.card(x, y, room, h)
+        if st == 'down':
+            self.bar_at = (x + 22, y + 34, room - 44)
+            self.put(x + 22, y + 34, self.box_pic(room - 44, 16, 8, INNER, None, EDGE2), 'w')
+            self.fill = self.canvas.create_image(self.px(x + 22), self.px(y + 34), anchor='w', tags='page')
+            self.pct = self.txt(x + 22, y + 56, '', 'go', TEXT)
+            self.left = self.txt(x + room - 22, y + 60, '', 'b', SOFT, 'ne')
+            self.para(x + 22, y + 94, 'Pode continuar usando o launcher enquanto baixa. Quando terminar, ele fecha, troca os arquivos e abre de novo sozinho.', room - 44, 'b', DIM, maxh=60)
+        elif st == 'ready':
+            self.txt(x + 22, y + 16, 'BAIXADA E CONFERIDA', 'tag', GREEN)
+            note = load.get('note') or ('Feche o jogo primeiro e clique em Instalar.' if game_running() else '')
+            low = self.para(x + 22, y + 42, note or 'O launcher vai fechar, trocar os arquivos e abrir de novo. Leva menos de um minuto.', room - 44, 'b', HOT if note else TEXT, maxh=50)
+            self.para(x + 22, low + 8, 'Depois o jogo é compilado de novo sozinho, a partir da sua .iso.', room - 44, 'b', DIM, maxh=50)
+        elif st == 'error':
+            self.txt(x + 22, y + 16, 'O QUE ACONTECEU', 'tag', RED)
+            low = self.para(x + 22, y + 42, load['error'], room - 44, 'b', TEXT, maxh=74)
+            self.para(x + 22, low + 8, 'A versão que você tem continua funcionando.', room - 44, 'b', DIM, maxh=24)
+        else:
+            self.txt(x + 22, y + 14, 'O QUE MUDA', 'tag', CYAN)
+            self.txt(x + room - 22, y + 14, fmt_size(up['size']), 's', DIM, 'ne')
+            at, items = y + 40, up['items'] or ([up['title']] if up['title'] else ['Quem está numa versão mais antiga não joga online.'])
+            if up['items'] and up['title'] and len(items) < 4:
+                self.txt(x + 22, at, up['title'][:1].upper() + up['title'][1:], 'bb', TEXT, w=room - 44)
+                at += 28
+            for t in items:
+                if at + 20 > y + h - 8:
+                    break
+                self.put(x + 31, at + 9, self.icon('dot', 8, ORANGE), 'center')
+                two = len(items) < 3
+                at = (self.para(x + 46, at, t[:1].upper() + t[1:], room - 68, 'b', SOFT, maxh=44) if two else self.low(self.txt(x + 46, at, t[:1].upper() + t[1:], 'b', SOFT, w=room - 68))) + 10
+        self.txt(w / 2, 426, 'Saves, conta, .iso e configurações continuam como estão.', 's', GREEN if st != 'error' else DIM, 'n', w=room)
+        main, other = {'idle': (('Atualizar agora', self.app.start_load), ('Agora não', self.hide)), 'down': (('Esconder', self.hide), ('Cancelar', self.stop)),
+                       'ready': (('Instalar agora', self.app.install), ('Depois', self.hide)), 'error': (('Tentar de novo', self.app.start_load), ('Abrir a página', self.app.open_releases))}[st]
+        self.button(x, 452, main[0], main[1], 'sec' if st == 'down' else 'pri', w=room - 196, h=42, style='bb')
+        self.button(x + room - 184, 452, other[0], other[1], w=184, h=42)
+        self.default = main[1]
+        if st == 'down':
+            self.progress()
+
+    def stop(self):
+        self.app.load['stop'].set()
+        self.app.load['state'] = 'idle'       # (o que já baixou fica guardado para continuar depois)
+        self.app.load_changed()
+
+    def progress(self):
+        load, size = self.app.load, max(1, self.app.up['size'])
+        if load['state'] != 'down':
+            return
+        got, seen = load['got'], load['seen']
+        p = min(1, got / size)
+        x, y, w = self.bar_at
+        self.fill_pic = self.box_pic(max(16, w * p), 16, 8, *GOLD, keep=False) if got else ''
+        self.canvas.itemconfig(self.fill, image=self.fill_pic)
+        self.set_text(self.pct, '%d%%' % (p * 100))
+        speed = (seen[-1][1] - seen[0][1]) / (seen[-1][0] - seen[0][0]) if len(seen) > 3 and seen[-1][0] > seen[0][0] else 0
+        t = '%s de %s' % (fmt_size(got), fmt_size(size))
+        if p >= 1:
+            t = 'Conferindo o arquivo…'
+        elif speed > 0 and seen[0][1] > 0:
+            left = int((size - got) / speed) + 1
+            t += '  ·  %s/s  ·  %s' % (fmt_size(speed), 'falta %d s' % left if left < 60 else 'faltam %d min' % round(left / 60 + .4))
+        elif not got:
+            t = 'Conectando…'
+        self.set_text(self.left, t)
+        n = int(p * 7 + .001)
+        if n != self.lit:
+            self.lit = n
+            for i, b in enumerate(self.balls):
+                self.canvas.itemconfig(b, image=self.ball(56, i + 1, i < n))
 
 
 def build_headless(iso, apk=False):

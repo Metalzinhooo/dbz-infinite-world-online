@@ -7,11 +7,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
-import android.graphics.Canvas;
-import android.graphics.LinearGradient;
-import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.Shader;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,7 +15,6 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.system.Os;
 import android.view.Gravity;
-import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -43,7 +37,7 @@ import java.util.zip.ZipInputStream;
 /** The other app: makes the game's own .apk on the phone, from the player's .iso, and installs it. No part of the game is in it.
  *  (After the converter for Android of aynthor-recomps, AGPL-3.0; the work is done by celular.py and the PC's builder.py.) */
 public class Converter extends Activity {
-    private static final String GAME = "io.github.metalzinhooo.infiniteworld", INSTALLED = "installed", DISC = "disc",
+    private static final String GAME = "io.github.metalzinhooo.infiniteworld", INSTALLED = "installed", DISC = "disc", UPDATING = "atualizando",
         STOPPED = "Parado. O que j\u00e1 foi montado est\u00e1 guardado.",
         CANCELLED = "A instala\u00e7\u00e3o foi cancelada. O jogo j\u00e1 est\u00e1 pronto.";
     private static final int PICK = 1, ALLOW = 2;
@@ -51,15 +45,22 @@ public class Converter extends Activity {
     private Look k;
     private LinearLayout page, body;
     private TextView line;
-    private Bar bar;
+    private Look.Bar bar;
     private volatile Process at;
     private volatile boolean busy, stop;
+    private FrameLayout root;
+    private News news;                       /* the window of a new version, when it is up */
+    private Update.Info found;               /* a version newer than this */
+    private Update load;                     /* its download, when it goes on */
+    private long got, seen, since;           /* what has come; and what had, and when, to tell the speed */
+    private File fresh;                      /* its .apk, here and checked */
+    private boolean now;                     /* the game's window sent the player here: no need to ask again */
     private int asked;                       /* 1: Android is asking the player; 2: the question was seen */
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         k = new Look(this);
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
         root.addView(new Look.Frame(k, 44), Look.whole());
         LinearLayout all = k.box(false), top = k.box(true);
         all.setPadding(k.px(6), 0, k.px(6), k.px(6));
@@ -76,6 +77,100 @@ public class Converter extends Activity {
         setContentView(root);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         first(null);
+        String was = prefs().getString(UPDATING, null);
+        prefs().edit().putString(UPDATING, null).apply();
+        if (version().equals(was)) {         /* (the first time after the change: the game follows, by itself) */
+            Update.tidy(updates());
+            Uri disc = saved();
+            if (disc != null && game(0) != null) { chosen(disc); return; }
+            android.widget.Toast.makeText(this, "Pronto: instalador na vers\u00e3o " + was + ".", android.widget.Toast.LENGTH_LONG).show();
+        }
+        now = Update.ASK.equals(getIntent().getAction());
+        look();
+    }
+
+    /* ---- a new version of this app (Update, News): it brings the new game with it */
+    private File updates() { return new File(getFilesDir(), "atualizacao"); }
+    private void look() {
+        new Thread(() -> {
+            try {
+                final Update.Info i = Update.look(version());
+                on(() -> {
+                    if (load != null || fresh != null) return;
+                    found = i != null && !i.url.isEmpty() ? i : null;
+                    boolean start = now;
+                    now = false;
+                    if (busy || found == null) return;
+                    first(null);
+                    offer();
+                    if (start) fetch();
+                });
+            } catch (Exception e) { on(() -> { if (now && !busy) first("Sem internet para procurar a vers\u00e3o nova. Tente de novo."); now = false; }); }
+        }, "version").start();
+    }
+    private void offer() {
+        if (found == null || news != null) return;
+        news = new News(k, found, version(), new News.Host() {
+            @Override public void main(int st) { if (st == News.DOWN) hide(); else if (st == News.READY) change(); else fetch(); }
+            @Override public void other(int st) {
+                if (st == News.DOWN && load != null) { load.stop = true; load = null; news.to(News.OFFER, ""); }
+                else if (st == News.WRONG) page();
+                else hide();
+            }
+            @Override public void hide() { shut(); }
+        });
+        root.addView(news, Look.whole());
+        if (load != null) news.to(News.DOWN, ""); else if (fresh != null) news.to(News.READY, "");
+    }
+    private void shut() { if (news != null) root.removeView(news); news = null; if (!busy) first(null); }
+    private void page() { try { startActivity(new Intent("android.intent.action.VIEW", Uri.parse(Update.PAGE))); } catch (Exception e) { android.widget.Toast.makeText(this, Update.PAGE, android.widget.Toast.LENGTH_LONG).show(); } }
+    private void fetch() {
+        if (load != null || found == null) return;
+        final Update u = load = new Update();
+        final Update.Info i = found;
+        got = seen = since = 0;
+        if (news != null) news.to(News.DOWN, "");
+        new Thread(() -> {
+            try {
+                final File f = u.fetch(i, updates(), n -> got = n);
+                on(() -> {
+                    if (load != u) return;
+                    load = null;
+                    fresh = f;
+                    if (busy) return;
+                    boolean here = news != null && hasWindowFocus();
+                    if (news == null) offer(); else news.to(News.READY, "");
+                    if (here) ui.postDelayed(() -> { if (news != null && news.state() == News.READY && hasWindowFocus()) change(); }, 900);
+                });
+            } catch (Update.Stopped e) { /* the player's wish */
+            } catch (Exception e) {
+                final String t = e instanceof java.io.IOException && e.getMessage() != null ? e.getMessage() : "N\u00e3o consegui baixar: " + e;
+                on(() -> { if (load != u) return; load = null; if (busy) return; if (news == null) offer(); if (news != null) news.to(News.WRONG, t); });
+            }
+        }, "update").start();
+        tick(u);
+    }
+    private void tick(final Update u) {
+        if (load != u || isDestroyed()) return;
+        long t = System.currentTimeMillis(), n = got;
+        if (since == 0 && n > 0) { since = t; seen = n; }
+        if (news != null) {
+            String s = n == 0 ? "Conectando\u2026" : n >= found.size ? "Conferindo o arquivo\u2026" : Update.size(n) + " de " + Update.size(found.size);
+            if (n < found.size && t - since > 1500 && n > seen && since > 0) {
+                long left = (found.size - n) * (t - since) / (n - seen) / 1000 + 1;
+                s += left < 60 ? "\nfalta " + left + " s" : "\nfaltam " + (left / 60 + 1) + " min";
+            }
+            news.progress(n, s);
+        }
+        ui.postDelayed(() -> tick(u), 300);
+    }
+    /** Android's own question; it closes this app, and its last screen opens the new one */
+    private void change() {
+        prefs().edit().putString(UPDATING, found.v).apply();
+        for (String how : new String[] {"INSTALL_PACKAGE", "VIEW"})      /* (the first is the system's alone: other apps may open an .apk too) */
+            try { startActivity(new Intent("android.intent.action." + how).setDataAndType(Files.of(fresh), "application/vnd.android.package-archive").addFlags(1 /* GRANT_READ_URI_PERMISSION */)); return; }
+            catch (Exception e) { android.util.Log.w("InfiniteWorld", "update: " + how + ": " + e); }
+        news.to(News.WRONG, "O Android n\u00e3o abriu a instala\u00e7\u00e3o. Baixe pela p\u00e1gina.");
     }
 
     /* ---- the pages */
@@ -116,10 +211,11 @@ public class Converter extends Activity {
         step(2, "Espere o jogo ficar pronto", "Alguns minutos num celular r\u00e1pido, bem mais num simples. Deixe carregando.");
         step(3, "Toque em Instalar", "O Android pergunta antes. Depois \u00e9 s\u00f3 jogar.");
         final Uri old = saved();
+        if (found != null) button(load != null ? "VER O DOWNLOAD DA " + found.v : fresh != null ? "INSTALAR A " + found.v : "ATUALIZAR PARA A " + found.v, true, this::offer);
         if (old != null) {
-            button(g == null ? "CONTINUAR COM O MEU .ISO" : "ATUALIZAR COM O MEU .ISO", true, () -> chosen(old));
+            button(g == null ? "CONTINUAR COM O MEU .ISO" : "ATUALIZAR COM O MEU .ISO", found == null, () -> chosen(old));
             button("Escolher outro .iso", false, this::choose);
-        } else button("ESCOLHER O .ISO", true, this::choose);
+        } else button("ESCOLHER O .ISO", found == null, this::choose);
         if (g != null) button("Abrir o jogo", false, this::play);
     }
     private Uri saved() { String s = prefs().getString(DISC, null); return s == null ? null : Uri.parse(s); }
@@ -222,7 +318,7 @@ public class Converter extends Activity {
         LinearLayout c = k.box(false);
         c.setBackground(Look.shape(Look.CELL, k.px(12), 0, 0));
         c.setPadding(k.px(14), k.px(20), k.px(14), k.px(18));
-        c.addView(bar = new Bar(k), k.at(-1, k.px(100), 0, 0, 0));
+        c.addView(bar = new Look.Bar(k), k.at(-1, k.px(100), 0, 0, 0));
         line = k.text("Preparando", 15.5f, Look.TEXT, true);
         line.setGravity(Gravity.CENTER);
         c.addView(line, k.at(-1, -2, 0, 0, 12));
@@ -323,6 +419,11 @@ public class Converter extends Activity {
     }
     @Override protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
+        if (Update.ASK.equals(i.getAction()) && !busy) {
+            if (found == null) { now = true; look(); }
+            else { offer(); if (fresh == null) fetch(); }
+            return;
+        }
         if (!INSTALLED.equals(i.getAction())) return;
         int st = i.getIntExtra("android.content.pm.extra.STATUS", 1);
         if (st == -1) {                      /* STATUS_PENDING_USER_ACTION */
@@ -357,39 +458,6 @@ public class Converter extends Activity {
         super.onResume();
         if (asked == 2) ui.postDelayed(() -> { if (asked == 2 && hasWindowFocus()) { asked = 0; waiting(CANCELLED); } }, 2500);
     }
-    @Override public void onBackPressed() { if (!busy) super.onBackPressed(); }
-    @Override protected void onDestroy() { super.onDestroy(); Process p = at; if (p != null) p.destroy(); }
-
-    /** the seven balls light up, and the bar under them */
-    private static final class Bar extends View {
-        private final Look k;
-        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path q = new Path();
-        private float now;
-        Bar(Look k) { super(k.c); this.k = k; }
-        void to(float f) { now = f; invalidate(); }
-        @Override protected void onDraw(Canvas c) {
-            float w = getWidth(), h = getHeight(), step = Math.min(w / 7, k.px(54)), r = step * .42f, y = r + k.px(2), t = k.px(5), b = h - k.px(27);
-            for (int i = 0; i < 7; i++) {
-                float x = w / 2 + (i - 3) * step, on = Math.max(0, Math.min(1, now * 7 - i));
-                Pad.ball(c, p, q, x, y, r, 1, i + 1);
-                p.setShader(null);
-                p.setStyle(Paint.Style.FILL);
-                p.setColor((int) (205 * (1 - on)) << 24 | 0x111A26);
-                c.drawCircle(x, y, r * 1.06f, p);
-            }
-            p.setColor(0xFF24354C);
-            c.drawRoundRect(0, b - t, w, b + t, t, t, p);
-            if (now > 0) {
-                p.setColor(0xFF000000);
-                p.setShader(new LinearGradient(0, b - t, 0, b + t, Look.GOLD[0], Look.GOLD[1], Shader.TileMode.CLAMP));
-                c.drawRoundRect(0, b - t, Math.max(2 * t, w * now), b + t, t, t, p);
-                p.setShader(null);
-            }
-            p.setColor(Look.HOT);
-            p.setTextSize(k.px(14));
-            p.setTextAlign(Paint.Align.CENTER);
-            c.drawText(Math.round(now * 100) + "%", w / 2, h - k.px(1), p);
-        }
-    }
+    @Override public void onBackPressed() { if (news != null) shut(); else if (!busy) super.onBackPressed(); }
+    @Override protected void onDestroy() { super.onDestroy(); if (load != null) load.stop = true; Process p = at; if (p != null) p.destroy(); }
 }

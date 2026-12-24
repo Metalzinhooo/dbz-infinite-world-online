@@ -15,6 +15,7 @@
 #include "netplay.h"
 #include "netses.h"
 #include "lang.h"
+#include "ui.h"
 
 FN(__real_F_002c2ac0);
 FN(F_00134e50);          /* the game's heap */
@@ -164,7 +165,13 @@ void __wrap_F_002c2ac0(CPU *restrict c, uint8_t *restrict m) {
         else if (r < 0) s.busy = 0, say(tr(t)), snd = SND_NO;
     }
     if (s.busy || s_job == 1) { if (snd) og_sound(c, m, snd); return; }
-    if (s.edit) snd = field_step(press, rep);
+    static int lang;                                     /* (changed in the corner: what was said is in the other one) */
+    if (lang != g_lang) lang = g_lang, s.say[0] = 0;
+    ui_flags();
+    const int key = s.edit ? 0 : rep & B_UP ? UK_UP : rep & B_DOWN ? UK_DOWN : press & B_RIGHT ? UK_RIGHT : press & B_LEFT ? UK_LEFT : press & (B_OK | B_START) ? UK_OK : press & B_BACK ? UK_BACK : 0;
+    const int flags = key ? ui_flags_pad(key) : 0;
+    if (flags) snd = flags == 1 ? SND_MOVE : flags == 2 ? SND_OK : SND_BACK;
+    else if (s.edit) snd = field_step(press, rep);
     else if (rep & (B_UP | B_DOWN)) s.row = (s.row + (rep & B_DOWN ? 1 : rows() - 1)) % rows(), s.say[0] = 0, snd = SND_MOVE;
     else if (press & B_BACK && s.form) s.form = 0, s.row = s.make, s.say[0] = 0, wipe(), snd = SND_BACK;
     else if (press & (B_OK | B_START)) {
@@ -201,7 +208,7 @@ int who_queue(CPU *restrict c, uint8_t *restrict m) {
         if (!(p->flags & 1u) || p->x < 190 || p->x > 210 || !(row || lit) || s_mods == 8) continue;
         s_rows = 1;
         s_mod[s_mods].at = at, s_mod[s_mods].flags = p->flags, s_mod[s_mods++].y = p->y;
-        if (row || s.busy || s_job == 1 || s_auto) p->flags &= ~1u;
+        if (row || s.busy || s_job == 1 || s_auto || ui_flags_lit()) p->flags &= ~1u;
         else p->y = row_y(s.row);
     }
     return s_mods;

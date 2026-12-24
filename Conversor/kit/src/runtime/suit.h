@@ -10,7 +10,7 @@ typedef struct { V3 p[PER], n[PER]; float uv[PER][2]; int nv, color, bone, glass
 enum { SUIT_SPACE, SUIT_STATION, SUIT_TITAN, SUIT_SUN, SUIT_BEAST, SUIT_DRIVER, SUIT_POSTBOY, SUIT_RANGER, SUIT_MONK, SUIT_NOMAD, SUIT_COAT_GOKU, SUIT_COAT_VEGETA, SUIT_RANGER_SUPER, SUIT_NONE, SUIT_DEMONS, SUITS = SUIT_DEMONS + 6 * DEMONS * PACKS };
 /* (a strip sewn: its places are those of his rest, and it goes with several joints: garment.h) */
 enum { SEWN = 1000, MAX_SEWN = 2600 };
-enum { STRIPS = 4200, PACK_STRIPS = 3000 };             /* (a fighter's of a pack are made when first worn, in a place of their own) */
+enum { STRIPS = 4800, PACK_STRIPS = 3000 };             /* (a fighter's of a pack are made when first worn, in a place of their own) */
 static Strip s_own[STRIPS], *s_strip = s_own, *s_packed[PACKS][DEMONS];
 static int s_most = STRIPS;
 static struct { const Strip *at; int n; } s_suit[SUITS];
@@ -655,12 +655,67 @@ static void suit_titan(void) {                   /* the fourth Super Saiyan's */
 #include "druid.h"
 #include "basalt.h"
 #include "fiends.h"
+/* the sleeves of the suits that go over Goku's own clothes, cut for them (garment.h) as his bare arms are not drawn: full at the
+   shoulder, gathered at the elbow and into the cuff; slim under the rolls, the plates and the horns. The cloth's folds are of its
+   shape, for the light to find, and drawn as the game draws those of his trousers: a shade and a line in it */
+static const Cuff k_suit_arm[10] = {
+    {1.55f, .78f, .72f, .80f}, {2.10f, .93f, .86f, .93f}, {2.70f, .99f, .93f, .98f}, {3.30f, .95f, .93f, .95f}, {3.80f, .87f, .90f, .89f}, {4.30f, .82f, .90f, .85f}, {4.75f, .84f, .86f, .87f}, {5.10f, .74f, .74f, .76f}, {5.60f, .65f, .65f, .66f}, {6.20f, .58f, .58f, .59f}};
+static float s_slim, s_arm_way;
+static V3 suit_arm(float th, float u) {
+    int i = 0;
+    while (i < 8 && u > k_suit_arm[i + 1].out) i++;
+    const Cuff *g = &k_suit_arm[i];
+    const float q = (u - g->out) / (g[1].out - g->out), k = q * q * (3 - 2 * q), c = cosf(th), s = sinf(th);
+    const float up = g->up + (g[1].up - g->up) * k, down = g->down + (g[1].down - g->down) * k, wide = g->wide + (g[1].wide - g->wide) * k;
+    const float fold = .070f * hump(u, 4.35f, .62f) * sinf(u * 10.5f + 1.6f * s) + .045f * hump(u, 3.05f, .75f) * sinf(3 * th + u * 4.5f) + .040f * hump(u, 4.85f, .28f) * sinf(5 * th);
+    const float thin = 1 - s_slim * (1 - smooth(4.6f, 5.2f, u));
+    return (V3){s_arm_way * u, 3.95f + c * ((c > 0 ? up : down) * thin + fold), s * (wide * thin + fold)};
+}
+enum { SUIT_ROWS = 30 };
+static Spot suit_sleeve(float a, float b) { return (Spot){suit_arm(2 * PI * a, 1.55f + 4.65f * b), 0, 0}; }
+static V3 suit_cloth(float a, float u) {                    /* where the sleeve as made, of flat pieces, is there: what is drawn on it stays on it */
+    float x = (a - floorf(a)) * SEG, y = (u - 1.55f) / 4.65f * SUIT_ROWS;
+    const float i = floorf(x), j = floorf(y);
+    x -= i, y -= j;
+    V3 q[2];
+    for (int k = 0; k < 2; k++) q[k] = add(mul(suit_sleeve(i / SEG, (j + (float)k) / SUIT_ROWS).p, 1 - x), mul(suit_sleeve((i + 1) / SEG, (j + (float)k) / SUIT_ROWS).p, x));
+    return add(mul(q[0], 1 - y), mul(q[1], y));
+}
+/* a fold drawn: from the turn t0 (0 above, a quarter ahead, a half below) at u0 out to t1 at u1, w wide where it is widest */
+static void crease(const float f[5], float w, float off, int color) {
+    Strip *s = strip_new(color, PER);
+    for (int k = 0; k < PER; k++) {
+        const float q = (float)(k >> 1) / SEG, a = f[0] + (f[2] - f[0]) * q, th = 2 * PI * a, u = f[1] + (f[3] - f[1]) * q, e = .01f, wide = sinf(PI * powf(q, .7f));
+        const V3 along = sub(suit_arm(th + 2 * PI * (f[2] - f[0]) * e, u + (f[3] - f[1]) * e), suit_arm(th, u)), at = suit_cloth(a, u);
+        V3 n = unit(cross(sub(suit_arm(th + e, u), suit_arm(th - e, u)), sub(suit_arm(th, u + e), suit_arm(th, u - e))));
+        if (dot(n, sub(at, (V3){at.x, 3.95f, 0})) < 0) n = mul(n, -1);
+        s->p[k] = add(add(at, mul(n, off)), mul(unit(cross(n, along)), (k & 1 ? w : -w) * (wide > 0 ? powf(wide, .8f) : 0)));
+        s->n[k] = n;
+        s->uv[k][0] = s->uv[k][1] = 0;
+    }
+    wind(s);
+    sew(s, sleeve_hang);
+}
+static void suit_sleeves(float slim, int color, int shade, int line) {
+    static const float fold[14][5] = {      /* (the last: how wide) */
+        {.25f, 4.28f, .02f, 3.86f, .050f}, {.25f, 4.34f, .01f, 4.62f, .050f}, {.26f, 4.26f, .47f, 3.92f, .045f}, {.26f, 4.36f, .46f, 4.70f, .045f},       /* within the elbow */
+        {.62f, 4.12f, .88f, 4.22f, .045f}, {.65f, 4.46f, .86f, 4.40f, .040f},                                                                          /* behind it */
+        {.06f, 2.75f, .17f, 3.55f, .055f}, {.34f, 2.70f, .27f, 3.45f, .050f}, {.94f, 2.80f, .82f, 3.60f, .055f}, {.60f, 2.75f, .69f, 3.40f, .050f},       /* down from the shoulder */
+        {.12f, 5.12f, .09f, 4.72f, .040f}, {.38f, 5.12f, .40f, 4.78f, .040f}, {.70f, 5.12f, .73f, 4.70f, .040f}, {.93f, 5.12f, .97f, 4.76f, .040f}};      /* into the cuff */
+    s_slim = slim;
+    for (int d = -1; d <= 1; d += 2) {
+        s_arm_way = (float)d;
+        sheets(suit_sleeve, 1, SUIT_ROWS, color, d > 0 ? 1.f : -1.f, sleeve_hang);
+        for (int i = 0; i < 14; i++) crease(fold[i], fold[i][4] * 1.9f, .022f, shade), crease(fold[i], fold[i][4] * .55f, .038f, line);
+    }
+}
 static void suits(void) {
     if (s_nstrip) return;
     static void (*const make[SUIT_DEMONS])(void) = {suit_closed, suit_station, suit_titan, suit_sun, suit_beast, suit_driver, suit_postboy, suit_ranger, suit_monk, suit_nomad, suit_coat_goku, suit_coat_vegeta, suit_ranger_super, suit_none};
     for (int i = 0; i < SUIT_DEMONS; i++) {
         const int first = s_nstrip;
         make[i]();
+        if (i <= SUIT_BEAST) suit_sleeves(i == SUIT_SPACE ? 0 : .14f, i == SUIT_SUN ? SK_DARK : SK_MAIN, i == SUIT_SUN ? SK_MAIN : SK_SHADE, i == SUIT_SUN ? SK_MAIN : SK_FOLD);
         s_suit[i].at = &s_own[first], s_suit[i].n = s_nstrip - first;
     }
     rt_log("skins: %d strips, %d sewn", s_nstrip, s_nsewn);

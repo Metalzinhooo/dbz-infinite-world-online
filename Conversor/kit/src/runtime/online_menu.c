@@ -603,7 +603,7 @@ static void page_layout(void) {
     HELP(" ");
     switch (s_ui.page) {
     case PG_ONLINE:
-        row(OT_MENU, A_RANKED, 0, "Win and your rank goes up!\nYellow capsules are out.", "RANKED MATCH");
+        row(OT_MENU, A_RANKED, 0, "Win and your rank goes up!\nThe rules are the same.", "RANKED MATCH");
         row(OT_MENU, A_QUICK, 0, "Let's go! I'll take you to the\nfirst opponent I find!", "QUICK MATCH");
         if (s_inv_code[0]) row(OT_SMALL, A_INVITED, 0, "They're calling you!", "JOIN %s", s_inv_from);
         if (in_lobby()) row(OT_MENU, A_PAGE, PG_LOBBY, "Back to your lobby!", "MY LOBBY");
@@ -658,7 +658,7 @@ static void page_layout(void) {
             side(T_GOLD, NULL, np_replaying() ? "REPLAY" : np_watching() ? "YOU ARE WATCHING" : "OPPONENT FOUND!");
             side(T_WHITE, np_watching() ? np_player(1) : np_peer(), "%s", np_watching() ? np_player(0) : s_set.name);
             if (np_is_ranked() && !np_watching()) side(T_WHITE, NULL, "THIS FIGHT COUNTS!");
-            if (np_is_ranked()) side(T_WHITE, NULL, "NO YELLOW CAPSULES");
+            if (!np_replaying()) side(T_WHITE, NULL, "TOURNAMENT RULES");
             side(T_WHITE, NULL, "5 HEALTH BARS EACH");
         }
         row(OT_MENU, A_CANCEL, 0, NULL, "CANCEL");

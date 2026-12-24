@@ -49,7 +49,7 @@ int aura_worn(int side);
 #define SK_GUESS_1 0x4000u
 extern uint32_t skin_side_look[2];
 #define SK_PALETTE 0x1000u
-enum { SK_MAIN, SK_TRIM, SK_DARK, SK_METAL, SK_LIGHT1, SK_LIGHT2, SK_ACCENT, SK_SILVER, SK_GLASS, SK_GLOW, SK_SOLIDS,
+enum { SK_MAIN, SK_TRIM, SK_DARK, SK_METAL, SK_LIGHT1, SK_LIGHT2, SK_ACCENT, SK_SILVER, SK_GLASS, SK_GLOW, SK_SOLIDS, SK_SHADE = SK_SOLIDS, SK_FOLD,      /* (these two: the main cloth in the shade and the line of a fold, on Goku's own suits alone) */
        P_FIRST = 16, P_PANEL = P_FIRST, P_VENT, P_HEX, P_CORE, P_SCREEN, P_STRIPE, P_STAR, P_BOLT, P_SCALE, P_BLADE, P_HORN, P_RAY };
 
 /* an aura around a fighter, for the GPU back end (aura.h): four corners as its 3D draws have them (x y z w before the

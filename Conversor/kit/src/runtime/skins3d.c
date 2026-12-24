@@ -12,7 +12,7 @@
    - the textures are read for the skin and the form of their owner (the register 0x7D of gs_core.c);
    - one cloth mesh of each form (known by the s t of its first strip) lends its material to the pieces, which go after it,
      each fixed to a bone, coloured by a picture of their own;
-   - under the closed helmet the hair is gathered at one point, so nothing of it shows; the arms are drawn again as sleeves;
+   - under the closed helmet the hair is gathered at one point, so nothing of it shows; his arms too, in sleeves of their own;
    - the visor's glass goes last, over what is behind it;
    - and where he stands an aura can be put (aura.h).
    Only the picture changes. Nothing here runs when neither wears anything. */
@@ -347,7 +347,6 @@ typedef struct { uint32_t w[400], n; } Material;
    apart (the second draws with the context 2) */
 typedef struct {
     Material cloth;
-    uint32_t arm[48][3 + 5 + 12 * 60 + 4], narm;    /* the arms, until the cloth they are drawn again with is seen */
 } Pass;
 static Pass s_passes[2] __attribute__((aligned(64))), *s_p = s_passes;
 static int s_mesh, s_hairless;
@@ -548,24 +547,6 @@ static void colour_at(float *st, int c, float u, float v) {
     st[0] = ((float)(c & 3) + .03f + .94f * u) / 4;
     st[1] = .25f + ((float)(c >> 2) + .03f + .94f * v) / 4;
 }
-static void sleeve(const uint32_t *c, uint32_t words, uint32_t n) {
-    if (s_p->narm >= 48 || n > 60) return;
-    uint32_t *b = s_p->arm[s_p->narm++];
-    b[0] = b[1] = b[2] = 0;
-    memcpy(&b[3], c, words * 4);
-    for (uint32_t v = 0; v < n; v++) colour_at((float *)&b[8 + 12 * v + 8], skin_worn(s_side) == SKIN_DEMON && s_at.form == 4 ? SK_DARK : SK_MAIN, 0, 0);
-}
-static void sleeves(Emit emit) {
-    uint32_t mode = ~0u;
-    for (uint32_t i = 0; i < s_p->narm; i++) {
-        uint32_t *b = s_p->arm[i], n = 8 + 12 * (b[5] & 0xFFFF);
-        b[n] = b[4] != mode ? 0x14000008u : 0x17000000u;
-        b[n + 1] = b[n + 2] = b[n + 3] = 0;
-        mode = b[4];
-        emit(b, n + 4);
-    }
-    s_p->narm = 0;
-}
 /* the cloth's material again; glass: mixed with what is there, and leaving no depth (what comes later, as the eyes of his
    other forms, still shows) */
 static void material(int glass, Emit emit) {
@@ -644,15 +625,9 @@ static void mesh_end(Emit emit) {
         const int set = suit_now();
         look_at(SK_LOOK(look_now(), s_at.form) | SK_PALETTE, emit);
         material(0, emit);
-        if (!casual()) sleeves(emit);
         strips(set, 0, emit);
         /* (the glass in the first pass alone: the next ones add shade, outline and shadow) */
         if (prim(&s_p->cloth) == 0x300DC018u) strips(set, 1, emit);
-        look_at(SK_LOOK(look_now(), s_at.form), emit);
-    } else if (s_mesh == ARMS && s_p->narm && s_p->cloth.n && !memcmp(&s_p->cloth.w[3], s_con, 64)) {
-        look_at(SK_LOOK(look_now(), s_at.form) | SK_PALETTE, emit);      /* (the cloth went by before them) */
-        material(0, emit);
-        sleeves(emit);
         look_at(SK_LOOK(look_now(), s_at.form), emit);
     }
     s_mesh = OUT;
@@ -807,11 +782,9 @@ static int strip(const uint32_t *c, uint32_t words, Emit emit) {
             for (uint32_t i = 0; i < sizeof k_mesh / sizeof *k_mesh; i++)
                 if (n == k_mesh[i].n && hash == k_mesh[i].hash) s_mesh = k_mesh[i].kind;
             if (s_mesh == HAIR && !closed()) s_mesh = OTHER;
-            if (s_mesh == ARMS) s_p->narm = 0;
         }
     }
     const int arm = s_mesh == ARMS && per == 12;
-    if (arm) sleeve(c, words, n);
     if ((s_mesh != HAIR && !arm) || words + 3 > sizeof b / 4) return 0;
     b[0] = b[1] = b[2] = 0;
     memcpy(&b[3], c, words * 4);

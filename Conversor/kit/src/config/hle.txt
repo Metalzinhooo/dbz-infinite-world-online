@@ -155,7 +155,27 @@ site 00132ab8 hle_mpk_lookup2
 002c6f90 hle_help_set asguest
 # (the online version) the fight rules that are ours: runtime/balance.c; the window without health bars: secret.c
 00200e40 hle_step_may asguest
+0022e090 hle_tp_may asguest
+00223830 hle_tp_pad asguest
+00204ac0 hle_tp_cpu asguest
+0022e1d0 hle_dodge_may asguest
+002165b0 hle_dodge_go asguest
+00210e00 hle_burst_go asguest
 0020f000 hle_fight_capsules asguest
+# (its competitive rules, runtime/comp.h)
+00223f50 hle_step_go asguest
+00221a20 hle_blow asguest
+0022f7e0 hle_fx_blow asguest
+002353b0 hle_damage asguest
+00235010 hle_fatigue asguest
+00212530 hle_side_1 asguest
+00212160 hle_side_2 asguest
+002118f0 hle_side_3 asguest
+00211cc0 hle_side_4 asguest
+0021d9c0 hle_dash_on asguest
+0021ce60 hle_dash_back asguest
+0022e9a0 hle_ask asguest
+0022b270 hle_answer asguest
 002bf040 hle_options_row asguest
 002bf410 hle_options_draw asguest
 # (the online version) the sprite queue drawn: the rival's window of capsules left out (runtime/secret.c)

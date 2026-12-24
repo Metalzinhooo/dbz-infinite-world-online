@@ -97,7 +97,7 @@ menu principal, com contas, partidas ranqueadas, lobbies, loja e save na nuvem.
 3. No launcher, clique em **Compilar versão ONLINE**. A primeira vez leva alguns minutos; as próximas só recompilam o que mudou.
 4. Clique em **Iniciar**.
 
-O launcher mostra cada etapa e procura atualizações sozinho. O executável anterior fica guardado até o novo passar na validação.
+O launcher mostra cada etapa. Quando sai uma versão nova, ele baixa, confere e instala por cima com um clique, sem mexer nos saves. O executável anterior fica guardado até o novo passar na validação.
 
 ### No celular
 1. Copie a sua `.iso` para o celular.
@@ -106,6 +106,8 @@ O launcher mostra cada etapa e procura atualizações sozinho. O executável ant
 4. Toque em **Instalar** e, na primeira abertura do jogo, escolha a `.iso`.
 
 Prefere usar o PC? O launcher também tem o botão **Gerar .apk**. O Android não deixa trocar o jogo feito num lugar pelo feito no outro: atualize sempre por onde instalou.
+
+Quando sai uma versão nova, o jogo e o instalador avisam: toque em **Atualizar agora** e confirme quando o Android perguntar. O jogo é feito de novo sozinho.
 
 O app tem launcher próprio, opções de vídeo e um editor para mover, aumentar ou esconder os botões da tela. Controle bluetooth também funciona.
 
@@ -135,8 +137,10 @@ A senha tem de 8 a 24 caracteres. Não existe recuperação por e-mail: guarde a
 
 ### Regras do online
 - Todos lutam com o mesmo progresso e todos os lutadores; o save não interfere.
-- Cinco barras de vida, sem cápsulas de vida. Na ranqueada, sem cápsulas amarelas.
-- O Aura Burst (L2) foi removido.
+- As regras são as mesmas na ranqueada, na partida rápida, nas salas e nos lobbies: regras de campeonato.
+- Cinco barras de vida, sem itens nem cápsulas de equipamento. Golpes especiais e transformações continuam.
+- Sem Aura Burst (L2) e sem o palco World Tournament.
+- Fora do online, o L2 é o original na História e pode ser Clássico, Novo ou Desligado no Versus e no treino (F1).
 - Não há pausa. Segurar START por 3 segundos desiste da luta.
 - Se a conexão cair, há 20 segundos para voltar à mesma luta.
 - A seleção do adversário fica escondida até a luta começar.

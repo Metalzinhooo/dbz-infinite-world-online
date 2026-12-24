@@ -213,5 +213,38 @@ final class Look {
             }
         }
     }
+    /** the seven balls light up, and the bar under them */
+    static final class Bar extends View {
+        private final Look k;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path q = new Path();
+        private float now;
+        Bar(Look k) { super(k.c); this.k = k; }
+        void to(float f) { now = f; invalidate(); }
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight(), step = Math.min(w / 7, k.px(54)), r = step * .42f, y = r + k.px(2), t = k.px(5), b = h - k.px(27);
+            for (int i = 0; i < 7; i++) {
+                float x = w / 2 + (i - 3) * step, on = Math.max(0, Math.min(1, now * 7 - i));
+                Pad.ball(c, p, q, x, y, r, 1, i + 1);
+                p.setShader(null);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor((int) (205 * (1 - on)) << 24 | 0x111A26);
+                c.drawCircle(x, y, r * 1.06f, p);
+            }
+            if (h < k.px(70)) return;        /* (only the balls) */
+            p.setColor(0xFF24354C);
+            c.drawRoundRect(0, b - t, w, b + t, t, t, p);
+            if (now > 0) {
+                p.setColor(0xFF000000);
+                p.setShader(new LinearGradient(0, b - t, 0, b + t, GOLD[0], GOLD[1], Shader.TileMode.CLAMP));
+                c.drawRoundRect(0, b - t, Math.max(2 * t, w * now), b + t, t, t, p);
+                p.setShader(null);
+            }
+            p.setColor(HOT);
+            p.setTextSize(k.px(14));
+            p.setTextAlign(Paint.Align.CENTER);
+            c.drawText(Math.round(now * 100) + "%", w / 2, h - k.px(1), p);
+        }
+    }
     static FrameLayout.LayoutParams whole() { return new FrameLayout.LayoutParams(-1, -1); }
 }

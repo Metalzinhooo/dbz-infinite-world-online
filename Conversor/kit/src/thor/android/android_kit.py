@@ -95,7 +95,7 @@ def dex(r8, java_home, work, more=None):
 
 
 # ---- AndroidManifest.xml, no formato binario que o Android le
-ATTR = {'theme': 0x1010000, 'label': 0x1010001, 'icon': 0x1010002, 'name': 0x1010003, 'hasCode': 0x101000c, 'debuggable': 0x101000f, 'exported': 0x1010010, 'launchMode': 0x101001d,
+ATTR = {'theme': 0x1010000, 'label': 0x1010001, 'icon': 0x1010002, 'name': 0x1010003, 'hasCode': 0x101000c, 'debuggable': 0x101000f, 'exported': 0x1010010, 'authorities': 0x1010018, 'grantUriPermissions': 0x101001b, 'launchMode': 0x101001d,
         'screenOrientation': 0x101001e, 'configChanges': 0x101001f, 'minSdkVersion': 0x101020c, 'versionCode': 0x101021b, 'versionName': 0x101021c, 'targetSdkVersion': 0x1010270,
         'allowBackup': 0x1010280, 'glEsVersion': 0x1010281, 'required': 0x101028e, 'isGame': 0x10103f4, 'extractNativeLibs': 0x10104ea, 'appCategory': 0x1010545}
 NS = 'http://schemas.android.com/apk/res/android'

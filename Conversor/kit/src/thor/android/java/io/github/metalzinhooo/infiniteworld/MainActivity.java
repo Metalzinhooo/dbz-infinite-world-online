@@ -53,6 +53,7 @@ public class MainActivity extends Activity {
     static void open(final String url) {     /* in the browser, or the app it belongs to */
         final MainActivity a = self;
         if (a != null) a.ui.post(new Runnable() { @Override public void run() {
+            if (url.equals(Update.PAGE)) { a.update(); return; }       /* (the game's own window of a new version: runtime/ui.c) */
             try { a.startActivity(new android.content.Intent("android.intent.action.VIEW", android.net.Uri.parse(url))); }
             catch (Exception e) { android.widget.Toast.makeText(a, url, android.widget.Toast.LENGTH_LONG).show(); }
         } });
@@ -74,6 +75,7 @@ public class MainActivity extends Activity {
     private Home home;
     private Editor editor;
     private View menu;
+    private News news;
     private int keys, axes, touched, sticks = 0x80808080;
 
     @Override protected void onCreate(Bundle b) {
@@ -125,15 +127,43 @@ public class MainActivity extends Activity {
     void askVersion(final Runnable found) {
         String s = setting("server");
         final String at = s != null ? s : about().split(" ")[1], mine = version();
-        new Thread(() -> { final String v = Net.wanted(at, mine); ui.post(() -> { boolean other = !v.equals(wanted); wanted = v; if (other) found.run(); }); }, "version").start();
+        new Thread(() -> { final String v = Net.wanted(at, mine); ui.post(() -> { boolean other = !v.equals(wanted); wanted = v; if (other) found.run();
+            if (other && !v.isEmpty() && !started && !v.equals(prefs().getString("told", ""))) { prefs().edit().putString("told", v).apply(); update(); } }); }, "version").start();
     }
+    /** the window of the new version. The installer, the other app, brings it and makes the game again over this one */
+    void update() {
+        if (news != null) return;
+        final String mine = version();
+        new Thread(() -> {
+            Update.Info i = null;
+            try { i = Update.look(mine); } catch (Exception e) { android.util.Log.w("InfiniteWorld", "update: " + e); }
+            final Update.Info up = i != null ? i : new Update.Info(wanted);
+            ui.post(() -> { if (news != null || isDestroyed()) return; if (up.v.isEmpty()) page(); else show(up, mine); });
+        }, "update").start();
+    }
+    private void show(Update.Info up, String mine) {
+        shut();
+        if (glass != null) release();
+        up.size = 0;                         /* (the installer tells its own) */
+        news = new News(new Look(this), up, mine, new News.Host() {
+            @Override public void main(int st) {
+                if (st != News.OFFER) { hide(); return; }
+                try { startActivity(new Intent(Update.ASK).setClassName(Update.INSTALLER, "io.github.metalzinhooo.infiniteworld.Converter")); hide(); }
+                catch (Exception e) { news.to(News.WRONG, "O Instalador Infinite World n\u00e3o est\u00e1 neste celular. Se voc\u00ea fez o jogo no PC, atualize pelo launcher de l\u00e1 e instale o .apk novo por cima.", "ENTENDI"); }
+            }
+            @Override public void other(int st) { if (st == News.WRONG) page(); hide(); }
+            @Override public void hide() { if (news != null) leave(); }
+        });
+        root.addView(news, Look.whole());
+    }
+    private void leave() { root.removeView(news); news = null; if (game != null) game.requestFocus(); }
     void askServer(final Heard h) {
         String s = setting("server");
         final String at = s != null ? s : about().split(" ")[1];
         new Thread(() -> { final long[] r = Net.status(at); ui.post(() -> h.said(r)); }, "server").start();
     }
-    void news() {
-        try { startActivity(new Intent("android.intent.action.VIEW", Uri.parse("https://github.com/Metalzinhooo/dbz-infinite-world-online/releases/latest"))); } catch (Exception e) { tell("Sem navegador", "github.com/Metalzinhooo/dbz-infinite-world-online"); }
+    void page() {
+        try { startActivity(new Intent("android.intent.action.VIEW", Uri.parse(Update.PAGE))); } catch (Exception e) { tell("Sem navegador", "github.com/Metalzinhooo/dbz-infinite-world-online"); }
     }
     void pick() {
         try {
@@ -326,7 +356,7 @@ public class MainActivity extends Activity {
         over(k, l, 340);
     }
     @Override public void onBackPressed() {  /* (the launcher's) */
-        if (menu != null) shut(); else if (editor != null) cancelEdit(); else super.onBackPressed();
+        if (news != null) leave(); else if (menu != null) shut(); else if (editor != null) cancelEdit(); else super.onBackPressed();
     }
     private void stopped(String t) {
         tell("O jogo parou", t);
@@ -358,7 +388,7 @@ public class MainActivity extends Activity {
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
         if (!started) return super.dispatchKeyEvent(e);
         if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-            if (down && e.getRepeatCount() == 0) { if (writing) type("\u001b"); else if ((now & 1) != 0) type("\u001b"); else if (menu != null) shut(); else if (editor != null) cancelEdit(); else menu(); }
+            if (down && e.getRepeatCount() == 0) { if (writing) type("\u001b"); else if (news != null) leave(); else if ((now & 1) != 0) type("\u001b"); else if (menu != null) shut(); else if (editor != null) cancelEdit(); else menu(); }
             return true;
         }
         if (b != 0) { glass.rest(); keys = down ? keys | b : keys & ~b; send(); return true; }

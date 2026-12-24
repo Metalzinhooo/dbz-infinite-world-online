@@ -166,7 +166,8 @@ static const Set k_video[] = {
     {CF_FPS, "Show frame rate", "Pictures per second, at the bottom of the screen.", {"Off", "On"}},
     {CF_WIDE, "Screen shape", "16:9 shows more of the stage. 4:3 is the PlayStation 2's, with black bars.", {"4:3", "16:9"}},
     {S_MENUS, "Menus in 16:9", "The game's own menus were made for 4:3.", {"Stretched", "Golden border", "Black bars"}},
-    {S_HUD, "Health bars in 16:9", "Where health, ki and time are during a fight.", {"At the edges", "In the middle", "Stretched"}}};
+    {S_HUD, "Health bars in 16:9", "Where health, ki and time are during a fight.", {"At the edges", "In the middle", "Stretched"}},
+    {CF_BURST, "Aura Burst (L2)", "In versus and training, from the next fight on.", {"Classic", "New", "Off"}}};
 static const Set k_graphics[] = {
     {CF_RES, "Internal resolution", "How many pixels the 3D is drawn with. Less is lighter on the video card.", {"PlayStation 2", "70%", "80%", "90%", "100%", "Maximum"}},
     {CF_MIP, "Texture filter", "How distant textures are smoothed.", {"None", "Soft", "Sharp"}},
@@ -181,7 +182,7 @@ static const Set k_audio[] = {
     {CF_MUSIC, "Music", "The music and the films.", {0}},
     {CF_FX, "Effects and voices", "The blows, the menus and the voices of the fights.", {0}},
     {CF_BACKMUTE, "Silent in the background", "No sound while another window is in front.", {"Off", "On"}}};
-static const struct { const Set *set; int n; } k_sets[UT_N] = {[UT_VIDEO] = {k_video, 7}, [UT_GRAPHICS] = {k_graphics, 8}, [UT_AUDIO] = {k_audio, 4}};
+static const struct { const Set *set; int n; } k_sets[UT_N] = {[UT_VIDEO] = {k_video, 8}, [UT_GRAPHICS] = {k_graphics, 8}, [UT_AUDIO] = {k_audio, 4}};
 static const char *s_help;
 static void set_row(int i, const Set *s, int y) {
     const int k = s->key, v = k == S_MENUS ? ux_menus() : k == S_HUD ? ux_hud() : g_cfg[k], max = k < 0 ? 2 : config_max(k);
@@ -832,11 +833,23 @@ static void update(void) {
     text(404, 238, fmt(T("Version %s is out. Yours is %s."), np_latest(), GAME_VERSION), 16, C_WHITE, LEFT, 550);
     int n = wrap(336, 300, T(must ? "To play online you need the new version. The rest of the game still works in this one." : "Download it to have what is new."), 18, C_WHITE, 608, 28, LEFT);
 #ifdef __ANDROID__
-    wrap(336, (float)(314 + n * 28), T("Download the new installer and open it: it updates the game on this phone."), 16, C_SOFT, 608, 25, LEFT);
+    wrap(336, (float)(314 + n * 28), T("The installer downloads it and makes the game again. Your saves stay."), 16, C_SOFT, 608, 25, LEFT);
 #else
-    wrap(336, (float)(314 + n * 28), T("Download it, open the new launcher and compile the game again."), 16, C_SOFT, 608, 25, LEFT);
+    static int can = -1;                    /* (the launcher brings it: app_sdl.c) */
+    if (can < 0) can = plat_update(0);
+    wrap(336, (float)(314 + n * 28), T(can ? "The launcher downloads and installs it, then compiles the game again. Your saves stay." : "Download it, open the new launcher and compile the game again."), 16, C_SOFT, 608, 25, LEFT);
+    if (can) {
+        if (button(30, 336, 480, 380, 54, T("Update now"), 1, 1)) {
+            if (plat_update(1)) ui_close();
+            else can = 0;
+        }
+    } else
 #endif
+#ifdef __ANDROID__
+    if (button(30, 336, 480, 380, 54, T("Update now"), 1, 1)) open_url(RELEASES_URL), ui_close();      /* (the app knows this address: its own window) */
+#else
     if (button(30, 336, 480, 380, 54, T("Download"), 1, 1)) open_url(RELEASES_URL), ui_close();
+#endif
     if (button(31, 732, 480, 212, 54, T("Not now"), 0, 1)) s_back = 1;
 }
 
@@ -959,6 +972,8 @@ static void events(void) {
     if (f && f->how & W_VALUE) s_side = s_wheel > 0 ? 1 : -1;
 }
 
+#include "flags.h"
+
 /* ---- the button in the main menu's corner */
 #ifdef __ANDROID__
 enum { CO_X = 576, CO_Y = 12, CO_S = 72 };               /* (the corners are the glass buttons': beside the rows) */
@@ -972,9 +987,10 @@ enum { NV_W = 330, NV_H = 44, NV_X = CO_X + CO_S - NV_W, NV_Y = CO_Y - NV_H - 14
 void ui_corner(int lit) { s_co.lit = lit, s_co.at = now_ms() | 1; }
 int ui_corner_on(void) { return DISCORD_URL[0] && s_co.at && (int32_t)(now_ms() - s_co.at) < 250 && !ui_up(); }
 void ui_corner_go(void) { s_co.go = 1; }
-int ui_shown(void) { return ui_up() || ui_corner_on(); }
+int ui_shown(void) { return ui_up() || ui_corner_on() || flags_on(); }
 int ui_corner_mouse(float x, float y, int hit) {
     x *= UI_W, y *= UI_H;
+    if (flags_mouse(x, y, hit)) return 1;
 #ifndef __ANDROID__
     if (g_cfg[CF_MOUSE] && ui_corner_on() && np_latest()[0] && x >= NV_X && x < NV_X + NV_W && y >= NV_Y && y < NV_Y + NV_H) {
         s_co.over = 0;
@@ -1051,10 +1067,11 @@ int ui_tick(void) {
         panel_open_disc(p);
     }
     if (!s_page) {
-        if (!corner_tick()) return 0;
+        const int flags = flags_tick();
+        if (flags_on() ? !flags : !corner_tick()) return 0;
         goto whole;
     }
-    s_co.drawn = s_co.over = 0;
+    s_co.drawn = s_co.over = 0, s_fl.drawn = s_fl.over = -1;
     IN_LOCK;
     const int busy = s_in.moved || s_in.hit || s_in.wheel || s_in.n || s_in.text[0] || s_in.down;
     IN_UNLOCK;

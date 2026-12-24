@@ -5,6 +5,8 @@ Nao muda a luta. Conta os botoes e procura o que uma pessoa com o jogo certo nao
   macro     uma sequencia de 12 toques repetida com os mesmos intervalos, no quadro exato, cinco vezes
   alterado  SELECT, que o jogo certo nunca manda a outro jogador, ou botoes que nao existem
   suspeito  os dois jogos viraram lutas diferentes logo depois de so um lado usar um botao proibido
+  regras    um jogo com outras regras (vida, capsulas, palco, Aura Burst) vira uma luta diferente da do rival: conta quando
+            acontece com RIVALS rivais diferentes e mais vezes do que as lutas que chegaram ao fim
 Com um botao proibido, o dono escolhe: so avisar, anular a luta ou dar a derrota. E o castigo: cada luta com alguma dessas
 coisas conta uma vez; as primeiras viram uma carta de aviso, as outras um banimento com prazo, o dobro do anterior."""
 import asyncio
@@ -15,12 +17,13 @@ import logging
 DAY = 86400
 BUTTONS = ['L2', 'R2', 'L1', 'R1', 'TRIANGULO', 'CIRCULO', 'X', 'QUADRADO', 'SELECT', 'L3', 'R3', 'START', 'CIMA', 'DIREITA', 'BAIXO', 'ESQUERDA']
 CAN = BUTTONS[:8] + BUTTONS[9:11]                                 # (os que o dono pode proibir)
-SAY = {'botao': 'BOTAO PROIBIDO', 'turbo': 'CONTROLE TURBO', 'macro': 'COMANDOS GRAVADOS', 'alterado': 'JOGO ALTERADO', 'suspeito': 'JOGO ALTERADO'}
+SAY = {'botao': 'BOTAO PROIBIDO', 'turbo': 'CONTROLE TURBO', 'macro': 'COMANDOS GRAVADOS', 'alterado': 'JOGO ALTERADO', 'suspeito': 'JOGO ALTERADO', 'regras': 'JOGO FORA DAS REGRAS'}
 ACTIONS = ('avisa', 'anula', 'perde')
 RULES = {'botoes': ['L2'], 'acao': 'avisa', 'vezes': 3, 'castigo': True, 'avisos': 1, 'dias': 1}
 FAST, FAST_N = 3, 40                                              # (passos entre dois toques; 60 passos por segundo)
 SEQ, SEQ_N = 12, 5
 KEEP_S, MOST_DAYS = 30 * DAY, 30
+RIVALS, RULES_S = 3, 7 * DAY
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS inputs(match TEXT, fight INT, player TEXT, other TEXT, at INT, steps INT, presses INT, counts TEXT, bad TEXT, PRIMARY KEY(match, fight, player));
 CREATE INDEX IF NOT EXISTS inputs_at ON inputs(at);
@@ -113,6 +116,28 @@ class Watch:
                 self.b.flag(pids[i], kind, m.mid, pids[1 - i])
             if bad and self.punishes:                             # (daqui a pouco: a luta ainda esta sendo encerrada)
                 asyncio.get_running_loop().call_later(1, self.punish, pids[i], next(iter(bad)))
+
+    def parted(self, m, k):
+        """Os jogos de uma luta viraram lutas diferentes. Uma vez pode ser defeito ou o rival; sempre, e o jogo da pessoa."""
+        pids = [p.pid for p in m.players]
+        for i, pid in enumerate(pids):
+            self.b.flag(pid, 'regras', m.mid, pids[1 - i])
+            since = max(self.b.now() - RULES_S, self.s.control.mark(pid)['clean'])
+            n = self.b.one("SELECT COUNT(DISTINCT other) n, COUNT(*) FROM flags WHERE player=? AND kind='regras' AND at>=?", pid, since)
+            ended = self.b.one("SELECT COUNT(*) FROM matches WHERE (p0=? OR p1=?) AND reason='luta' AND at>=?", pid, pid, since)[0]
+            if n[0] < RIVALS or n[1] <= ended:
+                continue
+            row = self.b.one('SELECT bad FROM inputs WHERE match=? AND fight=? AND player=?', m.mid, k, pid)
+            bad = json.loads(row['bad']) if row else {}
+            if 'regras' in bad:
+                continue
+            bad['regras'] = 1
+            if row:
+                self.b.run('UPDATE inputs SET bad=? WHERE match=? AND fight=? AND player=?', json.dumps(bad), m.mid, k, pid)
+            else:
+                self.b.run('INSERT INTO inputs VALUES(?,?,?,?,?,?,?,?,?)', m.mid, k, pid, pids[1 - i], self.b.now(), 0, 0, json.dumps([0] * 16), json.dumps(bad))
+            if self.punishes:
+                asyncio.get_running_loop().call_later(1, self.punish, pid, 'regras')
 
     def split(self, m, k, readers):
         """Os dois jogos viraram lutas diferentes."""

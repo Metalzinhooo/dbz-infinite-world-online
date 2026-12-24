@@ -492,6 +492,27 @@ int plat_can(int what) {
     return what == 1 || what == 2 || what == 4;
 #endif
 }
+/* the notice of a new version (ui.c): the launcher is the one that downloads and installs it. It opens its own window when it
+   finds atualizar.txt in the game's folder: the one that began this game (IW_LAUNCHER) is still there, or it is opened,
+   from the folder above */
+int plat_update(int go) {
+    char mark[600], exe[600];
+    SDL_PathInfo what;
+    const int waits = getenv("IW_LAUNCHER") != NULL;
+    snprintf(mark, sizeof mark, "%s/atualizar.txt", plat_data_dir()), snprintf(exe, sizeof exe, "%s/../Iniciar.exe", plat_data_dir());
+    if (!waits && (!SDL_GetPathInfo(exe, &what) || what.type != SDL_PATHTYPE_FILE)) return 0;
+    if (!go) return 1;
+    FILE *f = fopen(mark, "wb");
+    if (!f) { rt_log("update: %s could not be written", mark); return 0; }
+    fclose(f);
+    if (!waits && !SDL_OpenURL(exe)) { rt_log("update: the launcher did not open: %s", SDL_GetError()); remove(mark); return 0; }
+    rt_log("update: left to the launcher (%s)", waits ? "the one that is open" : exe);
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_EVENT_QUIT;
+    SDL_PushEvent(&e);
+    return 1;
+}
 void plat_open_url(const char *url) { if (!SDL_OpenURL(url)) rt_log("browser: %s", SDL_GetError()); }
 void plat_restart(void) {
 #ifdef _WIN32
@@ -624,6 +645,16 @@ static void window_step(void) {
         }
     }
     g_mute = g_cfg[CF_BACKMUTE] && !(SDL_GetWindowFlags(s_top) & SDL_WINDOW_INPUT_FOCUS);
+    {   /* (tests) IW_MOUSE_SEQ="ms:x:y:hit ...": the pointer there, so long after a screen or a corner's button is first up */
+        static const char *seq;
+        static Uint64 from;
+        static int asked;
+        if (!asked) asked = 1, seq = getenv("IW_MOUSE_SEQ");
+        if (seq && !from && ui_shown()) from = SDL_GetTicks();
+        int at, hit, n = 0;
+        float x, y;
+        if (seq && from && sscanf(seq, "%d:%f:%f:%d%n", &at, &x, &y, &hit, &n) == 4 && SDL_GetTicks() - from >= (Uint64)at) seq += n, mouse_to(x, y, hit, hit);
+    }
     int hide = SDL_GetTicks() - s_mouse_at > 3000 || (fighting() && !ui_up());
     if (hide != hidden) { hidden = hide; if (hide) SDL_HideCursor(); else SDL_ShowCursor(); }
     if (!hide) cursor_step();

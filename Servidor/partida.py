@@ -361,6 +361,8 @@ class Match:
     def diverged(self):
         if self.fight_at:
             self.s.watch.split(self, self.settled, self.readers)
+        if self.fighting:
+            self.s.watch.parted(self, self.settled)
         if self.kind == 'R' and self.fighting:
             bank, pids = self.s.bank, [p.pid for p in self.players]
             had = [bank.disputes(p) for p in pids]

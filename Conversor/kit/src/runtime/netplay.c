@@ -290,6 +290,21 @@ static int s_peer_can, s_full;
 static int s_skins_on, s_peer_skins, s_srv_skins, s_wears[2], s_srv_magic, s_magics[2];
 static uint32_t s_has[2], s_srv_has[2];     /* bit n: skin n */
 static int s_peer_sv, s_sv_on;              /* the vote for the stage (stagevote.c): the guest knows it; this match has it */
+/* the competitive rules (comp.h), of any match between two games that know them: as with the vote, the guest says so in its
+   hello, and the host answers in a region that is none, for who watches and the replays as well */
+/* which rules they are has a number, 1 to 7, raised with any change that a fight would show: with another number there are
+   none, and both games play the disc's. The host's answer has it as well, and which of the two sets this match has (they
+   who watch are not told that a fight is ranked) */
+#define RULES 3u
+#ifdef IW_PC_DEBUG                  /* (the test build may say it has others) */
+static uint32_t try_rules(void) { const char *e = getenv("IW_RULES"); return e ? (uint32_t)atoi(e) : 3u; }
+#undef RULES
+#define RULES try_rules()
+#endif
+#define COMP_CAN ((RULES & 3u) << 4 | (RULES & 4u) << 5)      /* (of the low byte: 0x40 is the stages' vote) */
+#define COMP_MARK 0xffffffd0u
+static int s_peer_comp, s_comp_on;
+int np_comp(void) { return s_comp_on; }                        /* 0 none, 1 the mod's (not in use), 2 a tournament's (comp.h) */
 static uint32_t start_mark(void) {
     return s_skins_on ? SKINS_BIT | (uint32_t)s_full << 30 | (s_has[0] >> 1 & 0x7FFF) << 15 | (s_has[1] >> 1 & 0x7FFF) : s_full ? FULL_MARK : 0;
 }
@@ -301,7 +316,7 @@ static void say_hello(void) {
     memcpy(h.name, s_name, NP_NAME);
     h.name[NP_NAME - 1] = CAN_FULL;
     if (!s_hosting && s_by_server) h.delay |= SKINS_BIT | (uint32_t)SKINS << 8;
-    if (!s_hosting) h.delay |= SV_CAN;
+    if (!s_hosting) h.delay |= SV_CAN | COMP_CAN;
     send_msg(M_HELLO, &h, sizeof h);
     if (s_by_server && (s_flags & 32)) send_msg(M_PADS, (const uint8_t[5]){0}, 5);     /* (none: the server knows we can read them) */
     s_heard = now_ms();
@@ -579,6 +594,8 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         s_peer_can = h.name[NP_NAME - 1] == CAN_FULL;
         s_peer_skins = s_hosting && h.delay >> 8 == (SKINS_BIT >> 8 | (uint32_t)SKINS);
         s_peer_sv = s_hosting && (h.delay & SV_CAN);
+        s_peer_comp = s_hosting && (h.delay & 0xB0u) == COMP_CAN;
+        if (s_hosting && !s_peer_comp) rt_log("online: the other game has other rules (%x): the disc's for both", h.delay & 0xB0u);
         s_delay = s_hosting ? my_delay() : h.delay;
         if (s_delay < 1 || s_delay > 15) s_delay = 3;
         s_hello_in = 1;
@@ -602,6 +619,13 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         n -= 4;
         if (s_hosting || s_go) break;
         if (at == SV_MARK) { s_sv_on = n == 4; break; }      /* (games of before it pass it by) */
+        if (at == COMP_MARK) {
+            uint32_t v = 0;
+            if (n == 4) memcpy(&v, p + 4, 4);
+            s_comp_on = (v & 255u) == RULES && (v >> 8 == 1u || v >> 8 == 2u) ? (int)(v >> 8) : 0;
+            if (!s_comp_on) fail(NP_FAILED, "The other player has\nanother version of the game.");
+            break;
+        }
         for (int i = 0; i < s_want_n; i++)          /* (only what this game asked for: the other may be anybody) */
             if (s_want[i].addr == at && s_want[i].len == n) {
                 memcpy(g_ram + at, p + 4, n);
@@ -1241,7 +1265,12 @@ static void latest_is(const char *v, int must) {
     s_must = newer && must;
     UNLOCK;
 }
-const char *np_latest(void) { return s_latest[s_latest_now]; }
+const char *np_latest(void) {
+#ifdef IW_PC_DEBUG
+    if (getenv("IW_LATEST")) return getenv("IW_LATEST");       /* (the test build: as if a new version were out) */
+#endif
+    return s_latest[s_latest_now];
+}
 int np_must_update(void) { return s_must; }
 int np_turned_away(const char *l) {
     char v[16];
@@ -1659,7 +1688,12 @@ int np_watching(void) { return s_watch; }
 int np_watchers(void) { return s_watchers; }
 int np_by_server(void) { return s_by_server; }
 int np_one_fight(void) { return s_flags & 1; }
-int np_is_ranked(void) { return s_flags >> 1 & 1; }
+int np_is_ranked(void) {
+#ifdef IW_PC_DEBUG
+    if (getenv("IW_RANKED")) return 1;                         /* (the test build: a ranked fight without a server) */
+#endif
+    return s_flags >> 1 & 1;
+}
 int np_finished(void) { return s_over || (s_results && (s_flags & 1) && !votes()); }
 int np_votes(void) { return (s_active || s_left) && votes(); }
 void np_vote(NpVote *v) {
@@ -1746,7 +1780,7 @@ static void tune_delay(void) {
 int np_begin(const NpRegion *r, int n) {
     LOCK;
     uint64_t t0 = now_ms();
-    s_want = r, s_want_n = n, s_full = s_skins_on = s_sv_on = 0;
+    s_want = r, s_want_n = n, s_full = s_skins_on = s_sv_on = s_comp_on = 0;
     sv_reset();
     if (s_hosting && !s_rp.on) {
         uint32_t last;
@@ -1754,7 +1788,7 @@ int np_begin(const NpRegion *r, int n) {
         s_full = s_peer_can && !last;
         s_skins_on = s_by_server && s_srv_skins && s_peer_skins && !last;
         for (int i = 0; i < 2; i++) s_has[i] = s_srv_has[i];
-        s_sv_on = s_peer_sv;
+        s_sv_on = s_peer_sv, s_comp_on = s_peer_comp ? 2 : 0;      /* (the same rules whatever the match: ranked, quick or a room) */
     }
     if (s_state == NP_CONNECTED) send_msg(M_READY, NULL, 0);
     while (s_state == NP_CONNECTED && !s_peer_ready && now_ms() - t0 < 2 * LOST_MS) wait_some();
@@ -1771,6 +1805,7 @@ int np_begin(const NpRegion *r, int n) {
             if (!send_msg(M_REGION, b, r[i].len + 4u)) break;
         }
         if (s_sv_on) send_msg(M_REGION, (const uint32_t[2]){SV_MARK, 1}, 8);
+        if (s_comp_on) send_msg(M_REGION, (const uint32_t[2]){COMP_MARK, RULES | (uint32_t)s_comp_on << 8}, 8);
         if (!b || !send_msg(M_GO, NULL, 0)) fail(NP_LOST, "The connection was lost.");
         else s_go = 1;
         free(b);
@@ -1811,6 +1846,7 @@ int np_begin(const NpRegion *r, int n) {
                 free(b);
             }
             if (s_sv_on) rp_put(M_REGION, (const uint32_t[2]){SV_MARK, 1}, 8);
+            if (s_comp_on) rp_put(M_REGION, (const uint32_t[2]){COMP_MARK, RULES | (uint32_t)s_comp_on << 8}, 8);
             rp_put(M_GO, (const uint8_t[3]){(uint8_t)s_wears[0], (uint8_t)s_wears[1], (uint8_t)(s_magics[0] | s_magics[1] << 4)}, 3);
         }
         rt_log("online: the match begins (%d regions %s%s)", s_hosting ? n : (int)s_regions_in, s_hosting ? "sent" : "received", s_full ? ", every skill" : "");

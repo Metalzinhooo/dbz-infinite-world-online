@@ -26,13 +26,15 @@ def manifest(version):
         return ('uses-permission', {'name': 'android.permission.' + n}, [])
     return ak.encode(('manifest', {'versionCode': ak.number(version), 'versionName': version, '_package': PACKAGE}, [
         ('uses-sdk', {'minSdkVersion': 28, 'targetSdkVersion': 33}, []),
-        perm('REQUEST_INSTALL_PACKAGES'),
+        perm('REQUEST_INSTALL_PACKAGES'), perm('INTERNET'),
         ('queries', {}, [('package', {'name': ak.PACKAGE}, [])]),
         ('uses-feature', {'name': 'android.hardware.touchscreen', 'required': False}, []),
         # extractNativeLibs: o compilador e o Python sao programas, e so rodam da pasta do proprio app
         ('application', {'theme': (1, 0x1030006), 'label': LABEL, 'icon': (1, 0x7f010000), 'hasCode': True, 'allowBackup': False, 'extractNativeLibs': True}, [
             ('activity', {'name': ak.PACKAGE + '.Converter', 'exported': True, 'launchMode': 2, 'configChanges': (0x11, 0x40003ffc)}, [
-                ('intent-filter', {}, [('action', {'name': 'android.intent.action.MAIN'}, []), ('category', {'name': 'android.intent.category.LAUNCHER'}, [])])])])]))
+                ('intent-filter', {}, [('action', {'name': 'android.intent.action.MAIN'}, []), ('category', {'name': 'android.intent.category.LAUNCHER'}, [])])]),
+            # o .apk da versao nova, so para o instalador do Android
+            ('provider', {'name': ak.PACKAGE + '.Files', 'authorities': PACKAGE + '.arquivos', 'exported': False, 'grantUriPermissions': True}, [])])]))
 
 
 def python_program(prefix, work):
