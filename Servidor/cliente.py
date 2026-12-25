@@ -82,7 +82,7 @@ async def get(r, seconds=20):
     data = await asyncio.wait_for(r.readline(), seconds)
     if not data:
         raise EOFError
-    return data.decode().rstrip('\n')
+    return data.decode('latin-1').rstrip('\n')
 
 
 class Menu:

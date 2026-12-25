@@ -84,8 +84,9 @@ static float tuck_in(const Tuck *t, int k, const V3 size, V3 *p) {
     const float q = r / lim;
     /* (one with a tail wears nothing wide: what is far from his legs is that) */
     const float far = s_at.chr == 23 || s_at.chr == 28 || s_at.chr == 33 || s_at.chr == 40 ? 1.2f : k >= T_HIPS ? 1.45f : 1.7f;
-    if (q <= .84f || q > far + .4f) return 0;
-    float to = .84f + .10f * (1 - expf((.84f - q) / .10f));
+    const float on = k == T_CHEST ? .97f : k == T_HIPS ? .92f : .84f, room = k == T_CHEST ? .02f : k == T_HIPS ? .05f : .10f;       /* (a plate on his chest stays close to it) */
+    if (q <= on || q > far + .4f) return 0;
+    float to = on + room * (1 - expf((on - q) / room));
     to += (q - to) * smooth(far, far + .4f, q);              /* (what stands well off him is not under it) */
     const float n = to / q;
     if (k == T_CUFF || k == T_CUFF_L) l.y *= n; else l.x *= n;
@@ -99,6 +100,39 @@ static float tuck_far(V3 p, V3 a, V3 b) {
     q = q < 0 ? 0 : q > 1 ? 1 : q;
     const V3 o = sub(e, mul(d, q));
     return sqrtf(dot(o, o));
+}
+/* heads of another shape, his own reshaped (a cap over it would show its edge): the grey one's great skull and small chin, and the
+   doctor's hat out of the way of what takes its place. in the skull's measure; fresh: the first strip of its mesh */
+static int headed(uint32_t *v, uint32_t n, uint32_t per, uint64_t hash, int fresh) {
+    static int whole;
+    if (legend()) return 0;
+    const int pack = pack_look(look_now()) / DEMONS, grey = s_at.chr == 11 && pack == PACK_SPACE, hat = s_at.chr == 27 && (pack == PACK_SPACE || pack == PACK_DESERT || pack == PACK_DRUID);
+    if (!grey && !hat) return 0;
+    const Place *h = &s_at.skull;
+    const V3 z = demon_size(demon_of(s_at.chr), s_at.form, SKULL);
+    V3 lo = {99, 99, 99}, hi = {-99, -99, -99}, q[256];
+    if (n > 256) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        V3 p;
+        memcpy(&p, &v[per * i], 12);
+        const V3 e = sub(p, h->o);
+        q[i] = p = (V3){dot(e, h->x) / z.x, dot(e, h->y) / z.y, dot(e, h->z) / z.z};
+        lo = (V3){fminf(lo.x, p.x), fminf(lo.y, p.y), fminf(lo.z, p.z)}, hi = (V3){fmaxf(hi.x, p.x), fmaxf(hi.y, p.y), fmaxf(hi.z, p.z)};
+    }
+    if (fresh) whole = hash == 0x1b850deff59f6850ull || (lo.y > .2f && hi.y < 1.6f && lo.z > .5f && hi.z < 1.35f && lo.x > -1.0f && hi.x < 1.0f);     /* (his skull; his face, whatever it says) */
+    if (grey ? !whole : lo.y < .9f || lo.x < -1.6f || hi.x > 1.6f || lo.z < -1.8f || hi.z > 1.8f || hi.y < 1.6f || hi.y > 3.6f) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        V3 p = q[i];
+        if (hat) { if (p.y > 1.5f) p.y = 1.5f + (p.y - 1.5f) * .08f; }
+        else {
+            if (fabsf(p.x) > .97f) p.x *= (.97f + .06f * (fabsf(p.x) - .97f)) / fabsf(p.x);                                   /* (no ears) */
+            const float t = smooth(.35f, 1.75f, p.y), s = smooth(-.9f, -.4f, p.y) * (1 - smooth(-.4f, .5f, p.y));
+            p = (V3){p.x * (1 + .40f * t) * (1 - .14f * s), p.y + .34f * t, p.z * (1 + (p.z > 0 ? .14f : .48f) * t)};
+        }
+        p = add(h->o, turn(h, (V3){p.x * z.x, p.y * z.y, p.z * z.z}));
+        memcpy(&v[per * i], &p, 12);
+    }
+    return 1;
 }
 /* a strip's places, drawn in: v its data, per words each; body: it is of what he wears. 0: none moved */
 static int tuck(uint32_t *v, uint32_t n, uint32_t per, int body) {

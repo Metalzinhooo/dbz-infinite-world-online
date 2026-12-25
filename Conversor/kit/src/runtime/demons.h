@@ -70,18 +70,25 @@ static void blade_wing(int d, V3 root, float size, float from, float to, int n, 
     }
     s_wave = 0;
 }
+#include "fitted.h"
 /* a cape in rags: from his shoulders down */
 static V3 rags_at(const void *arg, float a, float b) {
     const float *k = arg, x = a * 2 - 1, cut = .10f * (float)fabs(sinf(a * 22)) + .06f * sinf(a * 9);
     const float w = k[0] + k[1] * b, down = k[2] * b * (1 - cut * b), t = x * 1.15f;
     return (V3){sinf(t) * w, 1.75f - down - .30f * x * x * (1 - b), -.35f - cosf(t) * (1.05f + k[3] * b)};
 }
+/* (whole, or a half over one shoulder, or its two ends alone: not everybody has the same) */
+static V3 half_at(const void *arg, float a, float b) { const float *k = arg; return rags_at(arg, k[4] + (k[5] - k[4]) * a, b); }
 static void rags(float wide, float more, float tall, float out, int color) {
-    const float k[4] = {wide, more, tall, out};
+    const int kind = (s_who + s_who / 7 + (s_kitted() ? s_kit : 0)) % 3;
+    const float k[6] = {wide * .92f, more * .8f, tall * (kind == 1 ? .72f : .86f), out * .85f, 0, .52f}, l[6] = {k[0], k[1], tall * .9f, k[3], .06f, .30f}, m[6] = {k[0], k[1], tall * .8f, k[3], .70f, .94f};
     joint_(J_CHEST);
     s_wave = SWAY;
-    leaf(rags_at, k, 6, color);
+    if (kind == 0) leaf(rags_at, k, 6, color);
+    if (kind == 1) leaf(half_at, k, 4, color);
+    if (kind == 2) leaf(half_at, l, 2, color), leaf(half_at, m, 2, color);
     s_wave = 0;
+    if (kind == 1) disc((V3){-1.25f, 1.45f, .75f}, unit((V3){-.5f, .4f, 1}), .30f, .24f, .2f, SK_TRIM, SK_LIGHT1);
 }
 /* a pair of horns at his temples. kind: 0 up, 1 a bull's, 2 a ram's, 3 a dragon's, swept back */
 static void temples(int kind, float h, float r, int color) {
@@ -132,6 +139,8 @@ static void spine(int n, float h, int color) {
 }
 /* the shoulders. kind: 0 a plate with a thorn, 1 a skull with tusks, 2 a samurai's, in rows, 3 crystals */
 static void shoulders(int kind, float big, int only) {
+    big *= .84f;
+    if (s_kitted() && kit(k_kit[s_kit].pad) != 'o') { padwear(kit(k_kit[s_kit].pad), big / .84f, SK_LIGHT1, only); return; }
     for (int d = -1; d <= 1; d += 2) {
         if (only && only != d) continue;
         side_(J_SHOULDER_HALF, d);
@@ -171,44 +180,14 @@ static void shoulders(int kind, float big, int only) {
             }
     }
 }
-/* the forearms: a bracer with its rings; claws of h over the hand, a blade of b off the elbow */
-static void arms(int color, float claws, float blade) {
-    for (int d = -1; d <= 1; d += 2) {
-        side_(J_CUFF, d);
-        const V3 ax = vx(-d, 1, 0, 0);                       /* (back to the elbow) */
-        band((V3){0, 0, 0}, ax, (float[]){.05f, .76f}, (float[]){1.75f, 1.0f}, (float[]){-.12f, 1}, (float[]){-.12f, 1}, color);
-        ring((V3){0, 0, 0}, ax, -.08f, .2f, .84f, .2f, SK_TRIM);
-        ring((V3){0, 0, 0}, ax, 1.6f, 1.88f, 1.06f, .22f, SK_TRIM);
-        if (blade > 0) horn((V3){(float)-d * 1.0f, .8f, -.2f}, vx(-d, .8f, .75f, -.3f), BACK, blade, .5f, .08f, .34f, 5, P_BLADE);
-        side_(J_WRIST, d);
-        for (int i = -1; claws > 0 && i <= 1; i++)
-            horn((V3){(float)d * .25f, .62f, .05f + .34f * (float)i}, vx(d, 1, .22f, .10f * (float)i), DOWN, claws, .42f, .07f, .16f, 4, P_BLADE);
-    }
-}
+/* the forearms, the shins (fitted.h: each fighter his own kind); claws of h over the hand, a blade of b off the elbow */
+static void clawed(float claws) { if (claws > 0) for (int d = -1; d <= 1; d += 2) { side_(J_WRIST, d); for (int i = -1; i <= 1; i++) horn((V3){(float)d * .30f, .40f, .05f + .26f * (float)i}, vx(d, 1, .16f, .08f * (float)i), DOWN, claws * .62f, .42f, .05f, .11f, 4, P_BLADE); } }
+static void arms(int color, float claws, float blade) { armwear(s_kitted() ? kit(k_kit[s_kit].arm) : 'a', color, 0, blade), clawed(claws); }
 static float s_knee = .72f;                                 /* how far ahead the knee is: less in tight clothes */
-static void legs(int color, float thorn) {
-    for (int d = -1; d <= 1; d += 2) {
-        side_(J_SHIN, d);
-        shell((V3){0, .1f, .05f}, -1.35f, 1.35f, .35f, 1.02f, 1.12f, 3.2f, 1.22f, 1.25f, color, SK_TRIM);
-        side_(J_KNEE, d);
-        ball((V3){0, -.05f, s_knee}, AHEAD, .84f, 0, 1.15f, 3, SK_ACCENT, 0);
-        if (thorn > 0) horn((V3){0, .1f, s_knee + .7f}, (V3){0, .75f, .8f}, BACK, thorn * 1.15f, .5f, .22f, .28f, 4, P_HORN);
-    }
-}
-/* his belt and what hangs from it, before and behind; what is on it a picture */
-static void belt(int buckle, int cloth, float down) {
-    joint_(J_HIPS);
-    s_shape.y = .82f;
-    if (s_who != 29) ring((V3){0, 1.75f, .02f}, UP, 0, .42f, 1.92f, .2f, SK_DARK);      /* (the fat Buu has a belt, and trousers wider than any) */
-    s_shape.y = 1;
-    disc((V3){0, 1.96f, 1.48f}, AHEAD, .56f, .48f, .26f, SK_TRIM, buckle);
-    for (int d = -1; d <= 1; d += 2) horn(vx(d, .42f, 2.2f, 1.55f), vx(d, 1, .55f, .1f), UP, .8f, .9f, .1f, .1f, 3, P_HORN);
-    if (down > 0) {
-        shell((V3){0, 0, .1f}, -.34f, .34f, 1.8f - down, 1.95f, 2.0f, 1.8f, 1.8f, 1.5f, cloth, SK_TRIM);
-        shell((V3){0, 0, -.1f}, PI - .5f, PI + .5f, 1.7f - down, 1.95f, 2.0f, 1.8f, 1.75f, 1.45f, cloth, SK_TRIM);
-    }
-}
+static void legs(int color, float thorn) { legwear(s_kitted() ? kit(k_kit[s_kit].leg) : 'b', color, 0, thorn * .8f); }/* his belt and what hangs from it, before and behind; what is on it a picture */
+static void belt(int buckle, int cloth, float down) { jewels(), waistwear(s_kitted() ? kit(k_kit[s_kit].waist) : 'f', buckle, cloth, down); }
 static void high_collar(float up, float open, int color) {
+    s_necked = 1, up *= .8f;
     joint_(J_CHEST);
     shell((V3){0, .1f, -.05f}, open, 2 * PI - open, 1.3f, 1.42f, 1.2f, 1.5f + up, 1.98f, 1.62f, color, SK_TRIM);
 }
@@ -224,7 +203,10 @@ static void halo(V3 o, V3 ax, float r, int broken, int color) {
     enum { N = 14 };
     ax = unit(ax);
     const V3 u = unit(cross(fabsf(ax.y) > .9f ? AHEAD : UP, ax)), v = cross(ax, u);
-    s_wave = FLOAT;
+    const int back = s_bone != SKULL;
+    if (back) for (int d = -1; d <= 1; d += 2) held((V3){o.x + (float)d * r, o.y, o.z}, .10f, color);
+    else s_wave = FLOAT;
+    if (!back) broken = 0;
     for (int i = 0; i < N; i++) {
         if (broken && (i == 3 || i == 4 || i == 9)) continue;
         const float a = 2 * PI * (float)i / N, b = 2 * PI * ((float)i + (broken ? .82f : 1.02f)) / N;
@@ -238,7 +220,7 @@ static void halo(V3 o, V3 ax, float r, int broken, int color) {
 /* n lights that go with him, in an arch at his back */
 static void orbs(int n, float r, float size) {
     joint_(J_CHEST);
-    s_wave = FLOAT;
+    arch((V3){0, 1.0f, -1.9f}, r, r, -.55f, PI + .55f, SK_TRIM);
     for (int i = 0; i < n; i++) {
         const float a = -.55f + (PI + 1.1f) * (float)i / (float)(n - 1);
         const V3 o = {cosf(a) * r, 1.0f + sinf(a) * r, -1.9f};
@@ -333,7 +315,7 @@ static void demon_kid(int k) {                              /* the imp */
 }
 static void demon_gohan(int k) {                            /* the fallen one: a wing more each time, until his halo is whole */
     s_bone = SKULL;
-    halo((V3){0, 3.9f, -.35f}, (V3){.18f, 1, -.25f}, 1.25f, k < 3, k == 3 ? SK_GLOW : SK_LIGHT1);
+    halo((V3){0, 3.6f, -.35f}, (V3){.06f, 1, -.16f}, 1.25f, k < 3, k == 3 ? SK_GLOW : SK_LIGHT1);
     if (k < 3) { s_bone = SKULL; horn((V3){.84f, 1.62f, .15f}, (V3){.7f, 1, .1f}, BACK, 1.7f + .4f * (float)k, .8f, .18f, .2f, 5, P_HORN); }
     else temples(3, 2.4f, .2f, P_HORN);
     joint_(J_CHEST);

@@ -34,7 +34,7 @@ class Session:
         if self.conn.backlog() > 1 << 18:
             self.conn.close()
             return
-        self.conn.write(text.encode('ascii', 'replace'))
+        self.conn.write(text.encode('latin-1', 'replace'))             # (a letra do jogo é Latin-1: os acentos aparecem)
 
     async def run(self, text):
         p, old = self.p, self.p.session
@@ -407,6 +407,12 @@ class Session:
         if not self.p.lobby:
             raise ValueError
         return self.p.lobby
+
+    def do_box(self, text=''):
+        return self.s.mail.box(self.p.pid)
+
+    def do_take(self, text):
+        return 'OK TAKE\n' if text.strip().isdigit() and self.s.mail.claim(self.p.pid, int(text)) else 'NO GONE\n'
 
     def do_chat(self, text):
         c, now = self.s.cfg['lobby'], time.monotonic()

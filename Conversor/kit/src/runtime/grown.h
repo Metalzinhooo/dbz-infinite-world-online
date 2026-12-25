@@ -2,6 +2,7 @@
    includes it): the same clothes, and on them what each form has of its own. Of plain colours alone: the picture of these skins
    is all whole clothes (skins.c, palette) */
 static void g_pads(int k, int cap_, int rim, int tip, float s) {      /* caps on his shoulders: 0 round, 1 with a spire, 2 two plates, 3 a tyre */
+    s *= .86f;
     BOTH {
         side_(J_SHOULDER_HALF, d);
         const V3 o = vx(d, .20f, .20f, 0), ax = unit(vx(d, .5f, 1, 0));

@@ -166,11 +166,12 @@ enum { BG_X = 1186, BG_Y = 626, BG_S = 70 };
 static struct { volatile uint32_t at; volatile int lit, over, go; int drawn; } s_bg;
 void ui_bag(int lit) { s_bg.lit = lit, s_bg.at = now_ms() | 1; }
 int ui_bag_on(void) { return s_bg.at && (int32_t)(now_ms() - s_bg.at) < 250 && !ui_up(); }
-void ui_bag_go(void) { ui_open(UI_BAG, 0, 1); }
+void ui_bag_go(void) { ui_open(s_bg.lit == 2 ? UI_MAIL : UI_BAG, 0, 1); }
 static int bag_mouse(float x, float y, int hit) {
-    s_bg.over = g_cfg[CF_MOUSE] && ui_bag_on() && x >= BG_X - 8 && x < BG_X + BG_S + 8 && y >= BG_Y - 8 && y < BG_Y + BG_S + 8;
+    s_bg.over = 0;
+    if (g_cfg[CF_MOUSE] && ui_bag_on() && x >= BG_X - 8 && x < BG_X + BG_S + 8) s_bg.over = y >= BG_Y - 8 && y < BG_Y + BG_S + 8 ? 1 : y >= BG_Y - BG_S - 20 && y < BG_Y - 8 ? 2 : 0;
     if (!s_bg.over) return 0;
-    if (hit) s_bg.over = 0, ui_bag_go();
+    if (hit) { const int to = s_bg.over == 2 ? UI_MAIL : UI_BAG; s_bg.over = 0, ui_open(to, 0, 1); }
     return 1;
 }
 static float bag_round(float x, float y, float w, float h, float r) {      /* how far out of a round box about 0, 0; below 0: in it */
@@ -194,11 +195,82 @@ static uint32_t bag_at(float u, float v, int on) {
     if (strap < 0) return strap > -.05f ? ink : RGB(150, 56, 20);
     return grip < 0 && grip > -.12f ? ink : back;
 }
+/* ---- the box of gifts and messages: a button over the inventory's, and its page. Lines: "M|id|state|gift", then
+   "T|piece of the text". state 1: a gift to claim; 2: claimed; 0: only words */
+static int box_state(const char *l) { return ses_int(l, 2); }
+/* an envelope w x h: its paper, the folds, the flap and a dragon ball for a seal; open: already claimed, paler */
+static void envelope(int x, int y, int w, int h, int fresh) {
+    const uint32_t ink = RGB(92, 48, 18), paper = fresh ? RGB(255, 244, 214) : RGB(196, 202, 214), shade = fresh ? RGB(255, 222, 160) : RGB(160, 168, 184);
+    box(x, y, w, h, 6, paper, shade, 255, ink, 2);
+    for (int i = 2; i < w - 2; i++) {
+        const float u = (float)i / (float)w, k = u < .5f ? u * 2 : (1 - u) * 2;
+        const int flap = y + 2 + (int)(k * (float)h * .52f), fold = y + h - 3 - (int)(k * (float)h * .34f);
+        for (int j = y + 2; j < flap; j++) flag_dot(x + i, j, shade, .75f);
+        for (int j = 0; j < 2; j++) flag_dot(x + i, flap + j, ink, .9f), flag_dot(x + i, fold + j, ink, .45f);
+    }
+    const int r = h / 6 > 4 ? h / 6 : 4;
+    disc(x + w / 2, y + (int)((float)h * .54f), r, fresh ? RGB(255, 190, 50) : RGB(150, 160, 180), fresh ? RGB(232, 104, 12) : RGB(120, 128, 148), ink, 1.5f);
+    if (fresh) disc(x + w / 2, y + (int)((float)h * .54f), r / 3 > 1 ? r / 3 : 2, RGB(214, 24, 20), RGB(190, 16, 16), RGB(190, 16, 16), 1);
+}
+static void box_button(int on, int gifts) {
+    const int x = BG_X, y = BG_Y - BG_S - 14;
+    box(x, y, BG_S, BG_S, 13, on ? RGB(255, 158, 54) : RGB(52, 76, 120), on ? RGB(214, 84, 20) : RGB(24, 34, 60), 255, on ? C_GOLD : C_WHITE, 3);
+    envelope(x + 9, y + BG_S / 2 - 17, BG_S - 18, 34, 1);
+    if (gifts) {
+        disc(x + BG_S - 6, y + 6, 14, RGB(255, 92, 72), RGB(206, 26, 32), C_WHITE, 2);
+        text(x + BG_S - 6, y + 6, gifts > 99 ? "99" : fmt("%d", gifts), 13, C_WHITE, MID, 0);
+    }
+    if (on) {
+        const char *say = T("Gifts and messages");
+        const int w = (int)text_w(say, 18) + 28;
+        box(x - 14 - w, y + BG_S / 2 - 19, w, 38, 9, RGB(24, 34, 52), RGB(14, 22, 36), 255, RGB(70, 90, 122), 1.4f);
+        text((float)(x - 14 - w / 2), y + BG_S / 2.f, say, 18, C_WHITE, MID, 0);
+    }
+}
+static void mailbox(void) {
+    static int page;
+    const SesBlock *b = want(SES_BOX, 3000, "BOX");
+    int first[40], n = 0;
+    frame(1);
+    envelope(X0 + 16, TOP - 40, 58, 40, 1);
+    text((float)(X0 + 88), (float)TOP - 20, T("Gifts and messages"), 30, C_GOLD, LEFT, 0);
+    foot(T("L1 / R1: tabs      Cross / click: choose      Triangle / Esc: close"));
+    if (button(30, X1 - 170, 626, 170, 42, T("Close"), 0, 1)) { ui_close(); return; }
+    if (!reachable(b)) return;
+    for (int i = 0; i < b->n && n < 40; i++) if (b->line[i][0] == 'M') first[n++] = i;
+    const int pages = n > 3 ? (n + 2) / 3 : 1;
+    if (page >= pages) page = 0;
+    if (!n) text(640, 330, T("Nothing here yet."), 24, C_WHITE, MID, 0);
+    for (int k = 0; k < 3 && page * 3 + k < n; k++) {
+        const char *m = b->line[first[page * 3 + k]];
+        const int y = TOP + 10 + k * 158, state = box_state(m);
+        char say[320], gift[96], id[24];
+        int len = 0;
+        say[0] = 0;
+        ses_field(m, 1, id, sizeof id), ses_field(m, 3, gift, sizeof gift);
+        for (int i = first[page * 3 + k] + 1; i < b->n && b->line[i][0] == 'T' && len < (int)sizeof say - 1; i++) len += snprintf(say + len, sizeof say - (size_t)len, "%s", b->line[i] + 2);
+        box(X0 + 10, y, X1 - X0 - 20, 148, 14, state == 1 ? RGB(58, 40, 70) : C_PANEL, RGB(20, 30, 44), 255, state == 1 ? C_GOLD : C_FRAME, 2);
+        envelope(X0 + 28, y + 40, 84, 60, state != 2);
+        wrap((float)(X0 + 130), (float)y + 24, say, 18, C_WHITE, X1 - X0 - 390, 24, LEFT);
+        if (gift[0]) text((float)(X0 + 130), (float)y + 128, fmt("%s %s", T("Gift:"), gift), 18, C_GOLD, LEFT, X1 - X0 - 390);
+        if (state == 1) {
+            if (button(100 + k, X1 - 230, y + 88, 200, 48, T("Claim"), 1, 1)) ses_ask("TAKE %s", id), ses_ask("BOX"), ses_forget(SES_SHOP);
+        } else if (state == 2) text((float)(X1 - 130), (float)y + 112, T("Claimed"), 20, C_WHITE, MID, 0);
+    }
+    if (pages > 1) {
+        if (button(40, X0 + 360, 626, 60, 42, "<", 0, 1)) page = (page + pages - 1) % pages;
+        text((float)(X0 + 466), 647, fmt("%d / %d", page + 1, pages), 20, C_WHITE, MID, 0);
+        if (button(41, X0 + 512, 626, 60, 42, ">", 0, 1)) page = (page + 1) % pages;
+    }
+}
 static int bag_tick(void) {
     int keys = 0;
     ses_copy(SES_SHOP, &s_got[SES_SHOP]);
     for (int i = 0; i < s_got[SES_SHOP].n; i++) if (s_got[SES_SHOP].line[i][0] == 'Y') keys += ses_int(s_got[SES_SHOP].line[i] + 2, 1);
-    const int on = s_bg.lit || s_bg.over, now = ui_bag_on() ? 1 + on + 2 * keys : 0;
+    ses_copy(SES_BOX, &s_got[SES_BOX]);
+    int gifts = 0;
+    for (int i = 0; i < s_got[SES_BOX].n; i++) if (!strncmp(s_got[SES_BOX].line[i], "M|", 2) && box_state(s_got[SES_BOX].line[i]) == 1) gifts++;
+    const int sel = s_bg.lit ? s_bg.lit : s_bg.over, on = sel == 1, now = ui_bag_on() ? 1 + sel + 3 * keys + 3000 * gifts : 0;
     if (now == s_bg.drawn) return 0;
     s_bg.drawn = now;
     if (!now) return 0;
@@ -223,5 +295,6 @@ static int bag_tick(void) {
         box(BG_X - 14 - w, BG_Y + BG_S / 2 - 19, w, 38, 9, RGB(24, 34, 52), RGB(14, 22, 36), 255, RGB(70, 90, 122), 1.4f);
         text((float)(BG_X - 14 - w / 2), BG_Y + BG_S / 2.f, say, 18, C_WHITE, MID, 0);
     }
+    box_button(sel == 2, gifts);
     return 1;
 }

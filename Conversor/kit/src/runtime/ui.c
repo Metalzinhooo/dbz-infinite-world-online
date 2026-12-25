@@ -1180,6 +1180,7 @@ int ui_tick(void) {
         s_news = 0;
         if (s_page == UI_SHOP) shop();
         else if (s_page == UI_BAG) bag();
+        else if (s_page == UI_MAIL) mailbox();
         else if (s_page == UI_PROFILE) profile();
         else if (s_page == UI_UPDATE) update();
         else settings();

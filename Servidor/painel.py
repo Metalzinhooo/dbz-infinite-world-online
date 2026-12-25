@@ -18,6 +18,8 @@ import secrets
 import shutil
 import sqlite3
 import time
+import unicodedata
+import re
 
 import avisos
 import comandos
@@ -144,11 +146,15 @@ def supervised():
         return False
 
 
-def spoken(v, most=80):
-    """Um texto que o jogo sabe mostrar."""
-    t = text(v, most)
-    if not t or not t.isascii() or not t.isprintable() or '|' in t:
-        raise No('Escreva até %d letras, sem acento nem emoji.' % most)
+PLAIN = str.maketrans({'‘': "'", '’': "'", '“': '"', '”': '"', '–': '-', '—': '-', '…': '...'})
+
+
+def spoken(v, most=250):
+    """Um texto que o jogo sabe mostrar: a letra dele tem os acentos (Latin-1), mas não tem emoji."""
+    t = unicodedata.normalize('NFC', v).translate(PLAIN) if isinstance(v, str) else v
+    t = text(t, most)
+    if not t or not t.isprintable() or any(ord(c) > 255 for c in t) or '|' in t:
+        raise No('Escreva até %d letras, sem emoji.' % most)
     return t
 
 
@@ -223,6 +229,40 @@ class Panel:
         except Exception:                                         # (um defeito aqui nunca chega as lutas)
             log.exception('erro no painel')
             return {'no': 'Deu erro no servidor. Veja o registro.'}
+
+    # ---- as telas do app, sem APK novo: os arquivos de painel_app/ (Painel/enviar_telas.ps1 os manda para ca)
+    screens = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'painel_app')
+
+    def q_screen(self, q):
+        """A pagina do app, se a de la for outra, e as fotos que mudaram desde o APK (nome -> marca)."""
+        try:
+            with open(os.path.join(self.screens, 'app.html'), 'rb') as f:
+                page = f.read()
+        except OSError:
+            return {}
+        try:
+            with open(os.path.join(self.screens, 'base.json'), encoding='utf-8') as f:
+                base = json.load(f)
+        except (OSError, ValueError):
+            base = {}
+        photos, folder = {}, os.path.join(self.screens, 'fotos')
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+            with open(os.path.join(folder, name), 'rb') as f:
+                mark = hashlib.sha1(f.read()).hexdigest()
+            if base.get(name) != mark:
+                photos[name] = mark[:8]
+        v = hashlib.sha1(page).hexdigest()
+        return {'v': v, 'photos': photos, **({} if q.get('have') == v else {'html': page.decode('utf-8')})}
+
+    def q_photo(self, q):
+        name = q['name']
+        if not isinstance(name, str) or not re.fullmatch(r'[\w-]{1,40}[.](jpg|png)', name):
+            raise No('Foto inválida.')
+        try:
+            with open(os.path.join(self.screens, 'fotos', name), 'rb') as f:
+                return {'data': base64.b64encode(f.read()).decode()}
+        except OSError:
+            raise No('Não tenho essa foto.')
 
     def pair(self, rest):
         code, _, name = rest.partition('|')
@@ -1073,7 +1113,7 @@ class Panel:
         self.note('abriu um evento: moedas x%s por %d hora(s)' % (q['times'], hours))
 
     def q_welcome(self, q):
-        t = spoken(q['text']) if text(q['text'], 80) else ''
+        t = spoken(q['text']) if text(q['text'], 250) else ''
         self.s.control.put('welcome', t)
         self.note('mudou as boas-vindas para: ' + t if t else 'tirou as boas-vindas')
 
@@ -1220,7 +1260,7 @@ class Panel:
 
     def q_letter(self, q):
         """Uma carta, para uma pessoa (id) ou muitas (who). ref: um nome sorteado pelo app; o mesmo pedido repetido nao manda de novo."""
-        t, ref, (coins, item, name) = spoken(q['text'], 240), text(q['ref'], 24), self.gift(q)
+        t, ref, (coins, item, name) = spoken(q['text']), text(q['ref'], 24), self.gift(q)
         if len(ref) < 8:
             raise No('Pedido inválido.')
         one = self.person(q) if q.get('id') else None
@@ -1232,15 +1272,9 @@ class Panel:
             self.b.run('DELETE FROM panel_refs WHERE at<?', self.b.now() - 7 * DAY)
             for pid in ids:
                 has = item and self.b.shop.has(pid, item['id'])
-                if not self.s.mail.send(pid, t, '' if has else name, '' if one else ref):
+                if not self.s.mail.send(pid, t, '' if has else name, '' if one else ref, coins, item['id'] if item and not has else ''):
                     continue
-                n += 1
-                if coins:
-                    self.b.shop.give(pid, coins, 'ADMIN', 'carta:' + ref)
-                elif item and self.b.shop.key(item['id']):
-                    self.b.shop.give_key(pid, item['id'], 'ADMIN', 'carta:' + ref)
-                elif item and not has:
-                    self.b.run('INSERT INTO owned VALUES(?,?,?)', pid, item['id'], self.b.now())
+                n += 1                                             # (o presente so entra quando a pessoa resgata na caixa)
         for pid in ids:
             if p := self.s.players.get(pid):
                 self.s.mail.deliver(p)

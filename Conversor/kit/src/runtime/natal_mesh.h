@@ -114,6 +114,7 @@ static const struct { uint32_t n; uint64_t hash; uint8_t kind; } k_natal_under[]
 static const uint16_t k_under_first[DEMONS + 1] = {0, 40, 57, 72, 86, 104, 127, 145, 162, 176, 201, 217, 230, 238, 247, 261, 283, 295, 310, 323, 341, 356, 376, 391, 479, 502, 517, 529, 546, 611, 626, 641, 654, 672, 718, 737, 765, 805, 813, 823, 842, 853, 869};
 /* the parts that are models of their own (rigid ones), not drawn (his armour's plates, his own cape), or, with a y, under his hat's brim: his fringe */
 static const struct { uint32_t n; uint64_t hash; float y, z; } k_natal_part[] = {
+    {9, 0x951b2ca50f4f273aull, 99, 0},                      /* (Hercule's hair, whole: round_in_hat; 98: hair that goes in his hat as the rest of it, in_hat) */
     {8, 0xd1475ac354e65cdbull}, {8, 0xf78d7f09669fba62ull}, {8, 0x2db8bdba2a4dd19eull}, {8, 0xda504461e864c8caull},
     {8, 0xc518782dd06326b8ull}, {8, 0x0201f88d4d16a16aull}, {6, 0xb6544bf29cd13020ull}, {51, 0xefb69295d577d357ull},
     {9, 0x67b52abe8adeba02ull}, {9, 0xb6f235cb6819b1ebull}, {10, 0x75a5b87683569871ull}, {8, 0x09586a467727f7cdull},
@@ -121,7 +122,7 @@ static const struct { uint32_t n; uint64_t hash; float y, z; } k_natal_part[] = 
     {13, 0xd227f183d1ad28b0ull}, {13, 0xf5358fa8038634b8ull}, {7, 0xea3771be104c239bull}, {7, 0xd8933c6cc04e6750ull},
     {18, 0xf0b97c27139c950full}, {18, 0x1ecf4b0247eca637ull}, {9, 0x31a60c2e2ffcb1faull}, {11, 0xecc25f1c81130debull},
     {11, 0xccd5e879412f328dull}, {12, 0x74293c81d55256d4ull},
-    {7, 0xd6113fb9b2f1524dull, 6.15f, 1.5f}, {30, 0x0c499ed669213063ull}, {17, 0x8077c3a357ed2ef1ull}, {14, 0x84f9634a12900c1bull}, {9, 0x951b2ca50f4f273aull}, {13, 0x9443d96f6aeac3dbull},
-    {51, 0x4ea99d49824ac038ull, 1.25f, 1.15f}, {17, 0x5b771f08363c5517ull}, {6, 0xaa2a34547127bdebull},
-    {8, 0x9bb76e6fb32000ddull}, {7, 0x18dda7cefdf80c5dull}, {15, 0x3d5fc78594cd0ad3ull, 1.25f, 1.15f},
-    {66, 0xd3794be9f5fd2c0eull}, {26, 0x8572a5bedf72a0a3ull}, {9, 0x26bc635c9541804bull}, {6, 0xf149a240360b8fcfull}};
+    {7, 0xd6113fb9b2f1524dull, 6.15f, 1.5f}, {30, 0x0c499ed669213063ull}, {17, 0x8077c3a357ed2ef1ull}, {14, 0x84f9634a12900c1bull}, {13, 0x9443d96f6aeac3dbull},
+    {51, 0x4ea99d49824ac038ull, 98}, {17, 0x5b771f08363c5517ull, 98}, {6, 0xaa2a34547127bdebull, 98},
+    {8, 0x9bb76e6fb32000ddull, 98}, {7, 0x18dda7cefdf80c5dull, 98}, {15, 0x3d5fc78594cd0ad3ull, 98},
+    {66, 0xd3794be9f5fd2c0eull, 98}, {26, 0x8572a5bedf72a0a3ull, 98}, {9, 0x26bc635c9541804bull, 98}, {6, 0xf149a240360b8fcfull, 98}};

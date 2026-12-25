@@ -31,6 +31,7 @@ static void headband(int cloth, int gem, float tails) {     /* tied behind */
 }
 static void veil(int cloth) { s_bone = SKULL; shell((V3){0, 0, 0}, -1.25f, 1.25f, -.42f, .92f, 1.16f, .42f, 1.10f, 1.34f, cloth, SK_TRIM); }
 static void neckcloth(int cloth, float tails) {
+    s_necked = 1;
     chest_();
     ring((V3){0, 1.42f, .06f}, (V3){0, 1, .16f}, 0, .42f, 1.30f, .42f, cloth), ring((V3){0, 1.70f, .02f}, (V3){.1f, 1, .1f}, 0, .36f, 1.12f, .36f, SK_ACCENT);
     s_wave = SWAY;
@@ -38,6 +39,7 @@ static void neckcloth(int cloth, float tails) {
     s_wave = 0;
 }
 static void sun_back(float r, int n, float l, int face) {   /* the sun at his back, its rays */
+    r *= .72f, l *= .78f;
     chest_();
     const V3 o = {0, .85f, -1.9f};
     disc((V3){0, .85f, -1.1f}, BACK, .5f, .4f, .8f, SK_METAL, SK_METAL);
@@ -52,31 +54,16 @@ static void stinger(float s) {                              /* a scorpion's tail
     joint_(J_HIPS);
     V3 p = {0, 1.0f, -1.5f};
     for (int i = 0; i < 9; i++) {
-        const float a = -.25f + .27f * (float)i, r = (.58f - .035f * (float)i) * s;
+        const float a = -.25f + .27f * (float)i, r = (.58f - .030f * (float)i) * s;
         ball(p, (V3){0, sinf(a), -cosf(a)}, r, 0, PI, 5, i & 1 ? SK_ACCENT : SK_MAIN, 0);
         ring(p, (V3){0, sinf(a), -cosf(a)}, -.07f, .07f, r * 1.02f, .1f, SK_TRIM);
-        p = add(p, mul((V3){0, sinf(a), -cosf(a)}, 1.12f * s));
+        p = add(p, mul((V3){0, sinf(a), -cosf(a)}, r * 1.62f));
     }
-    horn(p, (V3){0, .5f, 1}, DOWN, 1.9f * s, 1.3f, .30f * s, .34f * s, 6, P_HORN);
+    horn(p, (V3){0, .5f, 1}, DOWN, 1.5f * s, 1.3f, .28f * s, .30f * s, 6, P_HORN);
 }
-static void gorget(int gem) {                               /* a wide collar in rows, on his shoulders and chest */
-    chest_();
-    for (int i = 0; i < 3; i++) shell((V3){0, .02f, .05f}, -PI + .02f, PI - .02f, .96f - .36f * (float)i, 2.02f + .16f * (float)i, 1.92f + .10f * (float)i, 1.44f - .36f * (float)i, 1.56f + .28f * (float)i, 1.52f + .24f * (float)i, i == 1 ? SK_ACCENT : P_SCALE, SK_TRIM);
-    if (gem) disc((V3){0, .58f, 2.0f}, AHEAD, .40f, .34f, .2f, SK_TRIM, gem);
-}
-static void kilt(int cloth, float down) {                   /* before, behind and at his sides */
-    waistband(P_CORE, P_BOLT, down);
-    BOTH shell((V3){0, 0, 0}, (float)d * 1.15f - .62f, (float)d * 1.15f + .62f, .15f, 2.12f, 1.82f, 1.95f, 1.86f, 1.50f, cloth, SK_TRIM);
-}
-static void bandolier(int color) {                          /* across his chest, with small flasks */
-    chest_();
-    for (int i = 0; i < 7; i++) {
-        const float q = (float)i / 6, x = 1.35f - 2.7f * q;
-        const V3 o = {x, 1.45f - 2.0f * q, 1.45f - .30f * x * x * .5f};
-        block(o, unit((V3){x * .25f, .05f, 1}), .30f, .24f, .22f, color, i & 1 ? SK_TRIM : color);
-        if (i & 1) horn(add(o, (V3){0, .22f, .28f}), DOWN, AHEAD, .55f, 0, .12f, .12f, 2, SK_TRIM);
-    }
-}
+static void gorget(int gem) { broad(4, 1.12f), s_necked = 1; if (gem) joint_(J_CHEST), disc(hug_at(H_CHEST, 1, .50f, 0, .02f), AHEAD, .28f, .23f, .16f, SK_TRIM, gem); }
+static void kilt(int cloth, float down) { waistband(P_CORE, cloth, down); }
+static void bandolier(int color) { chestwear('d', P_CORE); (void)color; }
 static void saber(float l, int blade) {                     /* curved, at his back */
     chest_();
     horn((V3){1.35f, 1.2f, -1.55f}, (V3){-.72f, -1, -.05f}, (V3){-1, .6f, 0}, l, .75f, .08f, .34f, 8, blade);
@@ -117,12 +104,12 @@ LOOK(d_vgt, neckcloth(SK_ACCENT, k ? 6.0f : 4.6f); headband(SK_ACCENT, 0, 0); ba
 LOOK(d_trunks, s_bone = SKULL; shell((V3){0, 0, 0}, -1.3f, 1.3f, 1.32f, 1.14f, 1.26f, 1.70f, 1.18f, 1.26f, P_SCALE, SK_TRIM); BOTH horn(vx(d, .2f, 1.6f, 1.25f), vx(d, .5f, 1, .25f), UP, 1.1f + .4f * (float)k, .7f, .08f, .2f, 5, P_BLADE);
      chest_(); shell((V3){0, .1f, -.15f}, 1.0f, 2 * PI - 1.0f, .8f, 1.7f, 1.4f, 2.6f + .5f * (float)k, 2.1f + .4f * (float)k, 1.7f, P_SCALE, SK_TRIM); saber(6.8f + .6f * (float)k, k ? P_RAY : P_BLADE); if (k == 2) sun_back(1.8f, 10, 2.0f, P_SCREEN); pads(1, .95f, P_SCREEN, 0); waistband(P_SCREEN, P_SCALE, 2.2f); cuffs(P_SCALE, 0, k == 2 ? 1.3f : 0, k ? 1.4f : 0); greaves(P_SCALE, 0, .7f * (float)k);)
 LOOK(d_ktr, headband(SK_ACCENT, P_STAR, 2.6f); if (k) sun_back(1.3f, 8, 1.3f, P_STAR); saber(k ? 6.4f : 5.0f, k ? P_RAY : P_BLADE); bandolier(SK_ACCENT); pads(k ? 1 : 3, .95f, P_STAR, 0); waistband(P_STAR, P_VENT, 1.6f); wrapped(0, 0); sandals(P_SCALE, 0);)
-LOOK(d_krillin, s_bone = SKULL; ball((V3){0, 1.15f, -.1f}, UP, 1.45f, 0, .95f, 5, SK_MAIN, 0); for (int i = 0; i < 9; i++) { const float a = 2 * PI * (float)i / 9; horn((V3){sinf(a) * .85f, 2.25f, -.1f + cosf(a) * .85f}, (V3){sinf(a), 1, cosf(a)}, UP, .5f, 0, .06f, .06f, 2, SK_TRIM); }
+LOOK(d_krillin, s_bone = SKULL; ball((V3){0, 1.22f, -.1f}, UP, 1.20f, 0, 1.25f, 6, SK_MAIN, 0); for (int i = 0; i < 9; i++) { const float a = 2 * PI * (float)i / 9; horn((V3){sinf(a) * .92f, 1.98f, -.1f + cosf(a) * .92f}, (V3){sinf(a), 1, cosf(a)}, UP, .5f, 0, .06f, .06f, 2, SK_TRIM); }
      for (int i = 0; i < 6; i++) { const float a = 2 * PI * (float)i / 6; horn((V3){0, 2.55f, -.1f}, (V3){sinf(a), .75f, cosf(a)}, UP, k ? 1.0f : .65f, .5f, .07f, .24f, 3, SK_LIGHT1); } ball((V3){0, 2.6f, -.1f}, UP, .2f, 0, PI, 3, SK_LIGHT2, 0);
      if (k) sun_back(1.5f, 10, 1.4f, P_STAR), palms(3, 5.0f); else neckcloth(SK_ACCENT, 3.4f); pads(0, .95f, P_STAR, 0); thorns(J_SHOULDER_HALF, 6, 1.75f); waistband(P_STAR, P_VENT, 2.2f); wrapped(0, 0); sandals(P_STRIPE, 0);)
 LOOK(d_piccolo, turban(k == 2 ? P_HEX : SK_ACCENT, 1.05f, P_STAR); gorget(P_STAR); if (!k) rags(1.8f, 1.1f, 7.6f, 1.0f, P_VENT); chest_(); if (k) saturn((V3){0, -.6f, 0}, (V3){.18f, 1, .1f}, 3.2f, .5f * (float)k, P_VENT, SK_LIGHT1); if (k == 1) saber(7.0f, P_BLADE); if (k == 2) sun_back(1.9f, 16, 2.0f, P_HEX), chest_(), worlds((V3){0, -.3f, 0}, (V3){.18f, 1, .1f}, 4.8f, 6, .32f, SK_TRIM, SK_LIGHT1);
      kilt(P_HEX, 3.0f); arms(P_HEX, 0, k == 2 ? 1.5f : 0); greaves(SK_TRIM, P_STAR, 0);)
-LOOK(d_tien, s_bone = SKULL; ring((V3){0, 1.34f, 0}, UP, 0, .24f, 1.24f, .14f, SK_TRIM); disc((V3){0, 2.0f, -.75f}, BACK, 1.55f, 1.4f, .14f, SK_TRIM, P_CORE), disc((V3){0, 2.0f, -.75f}, AHEAD, 1.55f, 1.4f, .08f, SK_TRIM, P_CORE); gorget(P_SCREEN); rags(1.7f, .8f, 6.8f, .9f, P_VENT); pads(1, 1, P_SCREEN, 0); kilt(P_VENT, 3.0f); wrapped(0, 0); sandals(P_STRIPE, P_SCREEN);)
+LOOK(d_tien, s_bone = SKULL; ring((V3){0, 1.34f, 0}, UP, 0, .24f, 1.09f, .10f, SK_TRIM); disc((V3){0, 2.0f, -.75f}, BACK, 1.55f, 1.4f, .14f, SK_TRIM, P_CORE), disc((V3){0, 2.0f, -.75f}, AHEAD, 1.55f, 1.4f, .08f, SK_TRIM, P_CORE); gorget(P_SCREEN); rags(1.7f, .8f, 6.8f, .9f, P_VENT); pads(1, 1, P_SCREEN, 0); kilt(P_VENT, 3.0f); wrapped(0, 0); sandals(P_STRIPE, P_SCREEN);)
 LOOK(d_yam, veil(SK_ACCENT); headband(SK_ACCENT, 0, 3.6f); chest_(); shell((V3){0, .1f, -.1f}, .75f, 2 * PI - .75f, .7f, 2.0f, 1.65f, 1.65f, 1.45f, 1.30f, SK_MAIN, SK_TRIM); spine(4, .7f, SK_TRIM); saber(7.0f, P_BLADE); bandolier(SK_DARK); pads(3, 1, 0, 0); waistband(P_BOLT, P_VENT, 2.0f); cuffs(P_STRIPE, 0, 1.0f, 0); legs(P_STRIPE, 0);)
 LOOK(d_hercule, turban(SK_ACCENT, 1.25f, P_CORE); rags(1.9f, 1.4f, 8.4f, 1.4f, P_VENT); if (k) sun_back(2.0f, 16, 2.2f, P_CORE), feathers(.95f, 0, -.9f, 4); gorget(P_CORE); pads(1, 1.1f, P_CORE, 0); kilt(P_HEX, 0); joint_(J_HIPS); disc((V3){0, 1.9f, 1.55f}, AHEAD, .95f, .84f, .34f, SK_TRIM, P_SCREEN); arms(P_HEX, 0, 0); greaves(SK_TRIM, P_CORE, k ? .8f : 0);)
 LOOK(d_videl, headband(SK_TRIM, P_SCREEN, 0); s_bone = SKULL; BOTH horn(vx(d, .15f, 1.62f, 1.2f), vx(d, 1, .55f, 0), UP, 1.2f, .7f, .07f, .24f, 4, P_SCALE); gorget(P_SCREEN); rags(1.5f, .6f, 5.2f, .7f, P_VENT); pads(3, .95f, 0, 0); waistband(P_SCREEN, P_VENT, 2.4f); cuffs(SK_TRIM, P_SCREEN, 0, 0); greaves(SK_TRIM, P_SCREEN, 0);)
@@ -138,14 +125,14 @@ LOOK(d_a17, neckcloth(SK_ACCENT, 6.0f); veil(SK_ACCENT); chest_(); s_wave = 0; h
 LOOK(d_a18, s_bone = SKULL; ring((V3){0, 1.36f, 0}, UP, 0, .24f, 1.24f, .14f, SK_TRIM); horn((V3){0, 1.45f, 1.22f}, (V3){0, 1, .4f}, BACK, .9f, .7f, .16f, .08f, 4, P_SCALE); BOTH horn(vx(d, 1.05f, 1.4f, .2f), vx(d, .25f, 1, -.4f), BACK, 1.7f, .7f, .07f, .3f, 5, P_SCALE); gorget(P_SCREEN); feathers(.95f, .7f, -.75f, 6); waistband(P_SCREEN, P_VENT, 3.0f); cuffs(SK_TRIM, P_SCREEN, 0, 0); greaves(SK_TRIM, P_SCREEN, 0);)
 LOOK(d_gero, nemes(P_STRIPE, 1.0f); chest_(); for (int i = 0; i < 4; i++) shell((V3){0, 0, 0}, -PI + .02f, PI - .02f, -1.0f + .6f * (float)i, 1.70f + .07f * (float)i, 1.38f + .05f * (float)i, -.5f + .6f * (float)i, 1.74f + .07f * (float)i, 1.42f + .05f * (float)i, P_STRIPE, SK_DARK); heart(.7f, 1.55f, .4f, 0, 0); rags(1.6f, .5f, 6.0f, .7f, P_STRIPE); waistband(P_CORE, P_BOLT, 2.8f); wrapped(1.0f, 0); legs(P_STRIPE, 0);)
 LOOK(d_cell, s_bone = SKULL; horn((V3){0, 1.9f, .9f}, (V3){0, .7f, .9f}, UP, 1.6f + .3f * (float)k, 1.0f, .18f, .3f, 6, SK_TRIM); chest_(); BOTH shell((V3){0, .1f, -1.0f}, d > 0 ? 1.75f : -PI + .05f, d > 0 ? PI - .05f : -1.75f, -2.4f, 1.6f, 1.5f, 1.3f, 1.8f, 1.7f, P_SCALE, SK_TRIM); heart(.7f, 1.5f, .42f, 8, P_BLADE); if (k) feathers(.75f + .2f * (float)k, 1.0f - .1f * (float)k, -.6f, 4 + k); if (k == 3) sun_back(1.9f, 14, 2.0f, P_STAR); pads(1, .95f, P_CORE, 0); waistband(P_CORE, P_SCALE, 0); arms(P_SCALE, k > 1 ? 1.4f : 0, 1.4f); legs(P_SCALE, .8f);)
-LOOK(d_buu, s_bone = SKULL; ring((V3){0, 1.45f, -.05f}, UP, 0, .5f, 1.42f, .36f, SK_ACCENT), ring((V3){0, 1.75f, -.05f}, UP, 0, .34f, 1.26f, .3f, SK_MAIN); disc((V3){0, 1.72f, 1.25f}, AHEAD, .34f, .26f, .24f, SK_TRIM, P_STAR); gorget(P_STAR); chest_(); s_wave = FLOAT; saturn((V3){0, -2.8f, 0}, UP, 2.4f, .5f, SK_LIGHT1, SK_LIGHT2); s_wave = 0; waistband(P_STAR, P_HEX, 2.4f); arms(SK_TRIM, 0, 0); greaves(P_HEX, P_STAR, 0);)
+LOOK(d_buu, s_bone = SKULL; ring((V3){0, 1.45f, -.05f}, UP, 0, .5f, 1.24f, .30f, SK_ACCENT), ring((V3){0, 1.75f, -.05f}, UP, 0, .34f, 1.08f, .3f, SK_MAIN); disc((V3){0, 1.72f, 1.25f}, AHEAD, .34f, .26f, .24f, SK_TRIM, P_STAR); gorget(P_STAR); waistband(P_STAR, P_HEX, 2.4f); arms(SK_TRIM, 0, 0); greaves(P_HEX, P_STAR, 0);)
 LOOK(d_sbuu, nemes(P_VENT, 1.5f); gorget(P_STAR); sun_back(1.4f, 12, 1.5f, P_SCREEN); saber(7.0f, P_RAY); pads(1, 1, P_STAR, 0); kilt(P_HEX, 2.4f); arms(P_HEX, 0, 1.4f); greaves(P_HEX, P_STAR, 0);)
 LOOK(d_kbuu, headband(P_STRIPE, P_SCREEN, 3.0f); stinger(.8f); gorget(P_SCREEN); thorns(J_SHOULDER_HALF, 6, 1.7f); waistband(P_SCREEN, P_VENT, 2.2f); arms(P_STRIPE, 1.6f, 0); greaves(P_STRIPE, 0, 0);)
 LOOK(d_dabura, muzzle(); gorget(k ? P_CORE : P_SCREEN); if (k) stinger(1.05f), sun_back(1.7f, 14, 2.0f, P_CORE); pads(1, 1, P_SCREEN, 0); waistband(P_SCREEN, P_VENT, 3.0f); arms(P_SCALE, k ? 1.7f : 0, 1.4f); greaves(P_SCALE, P_SCREEN, k ? 1.0f : 0);)
 LOOK(d_cooler, crown(5, 1.0f + .5f * (float)k, SK_TRIM, P_SCALE); gorget(P_HEX); if (!k) rags(1.7f, .9f, 6.6f, 1.0f, P_HEX); if (k) feathers(.9f + .15f * (float)k, .9f, -.7f, 4 + k); if (k == 2) sun_back(1.8f, 16, 1.8f, P_HEX); pads(1, 1, P_HEX, 0); waistband(P_HEX, P_VENT, 2.0f); arms(P_HEX, k ? 1.4f : 0, k == 2 ? 1.6f : 0); greaves(P_HEX, P_HEX, .5f * (float)k);)
 LOOK(d_bardock, headband(SK_ACCENT, 0, 4.4f); neckcloth(SK_ACCENT, 5.0f); saber(7.0f, P_BLADE); bandolier(SK_DARK); pads(1, 1, P_STAR, -1); ribs(2); waistband(P_BOLT, P_VENT, 2.2f); cuffs(P_STRIPE, 0, 0, 1.2f); greaves(P_STRIPE, 0, 0);)
 LOOK(d_broly, crown(k ? 7 : 5, 1.1f + .5f * (float)k, SK_TRIM, P_PANEL); shoulders(3, k ? 1.12f : 1, 0); rocks(k ? 5 : 3, k ? 3.4f : 2.6f); heart(.7f, 1.6f, .55f, 8, P_PANEL); chest_(); if (k) worlds((V3){0, .2f, 0}, (V3){.2f, 1, 0}, 4.6f, 9, .42f, P_PANEL, SK_TRIM), sun_back(1.7f, 10, 2.0f, P_CORE); waistband(P_CORE, P_VENT, 2.0f); arms(P_PANEL, k ? 1.5f : 0, 0); legs(P_PANEL, 1.2f);)
-LOOK(d_syn, BOTH { s_bone = SKULL; horn(vx(d, .7f, 1.7f, .1f), vx(d, .5f, 1, -.6f), BACK, 2.4f + .5f * (float)k, .6f, .2f, .24f, 5, SK_TRIM); } gorget(P_CORE); rocks(4, 2.6f); chest_(); for (int i = 0; i < 7; i++) { const float a = -.5f + (PI + 1.0f) * (float)i / 6; s_wave = FLOAT; ball((V3){cosf(a) * 3.6f, 1 + sinf(a) * 3.2f, -2.0f}, UP, .5f, 0, PI, 6, SK_LIGHT1, 0); s_wave = 0; } if (k) sun_back(1.9f, 14, 2.4f, P_SCREEN); pads(1, 1, P_CORE, 0); waistband(P_CORE, P_VENT, 2.4f); arms(P_PANEL, 1.4f, 0); legs(P_PANEL, 1.0f);)
+LOOK(d_syn, BOTH { s_bone = SKULL; horn(vx(d, .7f, 1.7f, .1f), vx(d, .5f, 1, -.6f), BACK, 2.4f + .5f * (float)k, .6f, .2f, .24f, 5, SK_TRIM); } gorget(P_CORE); rocks(4, 2.6f); chest_(); for (int i = 0; i < 7; i++) { const float a = -.5f + (PI + 1.0f) * (float)i / 6; if (!i) arch((V3){0, 1, -2.0f}, 3.6f, 3.2f, -.5f, PI + .5f, SK_TRIM); ball((V3){cosf(a) * 3.6f, 1 + sinf(a) * 3.2f, -2.0f}, UP, .5f, 0, PI, 6, SK_LIGHT1, 0); s_wave = 0; } if (k) sun_back(1.9f, 14, 2.4f, P_SCREEN); pads(1, 1, P_CORE, 0); waistband(P_CORE, P_VENT, 2.4f); arms(P_PANEL, 1.4f, 0); legs(P_PANEL, 1.0f);)
 LOOK(d_saiba, s_bone = SKULL; for (int i = 0; i < 6; i++) { const float a = 2 * PI * (float)i / 6; horn((V3){0, 1.95f, 0}, (V3){sinf(a), .8f, cosf(a)}, UP, 1.1f, .5f, .07f, .34f, 4, SK_LIGHT1); } ball((V3){0, 2.05f, 0}, UP, .26f, 0, PI, 4, SK_TRIM, 0); thorns(J_SHOULDER_HALF, 7, 1.6f); thorns(J_KNEE, 6, 1.4f); neckcloth(SK_ACCENT, 3.0f); palms(2, 3.6f); waistband(P_BOLT, P_VENT, 1.6f); arms(P_STRIPE, 0, 0); legs(P_STRIPE, 0);)
 LOOK(d_baby, crown(3, 1.6f, SK_TRIM, P_BLADE); nemes(P_VENT, 1.4f); gorget(P_SCREEN); rags(1.8f, 1.2f, 8.2f, 1.2f, P_VENT); sun_back(1.5f, 10, 1.6f, P_SCREEN); pads(1, 1.05f, P_SCREEN, 0); kilt(P_HEX, 2.6f); arms(P_HEX, 0, 1.2f); greaves(P_HEX, P_SCREEN, 0);)
 LOOK(d_s17, neckcloth(SK_ACCENT, 5.0f); chest_(); BOTH { band(vx(d, 1.0f, -1.6f, -1.6f), UP, (float[]){0, .55f}, (float[]){2.8f, .55f}, (float[]){0, 1}, (float[]){0, 1}, P_BOLT), ring(vx(d, 1.0f, 1.2f, -1.6f), UP, 0, .3f, .5f, .2f, SK_TRIM), ring(vx(d, 1.0f, -.4f, -1.6f), UP, 0, .3f, .62f, .2f, SK_TRIM); } pads(2, 1, P_CORE, 0); bandolier(SK_MAIN); waistband(P_CORE, P_STRIPE, 1.8f); cuffs(P_PANEL, P_CORE, 0, 1.6f); greaves(P_PANEL, P_CORE, .7f);)

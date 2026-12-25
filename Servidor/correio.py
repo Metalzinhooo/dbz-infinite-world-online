@@ -15,11 +15,29 @@ CREATE UNIQUE INDEX IF NOT EXISTS mails_b ON mails(player, batch) WHERE batch<>'
 """
 
 
+def chat_lines(text):
+    """Um texto do dono cortado para o chat do jogo, que mostra "SERVIDOR: texto" em pedaços de 32 letras e só guarda
+    99 por linha: quebra entre as palavras e junta três pedaços em cada linha enviada."""
+    out = []
+    while text:
+        rows = textwrap.wrap(text, 32, initial_indent=' ' * 10)
+        head, text = rows[:3], ' '.join(rows[3:])
+        if not head:
+            break
+        head[0] = head[0][10:].ljust(22)
+        out.append(''.join(r.ljust(32) if i else r for i, r in enumerate(head)).rstrip())
+    return out
+
+
 class Mail:
     """mine 1: do dono para a pessoa; 0: da pessoa para o dono. read: quando quem recebeu leu. batch: a mesma carta para muitos."""
     def __init__(self, server):
         self.s, self.b = server, server.bank
         self.b.db.executescript(SCHEMA)
+        have = {r[1] for r in self.b.db.execute('PRAGMA table_info(mails)')}
+        for name, kind in (('coins', 'INT NOT NULL DEFAULT 0'), ('item', "TEXT NOT NULL DEFAULT ''"), ('claimed', 'INT NOT NULL DEFAULT 0')):
+            if name not in have:                                   # (o presente fica na caixa ate a pessoa resgatar)
+                self.b.db.execute('ALTER TABLE mails ADD COLUMN %s %s' % (name, kind))
 
     def open(self):
         return not self.s.control.get('mail_off')
@@ -29,12 +47,12 @@ class Mail:
 
     def tell(self, p, text):
         at = time.strftime('%H:%M', time.gmtime())
-        for t in textwrap.wrap(text, 80):
+        for t in chat_lines(text):
             p.send('CH %s|SERVER|SERVIDOR|%s\n' % (at, t))
 
-    def send(self, pid, text, gift='', batch=''):
+    def send(self, pid, text, gift='', batch='', coins=0, item=''):
         """Guarda uma carta, e a mostra ja se a pessoa esta num lobby. False: essa ja tinha ido."""
-        if not self.b.run('INSERT OR IGNORE INTO mails(player,mine,text,gift,at,batch) VALUES(?,1,?,?,?,?)', pid, text, gift, self.b.now(), batch).rowcount:
+        if not self.b.run('INSERT OR IGNORE INTO mails(player,mine,text,gift,at,batch,coins,item) VALUES(?,1,?,?,?,?,?,?)', pid, text, gift, self.b.now(), batch, coins, item).rowcount:
             return False
         return True
 
@@ -46,7 +64,33 @@ class Mail:
             self.tell(p, 'CARTA PARA VOCE: ' + m['text'])
             if m['gift']:
                 self.tell(p, 'JUNTO VEIO: ' + m['gift'])
+                if (m['coins'] or m['item']) and not m['claimed']:
+                    self.tell(p, 'RESGATE NA CAIXA DE PRESENTES.')
             self.b.run('UPDATE mails SET read=? WHERE id=?', self.b.now(), m['id'])
+
+    def box(self, pid):
+        """A caixa de presentes e mensagens do jogo: "M|id|estado|presente" e o texto em pedacos "T|...". """
+        out = []
+        for m in self.b.all('SELECT * FROM mails WHERE player=? AND mine=1 ORDER BY (claimed=0 AND (coins>0 OR item<>\'\')) DESC, id DESC LIMIT 30', pid):
+            gift = m['coins'] or m['item']
+            out.append('M|%d|%d|%s' % (m['id'], (2 if m['claimed'] else 1) if gift else 2 if m['gift'] else 0, m['gift'][:60]))
+            out += ['T|' + m['text'][i:i + 90] for i in range(0, len(m['text']), 90)]
+        return 'BOX\n' + ''.join(l + '\n' for l in out[:195]) + 'END\n'
+
+    def claim(self, pid, mid):
+        """Entrega o presente, uma vez so. False: nao ha o que resgatar."""
+        with self.b:
+            m = self.b.one('SELECT * FROM mails WHERE id=? AND player=? AND mine=1 AND claimed=0', mid, pid)
+            if not m or not (m['coins'] or m['item']):
+                return False
+            self.b.run('UPDATE mails SET claimed=1, read=? WHERE id=?', self.b.now(), mid)
+            if m['coins']:
+                self.b.shop.give(pid, m['coins'], 'ADMIN', 'caixa:%d' % mid)
+            elif self.b.shop.key(m['item']):
+                self.b.shop.give_key(pid, m['item'], 'ADMIN', 'caixa:%d' % mid)
+            elif not self.b.shop.has(pid, m['item']):
+                self.b.run('INSERT INTO owned VALUES(?,?,?)', pid, m['item'], self.b.now())
+        return True
 
     def wants(self, text):
         """A mensagem do chat e para o dono? -> o que ela diz, ou None"""
@@ -65,4 +109,4 @@ class Mail:
 
     def trim(self):
         """(de vez em quando) Cartas lidas de mais de 180 dias saem."""
-        self.b.run('DELETE FROM mails WHERE read>0 AND at<?', self.b.now() - 180 * DAY)
+        self.b.run('DELETE FROM mails WHERE read>0 AND at<? AND (claimed=1 OR (coins=0 AND item=\'\'))', self.b.now() - 180 * DAY)

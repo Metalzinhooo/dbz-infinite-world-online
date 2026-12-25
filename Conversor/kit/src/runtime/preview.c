@@ -160,6 +160,7 @@ static void took(const uint32_t *w, uint32_t n) {
     }
 }
 static const uint8_t *s_file; static uint32_t s_size;
+static int s_round;                                        /* hair of its own, under a hat */
 static int in(uint64_t at, uint64_t n) { return at + n <= s_size; }
 /* the meshes of a bone, whole from m on; b: where its vertices are not in the model's own space yet */
 static void meshes(uint8_t *d, uint32_t o, const Bone *b, const int *pic, const uint8_t (*ramp)[TONES][3], int npic) {
@@ -191,7 +192,7 @@ static void meshes(uint8_t *d, uint32_t o, const Bone *b, const int *pic, const 
                 if ((per == 12 || per == 8 || per == 4) && words == 4 + per * nv) {        /* (4: places alone, the black under some hair) */
                     for (uint32_t k = 0; b && k < nv; k++) {
                         float *q = v + per * k;
-                        const V3 a = add(b->o, qrot(b->q, (V3){q[0], q[1], q[2]}));
+                        const V3 a = add(b->o, qrot(b->q, s_round ? round_in_hat((V3){q[0], q[1], q[2]}) : (V3){q[0], q[1], q[2]}));
                         memcpy(q, &a, 12);
                         if (per == 12) { const V3 e = qrot(b->q, (V3){q[4], q[5], q[6]}); memcpy(q + 4, &e, 12); }
                     }
@@ -215,14 +216,16 @@ static void model_free(Model *m) {
 /* one of them read, to be put in a pose: d his model's file (raw: the same, whole, when he moves: each picture starts from
    it), m what is made of it; move: the game's own stance for a fight, each channel's bone in chan's place (-1: it stays) */
 typedef struct {
-    uint8_t *d, *raw, *move;
+    uint8_t *d, *raw, *move, *hair;                      /* hair: what is worn on the head from a file of its own (Hercule's) */
+    uint32_t nhair;
+    int hairtex;
     uint32_t n;
     Model *m;
     int chr, form, skin, other, pic, npic, palette, frames, tex[32], chan[NODES];
     uint32_t look, tracks, each, nmove;
     uint8_t ramp[32][TONES][3];
 } Rig;
-static void rig_free(Rig *r) { if (r) free(r->d), free(r->raw), free(r->move), model_free(r->m), memset(r, 0, sizeof *r); }
+static void rig_free(Rig *r) { if (r) free(r->d), free(r->raw), free(r->move), free(r->hair), model_free(r->m), memset(r, 0, sizeof *r); }
 /* USR/DATA_CMN.AFS: the files of their fighting moves, (#BSK, #AMM, #AMM, #AMM); the first move of the first #AMM is the
    stance. An #AMM: how many moves at +16, its channels at +24, their names (32 bytes each) at +28; a move is 16 bytes at
    +32: ?, flags, frames, where two tracks for each channel are, turns and places. A track: 0, 1, how many keys; a key: its
@@ -330,6 +333,26 @@ static int rig_load(Rig *r, int skin, int form, int moves) {
     }
     r->npic = nt;
     free(t);
+    if (chr == 15) {                                       /* (#AMB: the hair's #AMO, its #AMT) */
+        uint32_t hn;
+        uint8_t *b = art_file(ART_CMN, 620, &hn);
+        if (b && hn > 64 && !memcmp(b, "#AMB", 4) && w32(b + 16) == 2 && (uint64_t)w32(b + 20) + 32 <= hn) {
+            const uint8_t *e = b + w32(b + 20);
+            const uint32_t at = w32(e), len = w32(e + 4), ta = w32(e + 16), tl = w32(e + 20);
+            if ((uint64_t)at + len <= hn && (uint64_t)ta + tl <= hn && len > 0x40 && !memcmp(b + at, "#AMO", 4) && (r->hair = malloc(len))) {
+                memcpy(r->hair, b + at, len), r->nhair = len, r->hairtex = -1;
+                Img *q = art_decode(b + ta, tl, 0);
+                if (q) {
+                    uint32_t seen = 0;
+                    for (int k = 0; k < q->w * q->h; k++) seen |= q->px[k];
+                    for (int k = 0; !(seen >> 24) && k < q->w * q->h; k++) q->px[k] |= 0xFF000000u;
+                    r->hairtex = add_tex(m, q->px, q->w, q->h);
+                    q->px = NULL, art_free(q);
+                }
+            }
+        }
+        free(b);
+    }
     if (moves) {
         if (!(r->raw = malloc(n))) return 0;
         memcpy(r->raw, d, n);
@@ -457,6 +480,18 @@ static int rig_pose(Rig *r, float frame) {
         const uint32_t ms = w32(d + g + bt + 80 * i + 52), st = ms && in(g + ms, 16) ? w32(d + g + ms + 4) : 0;
         if (chr == 15 && (i == 47 || i == 48)) continue;   /* (what Hercule flies with: only then) */
         if (st) meshes(d, g + st, i ? &now[i] : NULL, tex, (const uint8_t (*)[TONES][3])r->ramp, nt);
+    }
+    if (r->hair) {
+        uint8_t *h = malloc(r->nhair);
+        if (h) {
+            memcpy(h, r->hair, r->nhair);
+            s_file = h, s_size = r->nhair;
+            const uint32_t a = w32(h + (w32(h + 0x1c) & 0xFFFFFF)), t = in(a, 32) ? a + w32(h + a + 20) : s_size, ms = in(t, 80) ? w32(h + t + 52) : 0;
+            const uint32_t st = ms && in(a + ms, 16) ? w32(h + a + ms + 4) : 0;
+            if (st) s_round = r->skin && pack_of(r->skin) == PACK_NATAL && tier_of(r->skin) < 3, meshes(h, a + st, &now[18], &r->hairtex, NULL, 1), s_round = 0;
+            free(h);
+            s_file = d, s_size = n;
+        }
     }
     m->foot = 99, m->top = -99;
     for (int i = 0; i < m->nv; i++) if (!m->v[i].loose) m->foot = fminf(m->foot, m->v[i].p[1]), m->top = fmaxf(m->top, m->v[i].p[1]);
@@ -773,6 +808,7 @@ int preview_get(int skin, int focus, uint32_t *px) {
     return ok;
 }
 #ifdef PREVIEW_TEST
+#include <stdio.h>
 int preview_stance(int chr, int skin, float at, float turn, uint32_t *px) {
     Rig r = {0};
     if (!rig_load(&r, skin_fits(skin, chr) ? skin : 0, chr << 4, 1) || !r.move || !rig_pose(&r, at * (float)(r.frames - 1))) { rig_free(&r); return 0; }
@@ -784,6 +820,71 @@ int preview_stance(int chr, int skin, float at, float turn, uint32_t *px) {
     const int n = r.frames;
     rig_free(&r);
     return n;
+}
+/* how thick each fighter is, in the pieces' measure (corpo.h is made from it): each limb by stations, eight ways round */
+void preview_body(void) {
+    enum { WAYS = 8, ROWS = 36 };
+    static const struct { int joint, limb, n; float from, step; } part[6] = {{J_CUFF, 1, 6, 0, .35f}, {J_ARM, 2, 4, .9f, .3f}, {J_SHIN, 3, 7, 0, .5f}, {J_THIGH, 4, 4, 1.2f, .5f}, {J_HIPS, 5, 5, .3f, .5f}, {J_CHEST, 6, 10, -1.6f, .4f}};
+    const int fits = (int)(sizeof k_fit / sizeof *k_fit);
+    static float got[128][ROWS][WAYS];
+    for (int who = 0; who < DEMONS; who++) for (int form = 0; form < k_demon_forms[who]; form++) {
+        Rig r = {0};
+        if (!rig_load(&r, 0, who << 4 | form, 1) || !rig_pose(&r, -1)) { printf("? %d %d\n", who, form); rig_free(&r); continue; }
+        float (*g)[WAYS] = got[k_fit_of[who][form]];
+        const Model *m = r.m;
+        const Place *j = s_at.joint;
+        for (int i = 0; i < m->nr; i++) {
+            const Run *u = &m->r[i];
+            for (int k = 0; k + 2 < u->n; k += u->list ? 3 : 1) {
+                V3 c[3];
+                for (int q = 0; q < 3; q++) memcpy(&c[q], m->v[u->first + k + q].p, 12);
+                for (int a = 0; a <= 5; a++) for (int b = 0; a + b <= 5; b++) {
+                    const V3 p = add(add(mul(c[0], a / 5.f), mul(c[1], b / 5.f)), mul(c[2], (5 - a - b) / 5.f));
+                    float best = 1e9f; int in_ = 0, side = 0;
+                    for (int s = 0; s < 2; s++) {
+                        const Place *w = &j[s * SIDE];
+                        const float d[4] = {tuck_far(p, w[J_ELBOW].o, w[J_CUFF].o), tuck_far(p, w[J_ARM].o, w[J_ELBOW].o), tuck_far(p, w[J_KNEE].o, w[J_ANKLE].o), tuck_far(p, w[J_THIGH].o, w[J_KNEE].o)};
+                        for (int q = 0; q < 4; q++) if (d[q] < best) best = d[q], in_ = q + 1, side = s;
+                    }
+                    for (int q = 0; q < 6; q++) {
+                        const int pair = q < 4;
+                        if (pair && in_ != part[q].limb) continue;
+                        const Place *w = &j[part[q].joint + (pair ? side * SIDE : 0)];
+                        const V3 z = demon_size(who, form, JOINTED + part[q].joint), e = sub(p, w->o);
+                        const V3 l = {dot(e, w->x) / z.x, dot(e, w->y) / z.y, dot(e, w->z) / z.z};
+                        const float d = side ? 1.f : -1.f, along = q == 0 ? -d * l.x : q == 1 ? d * l.x : q == 3 ? -l.y : l.y;
+                        const float x = q < 2 ? l.z : pair ? d * l.x : l.x, y = q < 2 ? l.y : l.z, far = sqrtf(x * x + y * y);
+                        if (far > (pair ? 1.9f : 2.8f)) continue;
+                        if (!pair) { const float k1 = best / demon_size(who, form, JOINTED + J_CUFF).y; if (in_ < 3 ? k1 < 1.0f : k1 < .9f && q == 4 && l.y < .9f) continue; if (l.y > 1.5f && far > 1.35f) continue; }
+                        const float row = (along - part[q].from) / part[q].step;
+                        const int at = (int)floorf(row + .5f);
+                        if (at < 0 || at >= part[q].n) continue;
+                        int o = at; for (int h = 0; h < q; h++) o += part[h].n;
+                        const float way = atan2f(x, y) * WAYS / 6.2831853f;
+                        const int v = ((int)floorf(way + .5f) + WAYS) % WAYS;
+                        if (far > g[o][v]) g[o][v] = far;
+                    }
+                }
+            }
+        }
+        rig_free(&r);
+    }
+    for (int i = 0; i < fits; i++) for (int o = 0; o < ROWS; o++) {     /* (what is his body's beside an arm, or his arm's beside his body, is not the limb's) */
+        float *v = got[i][o], s[WAYS]; int n = 0;
+        for (int k = 0; k < WAYS; k++) if (v[k] > 0) s[n++] = v[k];
+        for (int a = 0; a < n; a++) for (int b = a + 1; b < n; b++) if (s[b] < s[a]) { const float q = s[a]; s[a] = s[b], s[b] = q; }
+        const float mid = n ? s[o >= 6 && o < 10 ? (n > 2 ? 2 : n - 1) : n / 2] : .5f, most = mid * (o < 10 ? 1.3f : o < 21 ? 1.25f : 1.45f);
+        for (int k = 0; k < WAYS; k++) if (v[k] > most) v[k] = most;
+        for (int k = 0; k < WAYS; k++) if (v[k] <= 0) { const float a = v[(k + 1) % WAYS], b = v[(k + WAYS - 1) % WAYS]; v[k] = a > 0 && b > 0 ? (a + b) / 2 * 1.06f : a + b > 0 ? a + b : mid; }
+    }
+    FILE *f = fopen("corpo.h", "w");
+    fprintf(f, "/* Made by preview_body() (preview.c) from the models: how thick each fighter of k_fit is, in the pieces' measure, in 1/50: his forearm from the wrist\n   back (6 rows, .35 apart), his upper arm from .9 on (4, .3), his shin from the ankle up (7, .5), his thigh down from 1.2 (4, .5), his hips from .3 up (5, .5), his chest from -1.6 up (10, .4);\n   eight ways round: for the arms from above to ahead, for the rest from ahead to the outside (his left) */\nstatic const uint8_t k_body[%d][36][8] = {\n", fits);
+    for (int i = 0; i < fits; i++) {
+        fprintf(f, "    {");
+        for (int o = 0; o < ROWS; o++) { fprintf(f, "{"); for (int v = 0; v < WAYS; v++) fprintf(f, "%d%s", (int)(got[i][o][v] * 50 + .5f), v < WAYS - 1 ? "," : ""); fprintf(f, o < ROWS - 1 ? "}, " : "}"); }
+        fprintf(f, "},\n");
+    }
+    fprintf(f, "};\n"); fclose(f);
 }
 int preview_test(int skin, int form, float turn, float near_, uint32_t *px) { Model *m = model(skin, form); if (!m) return 0; draw(m, turn, near_, 0, px); const int n = m->nv; model_free(m); return n; }
 #endif

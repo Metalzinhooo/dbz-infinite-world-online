@@ -80,6 +80,196 @@ static int drawn_at(int pack, float x, float y) {
     }
     }
 }
+static float seg_(float x, float y, float ax, float ay, float bx, float by) {      /* how far x, y is from a line */
+    const float dx = bx - ax, dy = by - ay; float t = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy + .001f);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return sqrtf((x - ax - dx * t) * (x - ax - dx * t) + (y - ay - dy * t) * (y - ay - dy * t));
+}
+static int wrap8(int a, int n) { a %= n; return a < 0 ? a + n : a; }
+static float cloud(float x, float y, int n) {               /* soft noise, n cells a side, that joins at the picture's edges */
+    const float cx = x * (float)n / 128, cy = y * (float)n / 128; const int i = (int)floorf(cx), j = (int)floorf(cy);
+    float u = cx - (float)i, v = cy - (float)j; u = u * u * (3 - 2 * u), v = v * v * (3 - 2 * v);
+#define K(a, b) speck(wrap8(a, n) + 11 * n, wrap8(b, n) + 3)
+    return (K(i, j) * (1 - u) + K(i + 1, j) * u) * (1 - v) + (K(i, j + 1) * (1 - u) + K(i + 1, j + 1) * u) * v;
+#undef K
+}
+static float cells_edge(float x, float y, int n) {          /* how far from the nearest crack between cells */
+    const float s = 128.f / (float)n; const int i = (int)floorf(x / s), j = (int)floorf(y / s); float a = 1e9f, b = 1e9f;
+    for (int q = -1; q < 2; q++) for (int w = -1; w < 2; w++) {
+        const int ii = i + q, jj = j + w; const float px = ((float)ii + .15f + .7f * speck(wrap8(ii, n) + 71, wrap8(jj, n) + 5)) * s, py = ((float)jj + .15f + .7f * speck(wrap8(ii, n) + 9, wrap8(jj, n) + 83)) * s, d = sqrtf((x - px) * (x - px) + (y - py) * (y - py));
+        if (d < a) b = a, a = d; else if (d < b) b = d;
+    }
+    return b - a;
+}
+/* a border along a cloth: two lines and a small motif between. v from its middle; 12 high */
+static int border_(int pack, float x, float v) {
+    const float a = ab(v), u = fr(x / 16) * 16 - 8;
+    if (a > 7) return 0;
+    if (a > 5.4f) return 2;
+    if (a > 4.4f) return 3;
+    switch (pack) {
+    case PACK_SPACE: return ab(u) + a < 3 ? 1 : ab(ab(u) - 6) < .9f && a < 1 ? 1 : 3;
+    case PACK_DEMON: return ab(v - (ab(u) - 4) * .8f) < 1.3f ? 1 : 3;                       /* (teeth) */
+    case PACK_DESERT: return (ab(u) < 5 && v > -3.2f && ab(u) < 1.2f * (v + 3.4f)) ? 1 : 3;     /* (lotus) */
+    case PACK_CYBER: return fr((x + v) / 8) < .5f ? 1 : 3;
+    case PACK_DRUID: { const float w = 3 * sinf(x * 6.2832f / 32); return ab(v - w) < 1.1f || ab(v + w) < 1.1f ? 1 : 3; }      /* (plait) */
+    case PACK_NATAL: return ab(ab(u) - 4 + ab(v)) < 1 ? 1 : ab(u) < 1.2f && a < 1.2f ? 2 : 3;
+    default: return (int)floorf(x / 4) + (int)floorf((v + 8) / 4) & 1 ? 1 : 3;              /* (checks) */
+    }
+}
+/* the drawings of a collection, four kinds each; inks: 1 the print, 2 the trim, 3 the cloth darker, 4 lighter. All of them join at 128 */
+static int design_at(int pack, int kind, float x, float y) {
+    const float px = fr(x / 64) * 64 - 32, py = fr(y / 64) * 64 - 32, pr = sqrtf(px * px + py * py), pa = atan2f(py, px);
+    const float qx = fr(x / 32) * 32 - 16, qy = fr(y / 32) * 32 - 16, qr = sqrtf(qx * qx + qy * qy);
+    const int ci = wrap8((int)floorf(x / 32), 4), cj = wrap8((int)floorf(y / 32), 4), bi = wrap8((int)floorf(x / 64), 2), bj = wrap8((int)floorf(y / 64), 2);
+    if (kind == 0) { const int k = drawn_at(pack, x, y); return k ? k : cloud(x, y, 8) > .62f ? 3 : 0; }
+    switch (pack * 4 + kind) {
+    case PACK_SPACE * 4 + 1: {                              /* a chart of the sky: circles of the orbits, stars joined by lines */
+        for (int i = 0; i < 3; i++) if (ab(pr - 12 - 8 * (float)i) < .7f && fr(pa * 6 / 6.2832f + .3f * (float)i) < .82f) return 2;
+        if (pr < 5) return pr < 3 ? 2 : 1;
+        { const float a = 1.3f + 2.1f * (float)(bi + 2 * bj), ox = 20 * cosf(a), oy = 20 * sinf(a), d = sqrtf((px - ox) * (px - ox) + (py - oy) * (py - oy)); if (d < 3.4f) return d < 2 ? 1 : 3; }
+        { const float s[5][2] = {{8, 58}, {38, 66}, {60, 48}, {90, 70}, {118, 54}}; for (int i = 0; i < 5; i++) { const float d = ab(x - s[i][0]) + ab(y - s[i][1]); if (d < 3) return 1; if (i < 4 && seg_(x, y, s[i][0], s[i][1], s[i + 1][0], s[i + 1][1]) < .7f) return 1; } }
+        return cloud(x, y, 6) > .58f ? 3 : 0;
+    }
+    case PACK_SPACE * 4 + 2: {                              /* a pilot's: quilted panels, seams, labels */
+        const float sx = ab(qx), sy = ab(qy);
+        if (sx > 14.9f || sy > 14.9f) return 3;
+        if ((ci + cj * 3) % 5 == 0) return sx < 9 && sy < 6 ? sx > 7.8f || sy > 4.8f ? 2 : ab(qy) < 1 || ab(qy - 3) < .6f ? 1 : 3 : 0;
+        if ((ci * 3 + cj) % 4 == 1) return fr((x + y) / 10.6667f) < .5f && sy < 5 ? 1 : sy < 6.2f ? 2 : 0;
+        if (ab(sx - 12) + ab(sy - 12) < 1.8f) return 2;
+        return ab(fr(y / 8) * 8 - 4) < .6f ? 4 : 0;
+    }
+    case PACK_SPACE * 4 + 3: {                              /* a cloud of stars, in bands of light */
+        const float c = cloud(x, y, 4) * .6f + cloud(x, y, 9) * .3f + cloud(x, y, 18) * .1f, h = speck((int)x / 3 + 17, (int)y / 3 + 5);
+        if (h > .985f) return 1;
+        if (ab(qx) * ab(qy) < 1.4f && ab(qx) + ab(qy) < 7 && (ci * 5 + cj * 3) % 7 == 1) return 1;
+        return c > .66f ? 1 : c > .60f ? 2 : c > .52f ? 4 : c < .36f ? 3 : 0;
+    }
+    case PACK_DEMON * 4 + 1: {                              /* scales as waves, one over another, as on a warrior's silk */
+        const int j = (int)floorf(y / 16); const float u = fr(x / 32 + (j & 1 ? .5f : 0)) * 32 - 16, v = fr(y / 16) * 16;
+        float d = sqrtf(u * u + (v - 16) * (v - 16)) ; if (d > 16) d = sqrtf((ab(u) - 16) * (ab(u) - 16) + v * v);
+        return d > 14.6f ? 2 : ab(d - 10) < 1.1f ? 1 : ab(d - 5.4f) < 1.1f ? 1 : d > 11.4f ? 0 : 3;
+    }
+    case PACK_DEMON * 4 + 2: {                              /* a seal: rings, a star of seven, signs between */
+        if (ab(pr - 28) < 1.2f || ab(pr - 20) < .9f) return 1;
+        if (pr > 21 && pr < 27) { const float s = fr(pa * 14 / 6.2832f) - .5f; return ab(s) < .28f && ab(pr - 24) < 1.9f && !(ab(s) < .12f && pr > 24) ? 2 : 3; }
+        if (pr < 20) { for (int i = 0; i < 7; i++) { const float a = 6.2832f * (float)i / 7, b = 6.2832f * (float)(i + 3) / 7; if (seg_(px, py, 19 * cosf(a), 19 * sinf(a), 19 * cosf(b), 19 * sinf(b)) < .8f) return 1; } return pr < 3.5f ? 2 : 3; }
+        return ab(px) + ab(py) > 56 ? 2 : 0;
+    }
+    case PACK_DEMON * 4 + 3: { const float e = cells_edge(x, y, 6); return e < 1.6f ? 1 : e < 3.4f ? 2 : e < 6 ? 3 : 0; }      /* burnt ground, fire in its cracks */
+    case PACK_DESERT * 4 + 1: {                             /* a frieze: eyes, columns of lotus, chevrons */
+        const float v = fr(y / 64) * 64;
+        if (v < 14) return border_(pack, x, v - 7);
+        if (v > 50) return ab(fr((v + ab(qx) * .6f) / 7) - .5f) < .22f ? 1 : ab(fr((v + ab(qx) * .6f) / 7 + .5f) - .5f) < .15f ? 2 : 0;
+        const float w = v - 32, lid = 7 * (1 - px * px / 400);
+        if (ab(px) < 20 && ab(w) < lid) return ab(ab(w) - lid) < 1.5f ? 1 : sqrtf(px * px + w * w) < 4.6f ? sqrtf(px * px + w * w) < 2.2f ? 1 : 2 : 0;
+        if (ab(px) < 24 && ab(w + 11 - px * px * .012f) < 1.3f) return 1;
+        if (seg_(px, w, -3, 7, -7, 16) < 1.3f || seg_(px, w, 5, 7, 15, 14) < 1.2f) return 1;
+        return ab(px) > 27 ? ab(px) > 29 ? 2 : 1 : 0;
+    }
+    case PACK_DESERT * 4 + 2: {                             /* a carpet of the tents: stepped lozenges, one in another */
+        const float d = floorf(ab(px) / 4) * 4 + floorf(ab(py) / 4) * 4;
+        if (d < 4) return 2; if (d < 12) return 1; if (d < 16) return 0; if (d < 20) return 2; if (d < 28) return 3; if (d < 32) return 1;
+        return d > 48 ? 2 : d > 40 ? 1 : d < 36 ? 0 : 3;
+    }
+    case PACK_DESERT * 4 + 3: {                             /* a falcon's wing: rows of feathers */
+        const int j = (int)floorf(y / 21.3334f); const float u = fr(x / 16 + (j & 1 ? .5f : 0)) * 16 - 8, v = fr(y / 21.3334f) * 21.3334f, tip = 21 - u * u * .16f;
+        if (v > tip - 1.6f) return 3; if (v > tip - 4.4f) return 2; if (ab(u) > 7.2f) return 3;
+        return ab(u) < .7f ? 3 : v > tip - 11 ? 1 : ab(fr((v + ab(u) * 1.2f) / 4) - .5f) < .14f ? 3 : 0;
+    }
+    case PACK_CYBER * 4 + 1: {                              /* a net of six sides, some of them lit */
+        const float hx = x / 16, hy = y / 14.2222f; const int j = (int)floorf(hy); const float o = j & 1 ? .5f : 0; float best = 1e9f, next = 1e9f; int bi_ = 0, bj_ = 0;
+        for (int q = -1; q < 2; q++) for (int w = -1; w < 2; w++) { const int jj = j + q; const float oo = jj & 1 ? .5f : 0, cx = floorf(hx - o) + (float)w + oo + .5f, cy = (float)jj + .5f, d = (hx - cx) * (hx - cx) * 256 + (hy - cy) * (hy - cy) * 202; if (d < best) next = best, best = d, bi_ = (int)floorf(cx), bj_ = jj; else if (d < next) next = d; }
+        const float e = sqrtf(next) - sqrtf(best), k = speck(wrap8(bi_, 8) + 31, wrap8(bj_, 9) + 7);
+        return e < 1.7f ? k > .5f ? 1 : 3 : k > .86f ? 1 : k > .74f ? 2 : k < .25f ? 3 : 0;
+    }
+    case PACK_CYBER * 4 + 2: {                              /* signs that fall, broken by the noise of the line */
+        const int g = (int)floorf(x / 5.3334f), h = (int)floorf(y / 5.3334f), col = wrap8(g / 4, 6), row = wrap8(h / 5, 5); const float k = speck(col * 7 + wrap8(g, 4), row * 9 + wrap8(h, 5) + 40);
+        if (fr(y / 42.6667f) < .10f) return speck((int)(x / 9), (int)(y / 42.6667f)) > .4f ? 2 : 1;
+        if (wrap8(g, 4) == 3 || wrap8(h, 5) == 4) return 0;
+        return k > .52f && speck(col + 3, row + 90) > .28f ? speck(col + 13, row + 50) > .75f ? 2 : 1 : ab(fr(y / 4) - .5f) < .2f ? 3 : 0;
+    }
+    case PACK_CYBER * 4 + 3: {                              /* panels cut aslant, arrows, bars */
+        const float d = fr((x + y) / 64) * 64, e = fr((x - y) / 32) * 32;
+        if (d < 2) return 1; if (d < 16) return fr((x - y) / 8) < .5f ? 3 : 0; if (d < 18) return 1;
+        if (d > 26 && d < 40 && e < 22 && ab(ab(d - 33) - (e - 8) * .6f) < 1.6f) return 2;
+        return d > 50 && d < 53 ? 2 : d > 55 && d < 56.4f ? 1 : d > 44 ? 3 : 0;
+    }
+    case PACK_DRUID * 4 + 1: {                              /* a knot without an end: bands over and under */
+        const float a = fr((x + y) / 32) * 32 - 16, b = fr((x - y) / 32) * 32 - 16; const int over = ((int)floorf((x + y) / 32) + (int)floorf((x - y) / 32)) & 1;
+        const float p1 = ab(a), p2 = ab(b), one = over ? p1 : p2, two = over ? p2 : p1;
+        if (one < 5) return one > 3.6f ? 2 : one < .8f ? 3 : 1;
+        if (one < 6.6f) return 3;
+        if (two < 5) return two > 3.6f ? 2 : two < .8f ? 3 : 1;
+        return p1 + p2 > 27 ? 2 : 0;
+    }
+    case PACK_DRUID * 4 + 2: {                              /* wood: rings of the years about its knots */
+        const float w = 1.6f * sinf(y * 6.2832f / 64 + 2 * cloud(x, y, 4)) , a = pr + 6 * cloud(x, y, 6) + w, k = fr(a / 6.2f);
+        if (pr < 5) return 2; return k < .22f ? 3 : k < .34f ? 1 : k > .8f ? 4 : 0;
+    }
+    case PACK_DRUID * 4 + 3: {                              /* three spirals from one middle, ivy between */
+        for (int i = 0; i < 3; i++) { const float a = 6.2832f * (float)i / 3 + .5f, cx = 13 * cosf(a), cy = 13 * sinf(a), dx = px - cx, dy = py - cy, r = sqrtf(dx * dx + dy * dy); if (r < 12.4f) return ab(fr(r / 4.6f - (atan2f(dy, dx) - a) / 6.2832f) - .5f) < .24f ? 1 : 3; }
+        if (pr < 28 && pr > 26.2f) return 2;
+        { const float ux = 32 - ab(px), uy = 32 - ab(py), l = (ux + uy) / 18, w = ab(ux - uy) / 9; if (l < 1 && w < .9f * (1 - l) * (l + .35f)) return w < .08f ? 3 : 2; }
+        return 0;
+    }
+    case PACK_BASALT * 4 + 1: {                             /* a team's jacket: thin lines, bands, its round badge with a letter */
+        const float v = fr(y / 64) * 64;
+        if (v < 5 || (v > 14 && v < 19)) return 1; if (v >= 5 && v <= 14) return 2;
+        if (pr < 17 && bi == bj) return 0;
+        { const float cy = v - 42, r = sqrtf(px * px + cy * cy), t = atan2f(cy, px); if (bi == 0 && r < 15) return r > 13 ? 1 : r > 11.8f ? 2 : r > 4.6f && r < 9 && ab(t) > .75f ? 1 : 3; }
+        return fr(x / 8) < .12f ? 4 : 0;
+    }
+    case PACK_BASALT * 4 + 2: {                             /* the eighties: triangles, squiggles, dots */
+        const int k = (ci * 3 + cj * 5) % 4;
+        if (k == 0) return qy > -8 && qy < 8 && ab(qx) < (qy + 8) * .62f ? qy > 6 || ab(qx) > (qy + 8) * .62f - 1.8f ? 1 : 3 : 0;
+        if (k == 1) return ab(qx) < 13 && ab(qy - 4 * sinf(qx * .72f)) < 1.7f ? 2 : 0;
+        if (k == 2) return qr < 8 ? qr > 5.6f ? 1 : 2 : 0;
+        return fr(qx / 6.4f) < .4f && fr(qy / 6.4f) < .4f && ab(qx) < 13 && ab(qy) < 13 ? 1 : 0;
+    }
+    case PACK_BASALT * 4 + 3: {                             /* a racer's: blocks of colour, a flag of checks */
+        const float d = fr((x + y * .5f) / 128) * 128;
+        if (d < 40) return 3; if (d < 44) return 1; if (d < 60) return ((int)floorf(x / 5.3334f) + (int)floorf(y / 5.3334f)) & 1 ? 1 : 2; if (d < 64) return 1; if (d > 84 && d < 92) return 2;
+        return d > 95 && d < 98 ? 1 : 0;
+    }
+    case PACK_NATAL * 4 + 1: {                              /* a tartan */
+        const float a = ab(qx), b = ab(qy); const int t = ((int)x + (int)y) & 3;
+        if (ab(a - 11) < .8f || ab(b - 11) < .8f) return 1; if (a < 1 || b < 1) return 2;
+        return a < 6 && b < 6 ? 3 : a < 6 || b < 6 ? t < 2 ? 3 : 0 : 0;
+    }
+    case PACK_NATAL * 4 + 2: {                              /* the ribbons of the north: rows, no two alike */
+        const float v = fr(y / 64) * 64;
+        if (v < 14) return border_(pack, x, v - 7);
+        if (v < 18) return fr(x / 8) < .5f ? 1 : 2; if (v < 24) return 0;
+        if (v < 40) return ab((v - 32) - (ab(fr(x / 16) * 16 - 8) - 4) * 1.4f) < 1.8f ? 1 : ab((v - 27) - (ab(fr(x / 16) * 16 - 8) - 4) * 1.4f) < 1 ? 2 : 0;
+        if (v < 43) return 2; if (v < 54) return ab(fr(x / 10.6667f) * 10.6667f - 5.3f) + ab(v - 48.5f) < 4 ? 1 : 3;
+        return v < 57 ? 2 : 0;
+    }
+    case PACK_NATAL * 4 + 3: {                              /* flakes as large as a hand, sweets, holly */
+        const int k = (bi + bj) & 1;
+        if (!k) { const float s = ab(fr(pa * 6 / 6.2832f) - .5f) * 6.2832f / 6 * pr, l = 1.3f; if (pr < 27 && s < l) return 1; for (int i = 1; i < 4; i++) { const float at = 7 * (float)i; if (pr > at && pr < at + 7 && ab(s - (pr - at) * .75f) < 1.1f) return 1; } return pr < 4.5f ? 2 : pr < 29 && pr > 27.6f ? 4 : 0; }
+        { const float r = sqrtf((px + 10) * (px + 10) + (py + 10) * (py + 10)); if (r < 9.5f) return fr(atan2f(py + 10, px + 10) * 4 / 6.2832f + r * .05f) < .5f ? 1 : 2; }
+        { const float ax = px - 11, ay = py - 10, r = sqrtf(ax * ax + ay * ay); if (r < 3.2f) return 1; for (int i = 0; i < 2; i++) { const float a = i ? .4f : 2.5f, p = (ax * cosf(a) + ay * sinf(a) - 9) / 8, q = (ay * cosf(a) - ax * sinf(a)) / 8; if (ab(p) < 1 && ab(q) < .45f * (1 - p * p) + .12f * cosf(p * 12)) return ab(q) < .07f ? 3 : 2; } }
+        return 0;
+    }
+    }
+    return 0;
+}
+/* which drawing, how large and which way: the top not as the legs, nor one fighter as the next */
+static int rare_ink(int pack, int who, int part, float x, float y) {
+    static const uint8_t k_top[4] = {0, 2, 1, 3}, k_low[4] = {3, 1, 2, 0};
+    const int q = (who + who / 4) & 3, trim = part == D_TRIM || part == D_BOOTS;
+    if (trim) { const float d = fr((x + y) / 16), e = fr((x - y) / 16); return d < .09f || e < .09f ? 3 : ab(d - .545f) + ab(e - .545f) < .16f ? 1 : 0; }      /* (quilted, a stud in each) */
+    const int kind = part == D_LEGS ? k_low[q] : k_top[q];
+    if (part == D_LEGS) {                                   /* (bands along it, plain cloth and the drawing by turns) */
+        const float v = fr(y / 64) * 64;
+        if (v < 14) return border_(pack, x, v - 7);
+        if (kind == k_top[q]) return cloud(x, y, 8) > .6f ? 3 : 0;
+    }
+    if (who % 5 == 2) { const float t = x; x = y, y = t; }
+    if (who % 3 == 1) x = 128 - x;
+    return design_at(pack, kind, x, y);
+}
 static void simple_texture(int look, int rich, uint64_t hash, uint32_t *px, uint32_t w, uint32_t h) {
     const int who = look % DEMONS, pack = look / DEMONS;
     const Dye *d = &k_dyes[pack][(who + who / 3 + (rich ? 1 : 0)) % 3];      /* (the common one: only this; the rare one: drawings on it) */
@@ -110,9 +300,10 @@ static void simple_texture(int look, int rich, uint64_t hash, uint32_t *px, uint
             uint8_t *p = (uint8_t *)&px[k];
             if (p[3] != 1) continue;
             p[3] = 2;                                       /* (done, print and all) */
-            if (!rich || part == D_TRIM || part == D_BOOTS || (!c->from && was[k] < 96) || !full) continue;
-            const int ink = drawn_at(pack, (float)(k % w) * 128 / (float)w, (float)(k / w) * 128 / (float)w);
+            if (!rich || (!c->from && was[k] < 96) || !full) continue;
+            const int ink = rare_ink(pack, who, part, (float)(k % w) * 128 / (float)w, (float)(k / w) * 128 / (float)w);
             if (!ink) continue;
+            if (ink > 2) { const float m = ink == 3 ? .74f : 1.22f; for (int j = 0; j < 3; j++) { const float v = (float)p[j] * m; p[j] = (uint8_t)(v > 255 ? 255 : v); } continue; }
             const uint32_t with = ink == 1 ? print : trim;
             const float s = part == D_SKIN ? .72f : .95f, l = (float)lum(p[0], p[1], p[2]) / (float)full;
             for (int j = 0; j < 3; j++) { const float v = (float)p[j] * (1 - s) + (float)(with >> (16 - 8 * j) & 255) * l * s; p[j] = (uint8_t)(v > 255 ? 255 : v); }

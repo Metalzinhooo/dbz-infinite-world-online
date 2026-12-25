@@ -1324,7 +1324,10 @@ static int pages_step(CPU *restrict c, uint8_t *restrict m) {
         const int here = s_ui.page == PG_ONLINE && !s_local && ses_state() == 2;
         if (!here || !ui_bag_on() || (on >= 0 && (moved || hit))) lit = 0;
         if (here) ui_bag(lit);
+        { static int tick; if (here && !(tick++ % 600)) ses_ask("BOX"); if (!here) tick = 0; }      /* (how many gifts wait) */
         if (here && !lit && by > 0 && !(rep & (B_UP | B_DOWN)) && !(press & B_OK) && ui_bag_on()) lit = 1, by = 0, snd = SND_MOVE;
+        else if (lit == 1 && rep & B_UP) lit = 2, snd = SND_MOVE, rep = 0;                 /* (the box of gifts is over it) */
+        else if (lit == 2 && rep & B_DOWN) lit = 1, snd = SND_MOVE, rep = 0;
         else if (lit && (rep & (B_LEFT | B_UP | B_DOWN) || press & B_BACK)) lit = 0, snd = SND_MOVE, press = rep = 0, by = 0;
         else if (lit && press & (B_OK | B_START)) ui_bag_go(), snd = SND_OK;
         if (lit || snd) { if (snd) og_sound(c, m, snd); return 0; }

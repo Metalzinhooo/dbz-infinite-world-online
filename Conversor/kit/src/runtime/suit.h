@@ -178,6 +178,29 @@ static void shell(V3 o, float t0, float t1, float y0, float x0, float z0, float 
 }
 
 static const V3 AHEAD = {0, 0, 1}, UP = {0, 1, 0}, BACK = {0, 0, -1}, DOWN = {0, -1, 0};
+/* a rod from a to b; and what holds up a thing at his back: a rod to it from between his shoulders (s_bone his chest) */
+static void rod(V3 a, V3 b, float r, int color) {
+    const V3 w = sub(b, a);
+    const int seg = s_seg;
+    s_seg = 6, band(a, w, (float[]){0, r}, (float[]){sqrtf(dot(w, w)), r}, (float[]){0, 1}, (float[]){0, 1}, color), s_seg = seg;
+}
+static void held(V3 o, float r, int color) { rod((V3){o.x < -.1f ? -.45f : o.x > .1f ? .45f : 0, .7f, -1.1f}, o, r, color); }
+/* place i of n in a fan at his back */
+static V3 fan(int i, int n, float wide, float rx, float ry, float y) {
+    const float a = n > 1 ? -wide + 2 * wide * (float)i / (float)(n - 1) : .8f;
+    return (V3){sinf(a) * rx, y + cosf(a) * ry, -2.0f};
+}
+/* a hoop behind him, open below, for what goes round it; two arms hold it */
+static void arch(V3 c, float rx, float ry, float a0, float a1, int color) {
+    V3 was = {0, 0, 0};
+    for (int i = 0; i <= 16; i++) {
+        const float a = a0 + (a1 - a0) * (float)i / 16;
+        const V3 o = {c.x + cosf(a) * rx, c.y + sinf(a) * ry, c.z};
+        if (i) rod(was, o, .09f, color);
+        was = o;
+    }
+    for (int d = -1; d <= 1; d += 2) held((V3){(float)d * cosf(.45f) * rx, c.y + sinf(.45f) * ry, c.z}, .11f, color);
+}
 static void suit_closed(void) {
     const V3 c = {0, .95f, -.45f};
     const float r = 1.8f, open = 1.14f, ri = r - .22f;
@@ -190,8 +213,6 @@ static void suit_closed(void) {
     band(c, AHEAD, q1, q2, (float[]){0, 1}, (float[]){1, .4f}, SK_TRIM);
     band(c, AHEAD, q2, q3, (float[]){1, -.2f}, (float[]){.2f, -1}, SK_TRIM);
     ball(c, AHEAD, ri, open, 2.6f, 4, SK_DARK, 1);
-    /* a cap around the face, where the hair was */
-    ball((V3){0, .95f, -.5f}, (V3){0, -.45f, 1}, 1.2f, .95f, 2.9f, 5, SK_METAL, 0);
     for (int d = -1; d <= 1; d += 2) {
         disc((V3){(float)d * (r - .12f), .9f, -.6f}, (V3){(float)d, 0, 0}, .62f, .5f, .22f, SK_METAL, P_CORE);
         disc((V3){(float)d * (r - .12f), .9f, -.6f}, (V3){(float)d, 0, 0}, .2f, .16f, .36f, SK_TRIM, SK_LIGHT1);
@@ -655,6 +676,7 @@ static void suit_titan(void) {                   /* the fourth Super Saiyan's */
 #include "druid.h"
 #include "basalt.h"
 #include "natal.h"
+#include "strange.h"
 #include "fiends.h"
 #include "grown.h"
 #include "supreme.h"
@@ -735,8 +757,12 @@ static void pack_suits(int pack, int who) {
     for (int k = 0; k < n; k++) {
         first[k] = s_nstrip;
         s_knee = k_fit[k_fit_of[who][k]].knee;
-        s_hat = 0, s_who = who, s_form = k, s_round = pack == PACK_NATAL;
-        k_make[pack][who](k);
+        s_kit = pack, dressed(), s_hat = 0, s_who = who, s_form = k, s_round = pack == PACK_NATAL;
+        void (*make)(int) = k_make[pack][who];
+        for (unsigned q = 0; q < sizeof k_odd / sizeof *k_odd; q++) if (k_odd[q].pack == pack && k_odd[q].who == who) make = k_odd[q].make;
+        s_slim = pack == PACK_NATAL ? who == 15 ? 1 : .88f : 1;
+        make(k);
+        s_slim = 1;
         if (pack == PACK_NATAL) s_hats[who][k] = (uint8_t)s_hat;
         s_wave = s_glass = 0;
     }

@@ -66,7 +66,7 @@ static void druid_hood(int cloth, float point) {
     chest_();
     shell((V3){0, 0, 0}, -PI + .02f, PI - .02f, .9f, 1.95f, 1.6f, 1.75f, 1.2f, 1.1f, cloth, SK_TRIM);
 }
-static void druid_cowl(int cloth) {                               /* a hood, down on his back */
+static void druid_cowl(int cloth) { s_necked = 1;                               /* a hood, down on his back */
     chest_();
     ring((V3){0, 1.38f, .06f}, (V3){0, 1, .16f}, 0, .5f, 1.32f, .4f, cloth);
     shell((V3){0, 0, -.1f}, 1.7f, 2 * PI - 1.7f, .1f, 1.50f, 1.75f, 1.65f, 1.75f, 2.35f, cloth, SK_TRIM);
@@ -113,7 +113,7 @@ static void sprout(int n, float l, int color) { s_bone = SKULL; for (int i = 0; 
 static void feelers(float l) { s_bone = SKULL; BOTH { const V3 o = vx(d, .35f, 1.75f, .75f), v = vx(d, .5f, 1, .5f), to = vx(d, .6f, 0, .6f); horn(o, v, to, l, 1.2f, .06f, .06f, 6, SK_METAL), ball(bough(o, v, to, l, 1.2f, .97f), UP, .16f, 0, PI, 3, SK_LIGHT1, 0); } }
 
 /* ---- the shoulders and the chest */
-static void mantle(int rows, float l, int color) {          /* leaves over his shoulders, row on row */
+static void mantle(int rows, float l, int color) { s_necked = 1;          /* leaves over his shoulders, row on row */
     chest_();
     for (int i = rows - 1; i >= 0; i--) {
         const int n = 9 + 2 * i;
@@ -126,6 +126,7 @@ static void mantle(int rows, float l, int color) {          /* leaves over his s
     ring((V3){0, 1.5f, .02f}, (V3){0, 1, .12f}, 0, .26f, 1.28f, .24f, SK_METAL);
 }
 static void leaf_pad(float big, int n, int color, int only) {
+    big *= .88f;
     BOTH {
         if (only && only != d) continue;
         side_(J_SHOULDER_HALF, d);
@@ -137,20 +138,21 @@ static void leaf_pad(float big, int n, int color, int only) {
     }
 }
 static void stump(float big, int shrooms, int only) {       /* bark, moss; mushrooms on it */
+    big *= .80f;
     BOTH {
         if (only && only != d) continue;
         side_(J_SHOULDER_HALF, d);
         const V3 ax = vx(d, .55f, 1, 0), o = vx(d, .22f, .05f, 0);
         ball(o, ax, 1.32f * big, 0, 1.25f, 5, P_PANEL, 0), ring(o, ax, .30f * big, .50f * big, 1.32f * big, .18f, SK_ACCENT);
         static const float at[3][4] = {{.25f, 1, .35f, 1.15f}, {.85f, .8f, -.25f, .85f}, {.75f, .7f, .65f, .65f}};
-        for (int i = 0; i < shrooms && i < 3; i++) { const V3 v = unit(vx(d, at[i][0], at[i][1], at[i][2])); shroom(add(o, mul(v, 1.22f * big)), add(v, (V3){0, .5f, 0}), at[i][3] * big, i & 1 ? SK_ACCENT : SK_LIGHT1); }
-        if (!shrooms) horn(add(o, mul(unit(ax), 1.2f * big)), vx(d, .8f, 1, .1f), UP, 1.5f * big, .5f, .22f, .22f, 4, P_HORN), frond(add(o, mul(unit(ax), 1.5f * big)), vx(d, 1, .35f, .35f), DOWN, 1.1f * big, .30f, .8f, P_BLADE);
+        for (int i = 0; i < shrooms && i < 3; i++) { const V3 v = unit(vx(d, at[i][0], at[i][1], at[i][2])); shroom(add(o, mul(v, 1.22f * big)), add(v, (V3){0, .5f, 0}), at[i][3] * .78f * big, i & 1 ? SK_ACCENT : SK_LIGHT1); }
+        if (!shrooms) horn(add(o, mul(unit(ax), 1.2f * big)), vx(d, .8f, 1, .1f), UP, 1.1f * big, .5f, .17f, .17f, 4, P_HORN), frond(add(o, mul(unit(ax), 1.5f * big)), vx(d, 1, .35f, .35f), DOWN, 1.1f * big, .30f, .8f, P_BLADE);
     }
 }
 static void bloom_pad(float big, int n, int petal, int only) {
-    BOTH { if (only && only != d) continue; side_(J_SHOULDER_HALF, d); const V3 ax = unit(vx(d, .7f, 1, .15f)), o = vx(d, .22f, .05f, 0); ball(o, ax, 1.24f * big, 0, 1.2f, 4, SK_ACCENT, 0), flower(add(o, mul(ax, 1.15f * big)), ax, 1.45f * big, n, petal, P_CORE); }
+    BOTH { if (only && only != d) continue; side_(J_SHOULDER_HALF, d); const V3 ax = unit(vx(d, .7f, 1, .15f)), o = vx(d, .22f, .05f, 0); ball(o, ax, 1.14f * big, 0, 1.2f, 4, SK_ACCENT, 0), flower(add(o, mul(ax, 1.05f * big)), ax, .98f * big, n, petal, P_CORE); }
 }
-static void amulet(int face) { chest_(); shell((V3){0, 0, .05f}, -.95f, .95f, .72f, 1.92f, 1.60f, 1.0f, 1.70f, 1.46f, SK_METAL, SK_TRIM); disc((V3){0, .62f, 1.42f}, AHEAD, .44f, .37f, .34f, SK_TRIM, face); BOTH frond(vx(d, .36f, .62f, 1.62f), vx(d, 1, .25f, .1f), AHEAD, .95f, .24f, .3f, P_BLADE); }
+static void amulet(int face) { s_necked = 1; chest_(); shell((V3){0, 0, .05f}, -.95f, .95f, .72f, 1.92f, 1.60f, 1.0f, 1.70f, 1.46f, SK_METAL, SK_TRIM); disc((V3){0, .62f, 1.42f}, AHEAD, .44f, .37f, .34f, SK_TRIM, face); BOTH frond(vx(d, .36f, .62f, 1.62f), vx(d, 1, .25f, .1f), AHEAD, .95f, .24f, .3f, P_BLADE); }
 static void barkmail(void) {                                /* a cuirass of bark, a vine across it */
     chest_();
     BOTH shell((V3){0, 0, .02f}, d > 0 ? .06f : -1.2f, d > 0 ? 1.2f : -.06f, -.35f, 2.04f, 1.90f, 1.30f, 1.92f, 1.76f, P_PANEL, SK_TRIM);
@@ -207,27 +209,23 @@ static void moon(float r, int color) {                      /* a crescent, its p
     ball(add(o, (V3){0, -r, 0}), UP, .34f, 0, PI, 4, SK_LIGHT2, 0);
     s_wave = 0;
 }
-static void stones(int n, float r, float big) {             /* standing stones about him, a rune on each */
+static void stones(int n, float r, float big) {             /* standing stones at his back, a rune on each, roots hold them */
     chest_();
-    s_wave = FLOAT;
+    big *= .85f;
     for (int i = 0; i < n; i++) {
-        const float a = PI + (n > 1 ? -1.75f + 3.5f * (float)i / (float)(n - 1) : 0);
-        const V3 out = {sinf(a), 0, cosf(a)}, o = {out.x * r, .6f + .45f * (float)(i & 1), out.z * r * .8f};
-        block(o, out, .44f * big, .95f * big, .40f * big, SK_MAIN, P_BOLT), block(o, mul(out, -1), .44f * big, .95f * big, .10f, SK_MAIN, P_BOLT);
+        const V3 o = fan(i, n, 1.30f, r * .78f, r * .55f, .5f);
+        held(o, .15f, P_HORN), block(sub(o, (V3){0, 0, .17f * big}), AHEAD, .44f * big, .95f * big, .40f * big, SK_MAIN, P_BOLT), block(o, BACK, .44f * big, .95f * big, .25f * big, SK_MAIN, P_BOLT);
     }
-    s_wave = 0;
 }
-static void wisps(int n, float r, float size) {             /* the forest's lights */
+static void wisps(int n, float r, float size) {             /* the forest's lights, as fruit on the twigs at his back */
     chest_();
-    s_wave = FLOAT;
     for (int i = 0; i < n; i++) {
-        const float a = 2 * PI * ((float)i + .5f) / (float)n;
-        const V3 o = {sinf(a) * r, 1.0f + 1.3f * sinf(a * 2 + .7f), cosf(a) * r * .8f - .5f};
+        const V3 o = fan(i, n, 1.45f, r * (i & 1 ? .62f : .80f), r * (i & 1 ? .52f : .70f), .7f);
+        held(o, .06f, P_HORN);
         ball(o, UP, size, 0, PI, 4, SK_LIGHT2, 0);
         s_glass = 0x3c, ball(o, UP, size * 1.8f, 0, PI, 4, SK_LIGHT1, 0), s_glass = 0;
         horn(add(o, (V3){0, size * .6f, 0}), UP, BACK, size * 3.6f, .6f, size * .5f, size * .5f, 3, SK_LIGHT1);
     }
-    s_wave = 0;
 }
 static void willow(int n, float l) {                        /* its branches hang down his back, leaf after leaf */
     chest_();
@@ -305,14 +303,14 @@ static void vines(int color, int face, float claws, float leaves) {
     cuffs(color, face, claws, 0);
     BOTH {
         side_(J_CUFF, d);
-        for (int i = 0; leaves > 0 && i < 4; i++) { const float a = .45f + .75f * (float)(i - 1); frond((V3){(float)-d * (.9f + .25f * (float)(i & 1)), .92f * cosf(a), .92f * sinf(a)}, vx(-d, 1, .55f * cosf(a), .55f * sinf(a)), (V3){0, cosf(a), sinf(a)}, 1.15f * leaves, .27f, .5f, i & 1 ? SK_ACCENT : P_BLADE); }
+        for (int i = 0; leaves > 0 && i < 4; i++) { const float a = .45f + .75f * (float)(i - 1); frond((V3){(float)-d * (.9f + .25f * (float)(i & 1)), .62f * cosf(a), .62f * sinf(a)}, vx(-d, 1, .55f * cosf(a), .55f * sinf(a)), (V3){0, cosf(a), sinf(a)}, .80f * leaves, .20f, .5f, i & 1 ? SK_ACCENT : P_BLADE); }
     }
 }
 static void barkshin(int color, int face, float leaves) {
     greaves(color, face, 0);
     BOTH {
         side_(J_SHIN, d);
-        for (int i = -2; leaves > 0 && i <= 2; i++) { const float a = .62f * (float)i; frond((V3){sinf(a) * 1.15f, 2.7f, cosf(a) * 1.15f}, (V3){sinf(a) * .7f, 1, cosf(a) * .7f}, (V3){sinf(a), -.3f, cosf(a)}, 1.15f * leaves, .27f, .8f, i & 1 ? SK_ACCENT : P_BLADE); }
+        for (int i = -2; leaves > 0 && i <= 2; i++) { const float a = .62f * (float)i; frond((V3){sinf(a) * 1.0f, 2.1f, cosf(a) * 1.0f}, (V3){sinf(a) * .7f, 1, cosf(a) * .7f}, (V3){sinf(a), -.3f, cosf(a)}, .80f * leaves, .20f, .8f, i & 1 ? SK_ACCENT : P_BLADE); }
     }
 }
 static void tail_ends(int color, float claws, float grown) { vines(color, 0, claws, grown), barkshin(color, 0, grown); }
@@ -320,7 +318,7 @@ static void tail_ends(int color, float claws, float grown) { vines(color, 0, cla
 LOOK(u_goku, if (k < 5) wreath(8 + k, SK_ACCENT, k == 1 ? SK_LIGHT1 : 0); if (k) antlers(k == 5 ? 4.6f : 1.6f + .75f * (float)k, 1 + (k > 1) + (k > 3), P_HORN); if (!k) druid_cowl(SK_ACCENT), rags(1.6f, .7f, 5.6f, .8f, P_VENT); if (k == 1) mantle(1, 1.5f, SK_LIGHT1), rags(1.6f, .8f, 6.2f, .9f, P_VENT); if (k > 1) mantle(k > 3 ? 3 : 2, 1.5f, SK_ACCENT); if (k == 3) wisps(6, 3.6f, .20f);
      if (k > 1 && k < 5) tree(k - 1 + (k == 4), 3.4f + .7f * (float)k, 3, k == 4 ? SK_LIGHT1 : 0); if (k == 5) rags(1.7f, .8f, 6.4f, .9f, P_SCALE), puff(.9f, P_SCALE, SK_LIGHT1); if (k < 2) amulet(P_CORE); else barkmail(); stump(.95f, 0, k ? 0 : 1); leaf_skirt(8, k > 1 ? 1.7f : 1.25f, SK_ACCENT, P_CORE); tail_ends(P_STRIPE, k == 5 ? 1.6f : 0, k > 1 ? 1 : .8f);)
 LOOK(u_ggt, s_bone = SKULL; if (k < 2) { ball((V3){0, 1.30f, -.1f}, UP, 1.42f, 0, 1.0f, 5, P_SCALE, 0); horn((V3){0, 2.65f, -.1f}, (V3){.1f, 1, 0}, BACK, .8f, .7f, .16f, .16f, 3, SK_METAL); frond((V3){0, 2.75f, -.1f}, (V3){1, .7f, 0}, DOWN, 1.2f, .34f, .8f, P_BLADE); } else wreath(10, SK_LIGHT1, SK_LIGHT2), antlers(3.4f, 2, P_HORN); if (k) tree(1 + k, 3.6f + .6f * (float)k, 3, k == 2 ? SK_LIGHT1 : 0); else druid_cowl(SK_ACCENT); if (k) mantle(k, 1.4f, SK_ACCENT); garland(SK_LIGHT1); stump(.9f, k ? 0 : 1, k ? 0 : -1); leaf_skirt(8, 1.2f, SK_ACCENT, P_STAR); tail_ends(P_STRIPE, 0, .8f);)
-LOOK(u_kid, cap(k ? 2.60f : 2.28f, SK_LIGHT1, k ? 9 : 7); if (k) wisps(8, 3.6f, .20f), stump(.95f, 3, 0), mantle(2, 1.4f, SK_ACCENT); else druid_cowl(SK_ACCENT), stump(.85f, 1, 1); amulet(P_STAR); satchel(1); leaf_skirt(8, k ? 1.5f : 1.1f, SK_ACCENT, P_STAR); tail_ends(P_STRIPE, 0, .8f);)
+LOOK(u_kid, cap(k ? 2.25f : 2.05f, SK_LIGHT1, k ? 9 : 7); if (k) wisps(8, 3.6f, .20f), stump(.95f, 3, 0), mantle(2, 1.4f, SK_ACCENT); else druid_cowl(SK_ACCENT), stump(.85f, 1, 1); amulet(P_STAR); satchel(1); leaf_skirt(8, k ? 1.5f : 1.1f, SK_ACCENT, P_STAR); tail_ends(P_STRIPE, 0, .8f);)
 LOOK(u_teen, wreath(9, SK_ACCENT, 0); willow(5 + 2 * k, 5.4f + .5f * (float)k); if (k) moon(1.6f + .4f * (float)k, SK_LIGHT2); if (k == 2) wisps(6, 3.8f, .20f), antlers(2.6f, 2, P_HORN); mantle(1 + (k > 0), 1.4f, SK_ACCENT); amulet(P_SCREEN); leaf_pad(.85f, 3, SK_ACCENT, 0); leaf_skirt(8, 1.4f, SK_ACCENT, P_SCREEN); tail_ends(P_HEX, 0, k ? .9f : 0);)
 LOOK(u_gohan, owl(.9f + .08f * (float)k); plumes(.70f + .20f * (float)k, 1.1f, -.3f - .15f * (float)k, 4 + k); if (k == 1) mantle(1, 1.4f, P_SCALE); if (k == 2) stones(4, 4.0f, .8f), mantle(2, 1.4f, P_SCALE); if (k == 3) moon(2.4f, SK_LIGHT2), wisps(6, 4.0f, .20f), mantle(2, 1.5f, P_SCALE); if (!k) druid_cowl(SK_ACCENT), rags(1.6f, .7f, 5.4f, .8f, P_SCALE); amulet(P_SCREEN); leaf_pad(.9f, 3, P_SCALE, 0); leaf_skirt(8, 1.5f, P_SCALE, P_SCREEN); tail_ends(P_HEX, k > 1 ? 1.1f : 0, k ? .8f : 0);)
 LOOK(u_saiya, druid_hood(P_PANEL, 0); antlers(3.4f, 2, P_HORN); s_bone = SKULL; for (int i = 0; i < 3; i++) frond((V3){0, 2.5f - .25f * (float)i, .35f - .7f * (float)i}, (V3){0, 1, -.7f}, BACK, 1.6f, .34f, .7f, P_BLADE); barkmail(); mantle(1, 1.5f, SK_ACCENT); stump(1, 0, 0); leaf_skirt(8, 1.8f, SK_ACCENT, P_SCREEN); tail_ends(P_PANEL, 0, 1);)
@@ -329,9 +327,9 @@ LOOK(u_vegeta, if (k < 3) crown(7, 1.0f + .3f * (float)k, SK_METAL, P_HORN); els
 LOOK(u_vgt, if (k) pelt(0, 1.12f, 6.6f), antlers(2.8f, 1, P_HORN); else headband(SK_ACCENT, P_SCREEN, 2.6f), druid_cowl(SK_ACCENT), rags(1.6f, .7f, 5.4f, .8f, P_VENT); bow(k ? 1.15f : 1); bandolier(SK_METAL); leaf_pad(.9f, 3, SK_ACCENT, k ? 0 : 1); waistband(P_SCREEN, 0, 0); satchel(1); tail_ends(P_STRIPE, k ? 1.6f : 0, k ? .9f : 0);)
 LOOK(u_trunks, wreath(8, SK_LIGHT2, SK_LIGHT1); staff(k ? 4 : 2, 6.0f + .5f * (float)k, 1); if (k) moon(1.5f + .5f * (float)k, SK_LIGHT2); if (k == 2) wisps(7, 3.9f, .2f), tree(2, 4.4f, 3, SK_LIGHT1); mantle(1 + (k > 0), 1.4f, SK_ACCENT); barkmail(); stump(.92f, 0, 0); leaf_skirt(8, 1.6f, SK_ACCENT, P_SCREEN); tail_ends(P_HEX, 0, k ? 1 : .7f);)
 LOOK(u_ktr, pelt(3, k ? 1.12f : 1.0f, 0); puff(k ? 1.3f : 1.0f, P_SCALE, SK_LIGHT2); if (k) mantle(2, 1.3f, SK_ACCENT), wisps(6, 3.4f, .18f); else druid_cowl(SK_ACCENT); amulet(P_CORE); leaf_pad(.82f, 3, SK_ACCENT, k ? 0 : -1); leaf_skirt(8, 1.1f, SK_ACCENT, P_CORE); tail_ends(P_STRIPE, k ? 1.1f : 0, k ? .8f : 0);)
-LOOK(u_krillin, s_bone = SKULL; for (int j = 0; j < 3; j++) for (int i = 0; i < 8; i++) { const float a = PI / 4 * ((float)i + .5f * (float)j), t = .30f + .42f * (float)j; frond((V3){sinf(a) * (.35f + .25f * (float)j), 2.02f - .16f * (float)j, -.1f + cosf(a) * (.35f + .25f * (float)j)}, (V3){sinf(a) * t, 1 - .22f * (float)j, cosf(a) * t}, (V3){-sinf(a), .2f, -cosf(a)}, k ? 1.65f : 1.25f, k ? .44f : .36f, .5f, j == 2 ? P_BLADE : j ? SK_LIGHT1 : SK_LIGHT2); } ball((V3){0, 2.15f, -.1f}, UP, .36f, 0, PI, 4, SK_TRIM, 0); ring((V3){0, 1.45f, -.02f}, UP, 0, .22f, 1.24f, .16f, SK_METAL); if (k) stones(5, 4.0f, .85f), wisps(6, 3.2f, .18f), mantle(2, 1.4f, SK_LIGHT1); else mantle(1, 1.3f, SK_LIGHT1); amulet(P_STAR); bloom_pad(.78f, 6, SK_LIGHT1, 0); leaf_skirt(8, k ? 1.6f : 1.2f, SK_LIGHT1, P_STAR); tail_ends(P_HEX, 0, k ? .9f : 0);)
+LOOK(u_krillin, s_bone = SKULL; for (int j = 0; j < 3; j++) for (int i = 0; i < 8; i++) { const float a = PI / 4 * ((float)i + .5f * (float)j), t = .30f + .42f * (float)j; frond((V3){sinf(a) * (.35f + .25f * (float)j), 2.02f - .16f * (float)j, -.1f + cosf(a) * (.35f + .25f * (float)j)}, (V3){sinf(a) * t, 1 - .22f * (float)j, cosf(a) * t}, (V3){-sinf(a), .2f, -cosf(a)}, k ? 1.65f : 1.25f, k ? .44f : .36f, .5f, j == 2 ? P_BLADE : j ? SK_LIGHT1 : SK_LIGHT2); } ball((V3){0, 2.15f, -.1f}, UP, .36f, 0, PI, 4, SK_TRIM, 0); ring((V3){0, 1.45f, -.02f}, UP, 0, .22f, 1.06f, .10f, SK_METAL); if (k) stones(5, 4.0f, .85f), wisps(6, 3.2f, .18f), mantle(2, 1.4f, SK_LIGHT1); else mantle(1, 1.3f, SK_LIGHT1); amulet(P_STAR); bloom_pad(.78f, 6, SK_LIGHT1, 0); leaf_skirt(8, k ? 1.6f : 1.2f, SK_LIGHT1, P_STAR); tail_ends(P_HEX, 0, k ? .9f : 0);)
 LOOK(u_piccolo, antlers(2.8f + .9f * (float)k, 2 + (k > 0), P_HORN); wreath(9, SK_ACCENT, k ? SK_LIGHT1 : 0); if (!k) rags(1.8f, 1.1f, 7.6f, 1.0f, P_VENT), staff(0, 6.4f, 1); if (k) barkmail(), tree(1 + k, 4.8f + .7f * (float)k, 3 + k, k == 2 ? SK_LIGHT1 : 0); if (k == 2) roots(2, 5.6f), wisps(8, 4.4f, .22f); mantle(2 + (k > 1), 1.6f, SK_ACCENT); if (!k) amulet(P_SCREEN); stump(1, k ? 2 : 0, 0); waistband(P_SCREEN, P_VENT, 3.0f); tail_ends(P_PANEL, k == 2 ? 1.4f : 0, 1);)
-LOOK(u_tien, s_bone = SKULL; ring((V3){0, 1.36f, 0}, UP, 0, .26f, 1.24f, .16f, P_STRIPE); disc((V3){0, 1.62f, 1.10f}, unit((V3){0, .15f, 1}), .36f, .29f, .3f, SK_TRIM, P_CORE); BOTH frond(vx(d, .35f, 1.62f, 1.18f), vx(d, 1, .45f, -.1f), UP, 1.4f, .30f, .4f, P_BLADE); stones(6, 3.9f, 1.05f); rags(1.7f, .8f, 6.6f, .9f, P_VENT); mantle(1, 1.5f, SK_ACCENT); amulet(P_BOLT); pads(2, 1, P_BOLT, 0); waistband(P_BOLT, P_VENT, 3.0f); tail_ends(P_HEX, 0, 0);)
+LOOK(u_tien, s_bone = SKULL; ring((V3){0, 1.36f, 0}, UP, 0, .26f, 1.09f, .11f, P_STRIPE); disc((V3){0, 1.62f, 1.10f}, unit((V3){0, .15f, 1}), .36f, .29f, .3f, SK_TRIM, P_CORE); BOTH frond(vx(d, .35f, 1.62f, 1.18f), vx(d, 1, .45f, -.1f), UP, 1.4f, .30f, .4f, P_BLADE); stones(6, 3.9f, 1.05f); rags(1.7f, .8f, 6.6f, .9f, P_VENT); mantle(1, 1.5f, SK_ACCENT); amulet(P_BOLT); pads(2, 1, P_BOLT, 0); waistband(P_BOLT, P_VENT, 3.0f); tail_ends(P_HEX, 0, 0);)
 LOOK(u_yam, pelt(0, 1.12f, 6.2f); puff(.95f, P_SCALE, SK_TRIM); bandolier(SK_METAL); amulet(P_SCREEN); leaf_pad(.95f, 3, P_SCALE, 0); waistband(P_SCREEN, P_VENT, 1.9f); satchel(-1); tail_ends(P_STRIPE, 1.7f, .8f);)
 LOOK(u_hercule, pelt(1, k ? 1.42f : 1.32f, 8.2f); s_bone = SKULL; shell((V3){0, 0, -.1f}, 1.45f, 2 * PI - 1.45f, -.75f, 1.35f, 1.25f, 1.35f, 1.72f, 1.60f, P_SCALE, SK_TRIM); if (k) antlers(4.2f, 2, P_HORN), tree(3, 5.0f, 4, SK_LIGHT1), wisps(6, 4.4f, .22f); garland(SK_LIGHT1); stump(1.1f, k ? 0 : 2, 0); leaf_skirt(9, 1.6f, SK_ACCENT, 0); joint_(J_HIPS); disc((V3){0, 1.9f, 1.55f}, AHEAD, .98f, .86f, .34f, SK_TRIM, P_STAR); BOTH disc(vx(d, 1.15f, 1.9f, 1.18f), unit(vx(d, .6f, 0, 1)), .42f, .34f, .28f, SK_TRIM, P_CORE); tail_ends(P_STRIPE, 1.3f, 1);)
 LOOK(u_videl, wreath(8, SK_LIGHT1, SK_LIGHT2); feelers(1.7f); moth(.88f, P_RAY, P_RAY); garland(SK_LIGHT1); leaf_pad(.8f, 3, SK_ACCENT, 0); leaf_skirt(8, 1.5f, SK_LIGHT1, P_STAR); tail_ends(P_STRIPE, 0, .8f);)
@@ -340,24 +338,24 @@ LOOK(u_pan, feelers(1.4f); wreath(8, SK_ACCENT, SK_LIGHT2); elytra(.95f, SK_LIGH
 LOOK(u_raditz, pelt(2, 1.18f, 0); spine(4, 1.6f, P_HORN); rags(1.8f, .9f, 5.0f, .8f, P_SCALE); barkmail(); stump(1.02f, 0, 0); thorns(J_KNEE, 5, 1.4f); waistband(P_SCREEN, P_VENT, 2.4f); tail_ends(P_PANEL, 1.6f, .9f);)
 LOOK(u_nappa, s_bone = SKULL; ball((V3){0, 1.05f, -.15f}, UP, 1.36f, 0, 1.05f, 4, SK_ACCENT, 0); shroom((V3){.35f, 2.2f, .1f}, (V3){.2f, 1, .1f}, 1.3f, SK_LIGHT1); shroom((V3){-.5f, 2.1f, -.2f}, (V3){-.3f, 1, 0}, .9f, SK_LIGHT1); shroom((V3){-.1f, 2.1f, -.75f}, (V3){0, 1, -.4f}, .75f, SK_LIGHT1); beard(1.6f); barkmail(); stump(1.12f, 3, 0); tree(2, 4.4f, 3, 0); waistband(P_CORE, P_VENT, 2.2f); tail_ends(P_PANEL, 0, 1);)
 LOOK(u_ginyu, crown(5, 1.0f, SK_TRIM, P_HORN); antlers(5.0f, 3, P_HORN); high_collar(.9f, 1.0f, SK_ACCENT); rags(1.8f, 1.2f, 8.2f, 1.2f, P_VENT); staff(1, 6.8f, 1); mantle(2, 1.6f, SK_LIGHT1); amulet(P_STAR); stump(1.05f, 0, 0); waistband(P_STAR, P_VENT, 2.4f); tail_ends(P_HEX, 0, 1);)
-LOOK(u_recoome, temples(1, 5.2f, .40f, P_HORN); s_bone = SKULL; ring((V3){0, 1.36f, 0}, UP, 0, .34f, 1.28f, .2f, P_STRIPE); rags(1.9f, .9f, 5.6f, .9f, P_SCALE); mantle(2, 1.7f, P_SCALE); stump(1.12f, 0, 0); chest_(); disc((V3){0, .2f, 1.62f}, AHEAD, .85f, .74f, .34f, SK_TRIM, P_SCREEN); waistband(P_SCREEN, P_VENT, 2.2f); tail_ends(P_PANEL, 0, 1);)
+LOOK(u_recoome, temples(1, 4.2f, .34f, P_HORN); s_bone = SKULL; ring((V3){0, 1.36f, 0}, UP, 0, .34f, 1.28f, .2f, P_STRIPE); rags(1.7f, .9f, 5.6f, .9f, P_SCALE); mantle(1, 1.5f, P_SCALE); stump(.92f, 0, 0); chest_(); disc((V3){0, .2f, 1.62f}, AHEAD, .85f, .74f, .34f, SK_TRIM, P_SCREEN); waistband(P_SCREEN, P_VENT, 2.2f); tail_ends(P_PANEL, 0, 1);)
 LOOK(u_frieza, if (k == 0) { s_bone = SKULL; wreath(8, SK_LIGHT1, 0); joint_(J_HIPS); flower((V3){0, 1.35f, 0}, UP, 2.7f, 9, SK_LIGHT1, SK_LIGHT2); flower((V3){0, 1.15f, 0}, UP, 3.0f, 8, P_BLADE, SK_LIGHT2); } if (k == 1) crown(5, 1.2f, SK_METAL, P_HORN), trap(.95f, 1); if (k == 2) roots(3, 5.8f), spine(4, 2.0f, P_HORN); if (k > 2) wreath(10, SK_LIGHT1, SK_LIGHT2), antlers(1.6f + .8f * (float)(k - 2), k - 2, P_HORN); if (k > 2) tree(k - 1, 3.8f + .5f * (float)(k - 2), k == 5 ? 4 : 3, SK_LIGHT1); if (k == 4) wisps(7, 4.0f, .2f); if (k == 5) stones(5, 4.6f, .9f);
      mantle(1 + (k > 3), 1.4f, SK_LIGHT1); amulet(P_STAR); if (k > 2) bloom_pad(.82f, 6, SK_LIGHT1, 0); else leaf_pad(.9f, 3, SK_ACCENT, 0); waistband(P_STAR, P_VENT, 2.0f); tail_ends(P_HEX, k == 2 || k == 5 ? 1.4f : 0, k ? .9f : 0);)
-LOOK(u_a16, wreath(9, SK_ACCENT, SK_LIGHT1); tree(3, 5.0f, 5, 0); chest_(); BOTH { const V3 o = vx(d, 2.55f, 2.75f, -.9f); ball(o, UP, .40f, 0, PI, 5, d > 0 ? SK_LIGHT1 : SK_ACCENT, 0), ball(add(o, (V3){0, .42f, .22f}), UP, .27f, 0, PI, 4, d > 0 ? SK_LIGHT1 : SK_ACCENT, 0), horn(add(o, (V3){0, .42f, .44f}), AHEAD, DOWN, .3f, 0, .08f, .08f, 2, SK_TRIM), frond(add(o, (V3){0, .05f, -.25f}), (V3){0, .3f, -1}, UP, .9f, .18f, .3f, SK_MAIN), disc(sub(o, (V3){0, .55f, 0}), UP, .35f, .62f, .32f, P_STRIPE, SK_DARK); } barkmail(); stump(1.02f, 2, 0); leaf_skirt(9, 1.6f, SK_ACCENT, P_STAR); tail_ends(P_PANEL, 0, 1);)
+LOOK(u_a16, wreath(9, SK_ACCENT, SK_LIGHT1); tree(3, 5.0f, 5, 0); chest_(); BOTH { const V3 o = vx(d, 2.55f, 2.75f, -.9f); ball(o, UP, .40f, 0, PI, 5, d > 0 ? SK_LIGHT1 : SK_ACCENT, 0), ball(add(o, (V3){0, .42f, .22f}), UP, .27f, 0, PI, 4, d > 0 ? SK_LIGHT1 : SK_ACCENT, 0), horn(add(o, (V3){0, .42f, .44f}), AHEAD, DOWN, .3f, 0, .08f, .08f, 2, SK_TRIM), frond(add(o, (V3){0, .05f, -.25f}), (V3){0, .3f, -1}, UP, .9f, .18f, .3f, SK_MAIN), disc(sub(o, (V3){0, .55f, 0}), UP, .35f, .62f, .32f, P_STRIPE, SK_DARK); } barkmail(); stump(.88f, 2, 0); leaf_skirt(9, 1.6f, SK_ACCENT, P_STAR); tail_ends(P_PANEL, 0, 1);)
 LOOK(u_a17, druid_cowl(P_VENT); rags(1.6f, .7f, 6.0f, .8f, P_VENT); bow(1.08f); s_bone = SKULL; ring((V3){0, 1.38f, -.02f}, UP, 0, .16f, 1.22f, .12f, SK_METAL); for (int i = 0; i < 3; i++) frond((V3){1.05f, 1.45f, -.35f - .15f * (float)i}, (V3){.5f, 1, -.5f - .3f * (float)i}, BACK, 1.8f - .3f * (float)i, .22f, .4f, i & 1 ? SK_LIGHT1 : P_SCALE); bandolier(SK_METAL); leaf_pad(.88f, 3, P_SCALE, 1); waistband(P_SCREEN, 0, 0); satchel(1); tail_ends(P_STRIPE, 0, .8f);)
 LOOK(u_a18, wreath(10, SK_LIGHT2, SK_LIGHT1); moon(2.3f, SK_LIGHT2); wisps(5, 3.8f, .18f); mantle(1, 1.3f, SK_LIGHT2); amulet(P_SCREEN); bloom_pad(.75f, 6, SK_LIGHT2, 0); waistband(P_SCREEN, P_VENT, 3.0f); tail_ends(P_HEX, 0, .7f);)
-LOOK(u_gero, cap(2.45f, SK_ACCENT, 8); beard(2.8f); rags(1.7f, .7f, 7.0f, .9f, P_VENT); staff(0, 6.6f, 1); stump(.95f, 3, 0); chest_(); BOTH for (int i = 0; i < 2; i++) shroom(vx(d, .55f + .5f * (float)i, .9f - .7f * (float)i, -1.35f), vx(d, .5f, 1, -.8f), 1.2f - .2f * (float)i, i ? SK_ACCENT : SK_LIGHT1); amulet(P_CORE); waistband(P_CORE, P_VENT, 2.8f); satchel(1); tail_ends(P_STRIPE, 1.0f, 0);)
+LOOK(u_gero, cap(2.10f, SK_ACCENT, 8); beard(2.8f); rags(1.7f, .7f, 7.0f, .9f, P_VENT); staff(0, 6.6f, 1); stump(.95f, 3, 0); chest_(); BOTH for (int i = 0; i < 2; i++) shroom(vx(d, .55f + .5f * (float)i, .9f - .7f * (float)i, -1.35f), vx(d, .5f, 1, -.8f), 1.2f - .2f * (float)i, i ? SK_ACCENT : SK_LIGHT1); amulet(P_CORE); waistband(P_CORE, P_VENT, 2.8f); satchel(1); tail_ends(P_STRIPE, 1.0f, 0);)
 LOOK(u_cell, s_bone = SKULL; BOTH horn(vx(d, .55f, 1.7f, .75f), vx(d, .75f, .8f, .8f), vx(-d, .8f, .5f, .5f), 2.0f + .45f * (float)k, 1.6f, .16f, .24f, 7, P_HORN); elytra(.95f + .04f * (float)k, P_BLADE); if (k == 1) trap(.9f, 1); if (k > 1) wasp(.85f + .12f * (float)k); if (k == 3) tree(2, 5.0f, 3, SK_LIGHT1), wisps(6, 4.2f, .2f); mantle(1 + (k == 3), 1.3f, SK_ACCENT); amulet(P_CORE); leaf_pad(.92f, 3, SK_ACCENT, 0); waistband(P_CORE, P_VENT, 1.7f); tail_ends(P_PANEL, k > 1 ? 1.4f : 0, k ? .9f : 0);)
 LOOK(u_buu, s_bone = SKULL; BOTH for (int i = 0; i < 3; i++) { const float a = .52f + 1.05f * (float)i; s_shape.x = .72f; ball((V3){(float)d * sinf(a) * .62f, 1.55f, -.05f + cosf(a) * .62f}, UP, .98f, .35f, 1.75f, 4, SK_LIGHT1, 0); s_shape.x = 1; } horn((V3){0, 2.25f, -.05f}, (V3){.15f, 1, 0}, (V3){1, .2f, 0}, 1.4f, 1.3f, .24f, .24f, 5, P_HORN); BOTH frond((V3){0, 2.45f, -.05f}, vx(d, 1, .35f, .3f), DOWN, 1.8f, .5f, .8f, P_BLADE);
-     mantle(2, 1.5f, SK_ACCENT); BOTH { side_(J_SHOULDER_HALF, d); const V3 o = vx(d, .45f, .55f, 0); for (int i = 0; i < 6; i++) { const float a = PI / 3 * (float)i; ball(add(o, (V3){sinf(a) * .42f, .35f, cosf(a) * .42f}), UP, .82f, 0, 2.2f, 4, SK_LIGHT1, 0); } horn(add(o, (V3){0, 1.05f, 0}), vx(d, .2f, 1, 0), BACK, .8f, 1, .16f, .16f, 3, P_HORN); } leaf_skirt(9, 1.4f, SK_ACCENT, P_STAR); tail_ends(P_STRIPE, 0, .9f);)
-LOOK(u_sbuu, sprout(7, 2.0f, SK_LIGHT1); trap(1.08f, 2); barkmail(); mantle(1, 1.5f, SK_ACCENT); leaf_pad(1, 4, SK_ACCENT, 0); waistband(P_STAR, P_VENT, 2.4f); tail_ends(P_STRIPE, 1.3f, 1);)
+     mantle(2, 1.5f, SK_ACCENT); BOTH { side_(J_SHOULDER_HALF, d); const V3 o = vx(d, .35f, .42f, 0); for (int i = 0; i < 6; i++) { const float a = PI / 3 * (float)i; ball(add(o, (V3){sinf(a) * .30f, .22f, cosf(a) * .30f}), UP, .60f, 0, 2.2f, 4, SK_LIGHT1, 0); } horn(add(o, (V3){0, .72f, 0}), vx(d, .2f, 1, 0), BACK, .6f, 1, .12f, .12f, 3, P_HORN); } leaf_skirt(9, 1.4f, SK_ACCENT, P_STAR); tail_ends(P_STRIPE, 0, .9f);)
+LOOK(u_sbuu, sprout(7, 2.0f, SK_LIGHT1); trap(.80f, 2); barkmail(); mantle(1, 1.5f, SK_ACCENT); leaf_pad(1, 4, SK_ACCENT, 0); waistband(P_STAR, P_VENT, 2.4f); tail_ends(P_STRIPE, 1.3f, 1);)
 LOOK(u_kbuu, sprout(6, 1.8f, SK_ACCENT); roots(3, 4.6f); thorns(J_SHOULDER_HALF, 6, 1.7f); garland(SK_LIGHT1); leaf_skirt(8, 1.3f, SK_ACCENT, P_STAR); tail_ends(P_STRIPE, 1.6f, .9f);)
 LOOK(u_dabura, temples(2, k ? 5.0f : 4.0f, .32f, P_HORN); if (k) antlers(5.2f, 3, P_HORN), plumes(1.35f, 1.1f, -.8f, 8), roots(2, 5.6f); else staff(4, 7.0f, 1); mantle(2, 1.6f, P_SCALE); amulet(P_CORE); stump(1, 0, 0); waistband(P_CORE, P_VENT, 3.0f); tail_ends(P_PANEL, k ? 1.7f : 0, 1);)
 LOOK(u_cooler, antlers(2.4f + 1.1f * (float)k, 1 + k, P_RAY); wreath(9, SK_LIGHT2, SK_LIGHT1); if (!k) rags(1.7f, .9f, 6.8f, 1.0f, P_VENT); if (k) tree(1 + k, 4.4f + .7f * (float)k, 3, k == 2 ? SK_LIGHT2 : 0); if (k == 2) stones(5, 4.6f, 1.0f), wisps(6, 4.0f, .2f); barkmail(); mantle(1 + (k > 0), 1.5f, SK_LIGHT2); stump(1, 0, 0); waistband(P_BOLT, P_VENT, 2.0f); tail_ends(P_PANEL, k ? 1.4f : 0, .8f + .1f * (float)k);)
 LOOK(u_bardock, headband(SK_LIGHT1, P_SCREEN, 3.8f); s_bone = SKULL; for (int i = 0; i < 4; i++) frond((V3){-1.0f, 1.5f, -.1f - .25f * (float)i}, (V3){-.45f, 1, -.3f - .3f * (float)i}, BACK, 2.0f - .25f * (float)i, .24f, .4f, i & 1 ? SK_LIGHT1 : P_SCALE); plumes(.92f, .5f, -.9f, 6); chest_(); for (int i = 0; i < 3; i++) block((V3){0, 2.1f - 1.25f * (float)i, -1.45f}, BACK, .70f - .06f * (float)i, .58f, .55f, SK_METAL, i == 1 ? P_SCREEN : i ? P_BOLT : P_CORE); BOTH horn(vx(d, .6f, 2.2f, -1.7f), vx(d, 1, .35f, 0), UP, 1.6f, .4f, .1f, .36f, 4, P_SCALE); bandolier(SK_METAL); leaf_pad(.95f, 3, P_SCALE, -1); stump(.95f, 0, 1); waistband(P_SCREEN, P_VENT, 2.0f); tail_ends(P_STRIPE, 0, .9f);)
 LOOK(u_broly, antlers(k ? 5.4f : 3.6f, k ? 3 : 2, P_HORN); wreath(9, SK_ACCENT, 0); stump(k ? 1.2f : 1.05f, k ? 0 : 3, 0); tree(k ? 4 : 2, k ? 6.0f : 4.6f, k ? 5 : 3, 0); if (k) roots(2, 6.0f), wisps(7, 4.8f, .24f), barkmail(); else amulet(P_CORE); mantle(k ? 2 : 1, 1.7f, SK_ACCENT); waistband(P_CORE, P_VENT, 2.0f); vines(P_PANEL, 0, k ? 1.6f : 0, 1.1f); barkshin(P_PANEL, P_CORE, 1.1f);)
-LOOK(u_syn, temples(3, 3.0f + .8f * (float)k, .26f, P_HORN); if (k) antlers(4.4f, 2, P_HORN); chest_(); for (int i = 0; i < 7; i++) { const float a = -.5f + (PI + 1.0f) * (float)i / 6; const V3 o = {cosf(a) * 3.7f, 1 + sinf(a) * 3.2f, -2.0f}; s_wave = FLOAT; ball(o, UP, .44f, 0, PI, 5, SK_LIGHT1, 0), frond(add(o, (V3){0, .35f, 0}), (V3){cosf(a), .8f, .3f}, DOWN, 1.1f, .30f, .9f, P_BLADE), frond(add(o, (V3){0, .35f, 0}), (V3){-cosf(a) - .3f, .8f, .2f}, DOWN, .9f, .26f, .9f, SK_ACCENT); s_wave = 0; } if (k) roots(3, 6.2f), tree(2, 5.4f, 3, SK_LIGHT1); barkmail(); stump(1.02f, 0, 0); waistband(P_CORE, P_VENT, 2.2f); tail_ends(P_PANEL, 1.4f, k ? 1 : .8f);)
-LOOK(u_saiba, sprout(6, 1.5f, SK_ACCENT); s_bone = SKULL; flower((V3){0, 2.5f, -.05f}, (V3){0, .55f, 1}, 1.55f, 10, SK_LIGHT1, SK_DARK); disc((V3){0, 1.85f, -.05f}, UP, .12f, .10f, .8f, SK_ACCENT, SK_ACCENT); mantle(1, 1.4f, SK_ACCENT); leaf_pad(.85f, 3, SK_ACCENT, 0); chest_(); shroom((V3){.5f, .8f, -1.1f}, (V3){.3f, 1, -.8f}, 1.1f, SK_LIGHT1); leaf_skirt(8, 1.0f, SK_ACCENT, P_STAR); tail_ends(P_STRIPE, 1.2f, .8f);)
+LOOK(u_syn, temples(3, 3.0f + .8f * (float)k, .26f, P_HORN); if (k) antlers(4.4f, 2, P_HORN); chest_(); for (int i = 0; i < 7; i++) { const float a = -.5f + (PI + 1.0f) * (float)i / 6; const V3 o = {cosf(a) * 3.7f, 1 + sinf(a) * 3.2f, -2.0f}; if (!i) arch((V3){0, 1, -2.0f}, 3.7f, 3.2f, -.5f, PI + .5f, P_HORN); ball(o, UP, .44f, 0, PI, 5, SK_LIGHT1, 0), frond(add(o, (V3){0, .35f, 0}), (V3){cosf(a), .8f, .3f}, DOWN, 1.1f, .30f, .9f, P_BLADE), frond(add(o, (V3){0, .35f, 0}), (V3){-cosf(a) - .3f, .8f, .2f}, DOWN, .9f, .26f, .9f, SK_ACCENT); s_wave = 0; } if (k) roots(3, 6.2f), tree(2, 5.4f, 3, SK_LIGHT1); barkmail(); stump(1.02f, 0, 0); waistband(P_CORE, P_VENT, 2.2f); tail_ends(P_PANEL, 1.4f, k ? 1 : .8f);)
+LOOK(u_saiba, sprout(6, 1.5f, SK_ACCENT); s_bone = SKULL; flower((V3){0, 2.35f, -.05f}, (V3){0, .75f, 1}, 1.10f, 10, SK_LIGHT1, SK_DARK); disc((V3){0, 1.85f, -.05f}, UP, .12f, .10f, .8f, SK_ACCENT, SK_ACCENT); mantle(1, 1.4f, SK_ACCENT); leaf_pad(.85f, 3, SK_ACCENT, 0); chest_(); shroom((V3){.5f, .8f, -1.1f}, (V3){.3f, 1, -.8f}, 1.1f, SK_LIGHT1); leaf_skirt(8, 1.0f, SK_ACCENT, P_STAR); tail_ends(P_STRIPE, 1.2f, .8f);)
 LOOK(u_baby, crown(7, 1.3f, SK_TRIM, P_HORN); wreath(9, SK_ACCENT, SK_LIGHT2); high_collar(.9f, 1.0f, P_VENT); rags(1.8f, 1.1f, 7.8f, 1.1f, P_VENT); roots(2, 5.2f); barkmail(); bloom_pad(.95f, 7, SK_LIGHT1, 0); waistband(P_STAR, P_VENT, 2.4f); tail_ends(P_HEX, 0, 1);)
 LOOK(u_s17, s_bone = SKULL; ring((V3){0, 1.36f, 0}, UP, 0, .34f, 1.28f, .2f, P_PANEL); disc((V3){0, 1.52f, 1.22f}, AHEAD, .32f, .26f, .22f, SK_TRIM, P_CORE); chest_(); BOTH for (int i = 0; i < 2; i++) block(vx(d, .95f + .75f * (float)i, 1.3f - .8f * (float)i, -1.3f), unit(vx(d, .35f, .5f, -1)), .55f, 1.25f - .25f * (float)i, .55f, SK_MAIN, P_BOLT); stones(4, 4.8f, 1.15f); barkmail(); pads(2, 1.15f, P_BOLT, 0); BOTH { side_(J_SHOULDER_HALF, d); frond(vx(d, .4f, 1.5f, .5f), vx(d, .9f, .5f, .4f), DOWN, 1.4f, .4f, .9f, P_BLADE), frond(vx(d, .4f, 1.5f, -.5f), vx(d, .7f, .5f, -.6f), DOWN, 1.4f, .4f, .9f, SK_ACCENT); } waistband(P_BOLT, P_VENT, 1.8f); vines(P_PANEL, P_BOLT, 0, 1); barkshin(P_PANEL, P_BOLT, 1);)
 LOOK(u_janemba, temples(1, 3.8f, .30f, P_HORN); antlers(4.4f, 3, P_HORN); tree(4, 5.6f, 1, 0); barkmail(); spine(4, 2.0f, P_HORN); stump(1.08f, 2, 0); wisps(6, 4.6f, .24f); waistband(P_CORE, P_VENT, 2.8f); tail_ends(P_PANEL, 1.6f, .9f);)

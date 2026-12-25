@@ -107,12 +107,14 @@ static float ring_at(int field, float t) {                  /* (Catmull-Rom betw
 #undef R
     return b + .5f * q * (c - a + q * (2 * a - 5 * b + 4 * c - d + q * (3 * (b - c) + d - a)));
 }
+static float s_slim = 1;                                    /* how close the whole clothes are cut (natal.h): 1 as a shirt, loose */
 static V3 body_at(float th, float t) {                      /* th from ahead (0) to his left */
     const float c0 = cosf(th), s0 = sinf(th), e = .80f + .2f * smooth(8, 12, t), c = spow(c0, e), s = spow(s0, e);
     const float low = smooth(5.5f, 0, t), fold = low * (.055f * sinf(5 * th + .7f) + .035f * sinf(9 * th + 2)) + .030f * hump(t, 3.2f, 1.6f) * sinf(t * 7 + 2 * sinf(th * 2) + th);
     const float pull = .035f * hump(t, 7, 1.3f) * sinf(fabsf(s0) * 9 + t * 3) * fabsf(c0);
     const float nk = s_neck * smooth(8, 11.2f, t), x = ring_at(0, t) - s_ease + fold + pull + nk, z = ring_at(c0 > 0 ? 1 : 2, t) - s_ease + fold + pull + (c0 > 0 ? 0 : nk);
-    return (V3){s * x, ring_at(3, t) * s0 * s0 + ring_at(c0 > 0 ? 4 : 5, t) * c0 * c0, c * z};
+    const float cut_ = 1 - (1 - s_slim) * (.35f + .45f * hump(t, 2.6f, 2.6f)), cutz = 1 - (1 - s_slim) * (.20f + .30f * hump(t, 2.6f, 2.6f));
+    return (V3){s * x * cut_, ring_at(3, t) * s0 * s0 + ring_at(c0 > 0 ? 4 : 5, t) * c0 * c0, c * z * cutz};
 }
 static float neck_ring(float th) {                          /* how far up the cloth goes there: the open neck's V */
     if (s_open <= 0 || cosf(th) <= 0) return RINGS - 1;

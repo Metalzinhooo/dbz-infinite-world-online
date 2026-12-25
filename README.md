@@ -11,7 +11,7 @@
 
 [**Baixar a versão mais nova**](https://github.com/Metalzinhooo/dbz-infinite-world-online/releases/latest) · [Novidades](https://github.com/Metalzinhooo/dbz-infinite-world-online/releases) · [Guia do online](ONLINE.md) · [Créditos](CREDITOS.md)
 
-<img src="docs/prints/v17-pacotes.jpg" width="800" alt="Lutadores com as skins dos cinco pacotes da versão 1.7">
+<img src="docs/prints/v191-skins.jpg" width="800" alt="Skins refeitas na versão 1.9.1">
 
 </div>
 

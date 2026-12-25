@@ -1843,6 +1843,7 @@ class Painel(Base):
         await self.ok('giftall', who='all', item='KAURA', ref='abcdefgh1')
         self.assertEqual((await self.ok('giftall', who='all', item='KAURA', ref='abcdefgh1'))['people'], 0)
         await self.ok('letter', id=a.pid, text='OI', item='KMAGIC', ref='abcdefgh2')
+        self.assertTrue(self.s.mail.claim(a.pid, self.s.bank.one('SELECT MAX(id) FROM mails WHERE player=?', a.pid)[0]))   # (resgatado na caixa)
         await self.ok('newcode', item='KSPACE', uses=1, days=1)
         for q, k in (('give', {'id': a.pid}), ('giftall', {'who': 'all', 'ref': 'abcdefgh3'}), ('newcode', {'uses': 1, 'days': 1})):
             self.assertIn('no', await self.ask(q, item='XSPACE', **k))
@@ -2085,6 +2086,25 @@ class Painel(Base):
             self.assertIn('no', await self.ask('newcode', **{'uses': 1, 'days': 1, **bad}), bad)
         self.assertNotIn(c['code'], json.dumps(await self.ok('server')) + json.dumps(await self.ok('log')))
 
+    async def test_telas_pelo_servidor(self):
+        await self.pair()
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, 'fotos'))
+        self.s.panel.screens = os.path.join(d, 'nada')
+        self.assertEqual(await self.ok('screen', have='x'), {})
+        page = '<p>ação</p>' * 30000                                                              # (maior que um quadro comum)
+        for name, data in (('app.html', page.encode()), ('fotos/a.jpg', b'velha'), ('fotos/b.jpg', b'nova'),
+                           ('base.json', json.dumps({'a.jpg': hashlib.sha1(b'velha').hexdigest()}).encode())):
+            with open(os.path.join(d, name), 'wb') as f:
+                f.write(data)
+        self.s.panel.screens = d
+        got = await self.ok('screen', have='x')
+        self.assertEqual((got['html'], list(got['photos'])), (page, ['b.jpg']))
+        self.assertNotIn('html', await self.ok('screen', have=got['v']))
+        self.assertEqual(base64.b64decode((await self.ok('photo', name='b.jpg'))['data']), b'nova')
+        for bad in ('x/painel.py', 'x.jpg', 'a.db', 5):
+            self.assertIn('no', await self.ask('photo', name=bad))
+
     async def test_recado_e_o_resto(self):
         await self.pair()
         self.assertIn('no', await self.ask('say', text='OI'))                                    # (ninguem para ler)
@@ -2093,8 +2113,16 @@ class Painel(Base):
         await m.until('LE')
         self.assertEqual(await self.ok('say', text='Volto em 5 minutos'), {'people': 1})
         self.assertRegex(await m.until('CH '), r'CH \d\d:\d\d\|SERVER\|SERVIDOR\|Volto em 5 minutos')
-        for bad in ('', 'x' * 81, 'a|b', 'a\nb', 'coração'):
+        for bad in ('', 'x' * 251, 'a|b', 'a\nb', 'oi \U0001F525'):
             self.assertIn('no', await self.ask('say', text=bad))
+        longo = ('Atenção, lutadores! Amanhã às 20h começa o torneio de Natal: quem vencer ganha uma chave de presente. ' * 3)[:250].strip()
+        self.assertEqual(await self.ok('say', text=longo), {'people': 1})
+        got = []
+        while len(' '.join(got).split()) < len(longo.split()):
+            line = (await m.until('CH ')).split('|', 3)[3].rstrip('\r\n')
+            self.assertLessEqual(len(line), 99)
+            got.append(line)
+        self.assertEqual(' '.join(got).split(), longo.split())                                   # (inteiro, com os acentos)
         self.assertIn('no', await self.ask('restart'))                                           # (sem quem ligue de volta)
         for q in ('nada', '__init__', 'home__', None, 5):
             self.assertIn('no', await self.ask(q))
@@ -2394,12 +2422,18 @@ class Painel(Base):
         await o.until('LE')
         await self.ok('letter', id=a.pid, text='Seja bem-vinda ao servidor!', coins=500, ref='ref-000001')
         self.assertEqual(await self.ok('letter', id=a.pid, text='Seja bem-vinda ao servidor!', coins=500, ref='ref-000001'), {'people': 0})
-        self.assertEqual((self.s.bank.shop.wallet(a.pid)['coins'], (await self.ok('letters', id=a.pid))['rows'][0]['read']), (500, 0))
+        self.assertEqual((self.s.bank.shop.wallet(a.pid)['coins'], (await self.ok('letters', id=a.pid))['rows'][0]['read']), (0, 0))   # (espera na caixa)
         m.say('LJOIN Z0001')
         while 'CARTA' not in (l := await m.until('CH ')):
             pass
         self.assertIn('CARTA PARA VOCE: Seja bem-vinda ao servidor!', l)
         self.assertIn('500 ZENI', await m.until('CH '))
+        self.assertIn('RESGATE', await m.until('CH '))
+        got = self.s.mail.box(a.pid).split('\n')
+        mid = int(got[1].split('|')[1])
+        self.assertEqual((got[1].split('|')[2:], got[2]), (['1', '500 ZENI'], 'T|Seja bem-vinda ao servidor!'))
+        self.assertFalse(self.s.mail.claim(b.pid, mid))                                  # (so quem recebeu)
+        self.assertEqual((self.s.mail.claim(a.pid, mid), self.s.mail.claim(a.pid, mid), self.s.bank.shop.wallet(a.pid)['coins']), (True, False, 500))
         self.assertGreater((await self.ok('letters', id=a.pid))['rows'][0]['read'], 0)
         m.say('CHAT adm queria uma skin azul')
         self.assertIn('CHEGOU', await m.until('CH '))
@@ -2414,7 +2448,7 @@ class Painel(Base):
         self.assertEqual(await self.ok('letter', who='all', text='x' * 200, ref='ref-000002'), {'people': 2})
         self.assertEqual([(r['people'], r['read']) for r in await self.ok('sentall')], [(2, 2)])
         self.assertEqual((await self.ok('inbox'))['total'], 1)
-        for bad in ({'text': 'a|b'}, {'text': 'x' * 241}, {'text': 'coração'}, {'text': 'oi', 'ref': 'x'}, {'text': 'oi', 'coins': -5}, {'text': 'oi', 'item': 'NADA'}):
+        for bad in ({'text': 'a|b'}, {'text': 'x' * 251}, {'text': 'oi \U0001F525'}, {'text': 'oi', 'ref': 'x'}, {'text': 'oi', 'coins': -5}, {'text': 'oi', 'item': 'NADA'}):
             self.assertIn('no', await self.ask('letter', **{'id': a.pid, 'ref': 'ref-000003', **bad}), bad)
         for i in range(12):
             self.s.mail.receive(self.s.players[a.pid], 'oi')

@@ -7,6 +7,7 @@ import copy
 import json
 import logging
 import time
+from correio import chat_lines
 
 DAY = 86400
 SCHEMA = """
@@ -229,10 +230,11 @@ class Control:
         at, n = time.strftime('%H:%M', time.gmtime()), 0
         for l in self.s.lobbies.values():
             if l.members:
-                l.chat.append((at, 'SERVER', 'SERVIDOR', text))
-                for m in l.members.values():
-                    m.p.send('CH %s|SERVER|SERVIDOR|%s\n' % (at, text))
-                    n += bool(m.p.session)
+                for t in chat_lines(text):
+                    l.chat.append((at, 'SERVER', 'SERVIDOR', t))
+                    for m in l.members.values():
+                        m.p.send('CH %s|SERVER|SERVIDOR|%s\n' % (at, t))
+                n += sum(bool(m.p.session) for m in l.members.values())
         return n
 
     def greet(self, p):
@@ -247,7 +249,7 @@ class Control:
         if self.s.mail.open():
             says.append('PARA FALAR COM O DONO, ESCREVA ADM E A MENSAGEM.')
         says.append('PARA DENUNCIAR, ESCREVA DENUNCIAR, O NOME E O MOTIVO.')
-        for t in filter(None, says):
+        for t in (line for say in filter(None, says) for line in chat_lines(say)):
             p.send('CH %s|SERVER|SERVIDOR|%s\n' % (at, t))
         self.s.mail.deliver(p)
 

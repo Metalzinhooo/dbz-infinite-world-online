@@ -4,7 +4,7 @@
 #define THOR_UI_INCLUDED
 #include <stdint.h>
 enum { UI_W = 1280, UI_H = 720 };
-enum { UI_NONE, UI_SETTINGS, UI_SHOP, UI_PROFILE, UI_UPDATE, UI_BAG };
+enum { UI_NONE, UI_SETTINGS, UI_SHOP, UI_PROFILE, UI_UPDATE, UI_BAG, UI_MAIL };
 enum { UT_VIDEO, UT_GRAPHICS, UT_AUDIO, UT_CONTROLS, UT_LANGUAGE, UT_ONLINE, UT_N };       /* the settings' tabs */
 /* what the game's thread is asked to do by a screen: taken by ui_wish */
 enum { UW_NONE, UW_OPTIONS, UW_ACCOUNT, UW_REPLAYS };

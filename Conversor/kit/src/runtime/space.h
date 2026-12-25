@@ -23,10 +23,10 @@ static void space_broly(int k) {                                /* the miner: dr
     pack(k ? 1.35f : 1.15f, P_STRIPE, SK_ACCENT, k ? 2.8f : 0);
     for (int d = -1; d <= 1; d += 2) {
         side_(J_WRIST, d);
-        const V3 ax = vx(d, 1, 0, 0), o = vx(d, .1f, .95f, 0);
-        disc(o, ax, .5f, .5f, .5f, SK_METAL, SK_DARK);
-        horn(add(o, mul(ax, .5f)), ax, UP, k ? 2.2f : 1.6f, 0, .46f, .46f, 6, k ? P_RAY : P_HORN);      /* a drill */
-        for (int i = 0; i < 3; i++) ring(add(o, mul(ax, .65f + .38f * (float)i)), ax, 0, .1f, .42f - .10f * (float)i, .08f, SK_TRIM);
+        const V3 ax = vx(d, 1, 0, 0), o = vx(d, .1f, .72f, 0);
+        disc(o, ax, .36f, .36f, .4f, SK_METAL, SK_DARK);
+        horn(add(o, mul(ax, .4f)), ax, UP, k ? 1.7f : 1.3f, 0, .34f, .34f, 6, k ? P_RAY : P_HORN);      /* a drill */
+        for (int i = 0; i < 3; i++) ring(add(o, mul(ax, .5f + .30f * (float)i)), ax, 0, .1f, .32f - .075f * (float)i, .06f, SK_TRIM);
     }
     joint_(J_CHEST);
     if (k) worlds((V3){0, .2f, 0}, (V3){.25f, 1, .1f}, 4.6f, 9, .48f, P_STRIPE, SK_LIGHT1), saturn((V3){0, .2f, 0}, (V3){.25f, 1, .1f}, 4.0f, .3f, SK_LIGHT1, SK_GLOW);

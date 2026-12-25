@@ -30,7 +30,7 @@ static char s_mid[12], s_token[20], s_inv[64];
 static const struct { const char *word; int block; } k_heads[] = {
     {"PROF ", SES_PROF}, {"TOP ", SES_TOP}, {"SEASON ", SES_SEASON}, {"FRIENDS", SES_FRIENDS}, {"ROOMS", SES_ROOMS},
     {"MATCHES", SES_MATCHES}, {"LOBBIES", SES_LOBBIES}, {"THRONES ", SES_THRONES}, {"LB ", SES_LOBBY},
-    {"CARD ", SES_CARD}, {"FOUND", SES_FOUND}, {"SHOP ", SES_SHOP}, {"GOALS ", SES_GOALS}, {"CHESTS ", SES_CHESTS}};
+    {"CARD ", SES_CARD}, {"FOUND", SES_FOUND}, {"SHOP ", SES_SHOP}, {"GOALS ", SES_GOALS}, {"CHESTS ", SES_CHESTS}, {"BOX", SES_BOX}};
 
 static uint64_t now_ms(void) { return plat_time_us() / 1000u; }
 int ses_field(const char *l, int i, char *out, int max) {

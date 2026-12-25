@@ -424,8 +424,8 @@ static void legend_reactor(float more) {
 static void legend_grove(float more) {
     BOTH {
         side_(J_SHOULDER_HALF, d);
-        const V3 ax = unit(vx(d, .45f, 1, 0)), o = vx(d, .22f, .05f, 0), root = add(o, mul(ax, 1.15f));
-        ball(o, ax, 1.36f, 0, 1.25f, 5, SK_METAL, 0), ring(o, ax, .30f, .52f, 1.36f, .2f, SK_MAIN);
+        const V3 ax = unit(vx(d, .45f, 1, 0)), o = vx(d, .22f, .05f, 0), root = add(o, mul(ax, .98f));
+        ball(o, ax, 1.16f, 0, 1.15f, 5, SK_METAL, 0), ring(o, ax, .30f, .48f, 1.16f, .16f, SK_MAIN);
         for (int i = 0; i < 5; i++) { const float a = 2 * PI * (float)i / 5; horn(add(root, vx(d, .15f * cosf(a), 0, .15f * sinf(a))), vx(d, cosf(a), .35f, sinf(a)), DOWN, 1.15f, 1.0f, .16f, .16f, 3, SK_METAL); }
         const V3 v = unit(vx(d, -.42f, 1, -.12f));
         horn(root, v, vx(d, 1, 0, 0), 3.4f * more, .35f, .30f, .30f, 5, SK_METAL);
@@ -525,8 +525,11 @@ static void supreme_make(int pack, int who, int form, const Strip *of, int n) {
         }
     const int gold = pack == PACK_DESERT && who == CHR_GOKU, clad_ = gold || (legend_is(pack, who) && k_wear_make[who]);      /* (the black and gold one goes with the desert's: no other of Goku's is there) */
     if (clad_) {                                             /* (clothes of his own: nothing of his pack's) */
-        s_who = who, s_form = form, s_hat = 0, s_round = 1, s_knee = k_fit[k_fit_of[who][form]].knee;
-        if (gold) w_gold(form); else k_wear_make[who](form), ascended(pack, who, form);
+        s_kit = pack, dressed(), s_who = who, s_form = form, s_hat = 0, s_round = 1, s_knee = k_fit[k_fit_of[who][form]].knee;
+        static const char k_neck[DEMONS + 1] = "0c0k0000000000000000000c00000000000f00000000";      /* (what hangs at his neck: Goku GT, teen Gohan, Frieza, Broly) */
+        s_slim = who == 23 || who == 28 || who == 31 ? .92f : .78f;      /* (a body with plates of its own) */
+        if (gold) w_gold(form); else k_wear_make[who](form), neckwear(k_neck[who]), ascended(pack, who, form);
+        s_slim = 1;
         s_hats_l[who][form] = (uint8_t)s_hat, s_round = 0, s_knee = .72f, s_wave = s_glass = 0;
     }
     for (int i = 0; i < n && !clad_;) {

@@ -924,3 +924,8 @@
 {"Rare key: it may come out of the Free, Key and Dragon Ball chests.", "Chave rara: pode sair do Baú Grátis, das Chaves ou das Esferas.", "Llave rara: puede salir del Cofre gratis, de las llaves o Dragon Ball.", "Clé rare : elle peut sortir des coffres gratuit, aux clés ou Dragon Ball.", "Seltener Schlüssel: aus Gratis-, Schlüssel- oder Dragon-Ball-Truhe.", "Chiave rara: può uscire dai forzieri gratis, delle chiavi o Dragon Ball."},
 {"To the chest", "Ir ao baú", "Ir al cofre", "Voir le coffre", "Zur Truhe", "Al forziere"},
 {"Take it off", "Tirar", "Quitar", "Retirer", "Ablegen", "Togli"},
+{"Gifts and messages", "Presentes e mensagens", "Regalos y mensajes", "Cadeaux et messages", "Geschenke und Nachrichten", "Regali e messaggi"},
+{"Claim", "Resgatar", "Reclamar", "Récupérer", "Abholen", "Riscatta"},
+{"Claimed", "Resgatado", "Reclamado", "Récupéré", "Abgeholt", "Riscattato"},
+{"Nothing here yet.", "Nada aqui ainda.", "Nada aquí todavía.", "Rien ici pour le moment.", "Noch nichts hier.", "Ancora niente qui."},
+{"Gift:", "Presente:", "Regalo:", "Cadeau :", "Geschenk:", "Regalo:"},

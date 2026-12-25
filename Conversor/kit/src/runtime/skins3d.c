@@ -660,10 +660,19 @@ static void mesh_end(Emit emit) {
     }
     s_mesh = OUT;
 }
-static void gather(uint32_t *d, uint32_t n, uint32_t per) {   /* (inside the helmet: its outline would be seen) */
+static void gather(uint32_t *d, uint32_t n, uint32_t per) {   /* (his hair inside the helmet: pressed by the glass, and all of it there) */
     const Place *h = &s_at.bone[HEAD];
-    const V3 at = add(h->o, sub(mul(h->y, .9f), mul(h->z, .4f)));
-    for (uint32_t v = 0; v < n; v++) memcpy(&d[4 + per * v], &at, 12);
+    const V3 c = {0, .95f, -.45f};
+    for (uint32_t v = 0; v < n; v++) {
+        V3 p;
+        memcpy(&p, &d[4 + per * v], 12);
+        const V3 e = sub(p, h->o);
+        V3 q = sub((V3){dot(e, h->x), dot(e, h->y), dot(e, h->z)}, c);
+        const float far = sqrtf(dot(q, q)), over = far - 1.12f;
+        if (over > 0) q = mul(q, (1.12f + .40f * over / (over + .55f)) / far);
+        p = add(h->o, turn(h, add(c, q)));
+        memcpy(&d[4 + per * v], &p, 12);
+    }
 }
 #ifdef IW_PC_DEBUG
 /* IW_MESH_DUMP=file: when the file "file.go" is there, all the meshes of the fighters in one picture: their bones, materials, strips */
@@ -752,9 +761,23 @@ static int natal_mesh(const uint32_t *d, uint32_t n, uint32_t per, uint32_t *b) 
     memcpy(&b[4], d, (4 + per * n) * 4);
     const Place *h = &s_at.skull;
     const V3 size = demon_size(demon_of(s_at.chr), s_at.form, SKULL);
+    int hand = -1;                                           /* (the young Cell's hand is of one mesh with his arm: it stays, from the cuff on) */
+    for (uint32_t v = 0; s_under == 1 && s_at.chr == 28 && s_at.form < 2 && hand < 0 && v < n; v++)
+        for (int s = 0; s < 2; s++) {
+            V3 p;
+            memcpy(&p, &d[4 + per * v], 12);
+            const Place *w = &s_at.joint[J_WRIST + s * SIDE];
+            const V3 e = sub(p, w->o);
+            if (dot(e, w->x) * (s ? 1.f : -1.f) > 0 && dot(e, e) < 9 * size.x * size.x) hand = s;
+        }
     for (uint32_t v = 0; v < n; v++) {
         V3 p;
-        if (s_under == 1) p = s_at.joint[J_HIPS].o;
+        if (hand >= 0) {
+            memcpy(&p, &d[4 + per * v], 12);
+            const Place *w = &s_at.joint[J_WRIST + hand * SIDE];
+            const V3 e = sub(p, w->o);
+            if (dot(e, w->x) * (hand ? 1.f : -1.f) < -.6f * size.x || dot(e, e) > 9 * size.x * size.x) p = w->o;
+        } else if (s_under == 1) p = s_at.joint[J_HIPS].o;
         else {
             memcpy(&p, &d[4 + per * v], 12);
             const V3 e = sub(p, h->o);
@@ -810,10 +833,15 @@ static int natal_part(const uint32_t *c, uint32_t words, uint32_t n, uint32_t pe
     b[0] = b[1] = b[2] = 0;
     memcpy(&b[3], c, words * 4);
     const float up = k_natal_part[gone - 1].y, out = k_natal_part[gone - 1].z;
+    const int who = look % DEMONS, hat = up != 98 ? 0 : sup ? s_hats_l[who][his & 7] : hat_now(who, (int)(his & 7));
+    if (up == 98 && !hat) return 0;
+    const V3 size = up == 98 ? demon_size(who, (int)(his & 7), SKULL) : (V3){1, 1, 1};
     for (uint32_t v = up > 0 ? 0 : 1; v < n; v++) {
         V3 p;
         memcpy(&p, &b[8 + (up > 0 ? per * v : 0)], 12);
-        if (up > 0 && p.y > up) p.y = up + .12f * (p.y - up), p.z = fminf(p.z, out);
+        if (up == 99) p = round_in_hat(p);
+        else if (up == 98) p = in_hat(hat, (V3){p.x / size.x, p.y / size.y, p.z / size.z}), p = (V3){p.x * size.x, p.y * size.y, p.z * size.z};
+        else if (up > 0 && p.y > up) p.y = up + .12f * (p.y - up), p.z = fminf(p.z, out);
         memcpy(&b[8 + per * v], &p, 12);
     }
     emit(b, words + 3);
@@ -928,7 +956,7 @@ static int strip(const uint32_t *c, uint32_t words, Emit emit) {
         if (words + 3 > sizeof b / 4) return 0;
         b[0] = b[1] = b[2] = 0;
         memcpy(&b[3], c, words * 4);
-        if (!tuck(&b[3 + 5], n, per, body)) return 0;
+        if (!(tuck(&b[3 + 5], n, per, body) | headed(&b[3 + 5], n, per, st_hash(d, n, per), fresh))) return 0;
         emit(b, words + 3);
         return 1;
     }
