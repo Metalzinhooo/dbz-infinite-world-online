@@ -9,7 +9,9 @@
  *  - 0x24f890 is the window's step (its object + 0x30: + 4 opening, open, closing, + 0x1c the time, + 8 the row). The
  *    pads both games share are empty there (netplay.c), so nothing in it is chosen by the game's cursor. Once the judge
  *    has decided, both games write the choice where the game keeps it (the fight's menus + 0x10c4: 1 battle again, 2 the
- *    characters, 3 the main menu) at the same step and close the window: from there on it is the game's own way;
+ *    characters, 3 the main menu) and how the fight ended (gp-0x737c: 2 the main menu, anything else the characters),
+ *    at the same step, and close the window: from there on it is the game's own way. The two words must agree: one
+ *    screen behind the other never ends the next loading;
  *  - 0x24cf10 draws its rows, once it is open.
  *
  * What each player does with their arrow goes to the judge (np_vote_set) and comes back as the board both see. Only a
@@ -137,6 +139,16 @@ static void carry_out(uint32_t win, int flow, int mine) {
     s_rm.state = DONE;
     og_block = 0;
     wr16(MENUS + 0x10c4u, to[flow]);
+    /* gp-0x737c is what the winner's scene left. 2 sends the game to the main menu, anything else to the characters
+       (0x2acb30). The menu choice and this word have to name the same way out: with 2 still here, CHANGE CHARACTER
+       opens the characters and the load after that selection stays on the loading picture. Leaving writes 2.
+       Battle again and the characters keep the scene's value when it is already not 2. */
+    {
+        uint32_t how = rd(GPA(0x737c));
+        if (flow >= NV_LOBBY) how = 2;
+        else if (how == 2) how = 0;
+        wr(GPA(0x737c), how);
+    }
     wr(win + 4u, 2), wr(win + 0x1cu, 0);
     rt_log("online: the menu after the fight closes at step %u: %d", np_step(), flow);
     np_vote_done(flow);
