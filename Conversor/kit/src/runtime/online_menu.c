@@ -1399,6 +1399,9 @@ static int match_begin(CPU *restrict c, uint8_t *restrict m) {
     wr(GPA(0x7214), 1);
     wr(GPA(0x7afc), 0);
     wr(GPA(0x7af8), 1);
+    /* The fight before this match may have ended toward the main menu (gp-0x737c = 2). Left there, the load after
+       this match's character selection keeps a screen behind it and the loading picture never ends. */
+    wr(GPA(0x737c), 0);
     return 1;
 }
 

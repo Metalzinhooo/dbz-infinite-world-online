@@ -135,6 +135,7 @@ linhas e as setas são nossas. O que cada um faz vai ao servidor (`decisao.py`),
 | Tempo esgotado (45 s; 15 s depois que alguém confirma uma saída) | a partida acaba; nunca começa revanche sozinha |
 
 - Confirmar trava a seta; dá para cancelar (círculo) enquanto o outro não confirmou.
+- A escolha grava as duas palavras que o jogo lê ao sair da luta: o menu (`+ 0x10c4`) e o fim da luta (`gp-0x737c`). As duas apontam o mesmo destino. Revanche e troca de personagem deixam o fim da luta no caminho dos personagens. Lobby e menu principal gravam 2. Uma partida nova zera essa palavra antes da seleção.
 - Cada menu tem um número próprio: pedido repetido, velho ou de outro menu é ignorado. Só existe pedido para a própria
   seta. A decisão traz o passo em que vale, então os dois jogos mudam de tela no mesmo passo.
 - Ranqueada: uma única continuação por confronto (REMATCH ou CHANGE), contada pelo servidor. Cada luta tem o seu
