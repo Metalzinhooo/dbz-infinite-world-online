@@ -107,6 +107,7 @@ HLE(hle_scePadRead) {
     uint32_t b;
     uint8_t sticks[4];
     if (port == 0) netplay_step();   /* (nothing unless a match goes on) */
+    if (port == 0) np_presence_tick();   /* (Discord Rich Presence; Windows only) */
     if (netplay_active()) {
         b = netplay_buttons(port);
         netplay_sticks(port, sticks);

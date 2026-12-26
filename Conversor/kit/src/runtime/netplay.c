@@ -38,6 +38,7 @@
 #include <ws2tcpip.h>
 #include <winhttp.h>
 #include <wincrypt.h>
+#include <windows.h>
 #endif
 #include <ctype.h>
 #include <pthread.h>
@@ -45,6 +46,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "rt.h"
 #include "netplay.h"
 #include "skins.h"
@@ -1729,6 +1731,20 @@ void np_cancel(void) {
 }
 int np_state(void) { return s_state; }
 int np_is_host(void) { return s_hosting; }
+int np_searching(void) {
+    int on;
+    LOCK;
+    on = s_job.kind == J_QUEUE || (s_quick && (s_state == NP_JOINING || s_state == NP_HOSTING));
+    UNLOCK;
+    return on;
+}
+int np_search_ranked(void) {
+    int on;
+    LOCK;
+    on = s_job.kind == J_QUEUE && !strncmp(s_job.cmd, "QUEUE R", 7);
+    UNLOCK;
+    return on;
+}
 const char *np_error(void) { return s_error; }
 const char *np_peer(void) { return s_by_server && s_names[1][0] && !s_watch ? s_names[1] : s_peer; }
 const char *np_player(int i) { return s_names[i & 1]; }
@@ -2176,3 +2192,154 @@ void np_note_state(uint32_t hash) {
     compare_hashes();
     UNLOCK;
 }
+
+/* ---- Discord Rich Presence (Windows only: the Discord of Android has none) ----
+   Each player's own Discord shows "Playing DBZ Infinite World Online", with the state of the online play: looking
+   for a rival ("Puxando partida", quick or ranked) or in a fight ("Em luta"). Only the Discord app on this PC is
+   talked to, on its local pipe (\\.\pipe\discord-ipc-N): nothing goes on the network. The name shown is the Discord
+   application NP_DISCORD_ID points to (Developer Portal); "" = no presence. IW_DISCORD_ID / IW_DISCORD_PIPE: tests. */
+#define NP_DISCORD_ID "1586460710555099360"
+#define DC_TICK_MS 250u
+#define DC_RETRY_MS 3000u
+#ifdef _WIN32
+static HANDLE s_dc_pipe = INVALID_HANDLE_VALUE;
+static uint32_t s_dc_at, s_dc_try, s_dc_nonce;
+static char s_dc_sent[512];
+static int64_t s_dc_launch;
+static uint8_t s_dc_rx[2048];
+static uint32_t s_dc_rxn;
+static int s_dc_ready;   /* Discord has said READY on this pipe: only then a SET_ACTIVITY counts */
+
+static int dc_write(HANDLE h, uint32_t op, const char *data, uint32_t n) {
+    uint8_t b[1024];
+    DWORD wrote = 0;
+    if (n > sizeof b - 8) return 0;
+    memcpy(b, &op, 4), memcpy(b + 4, &n, 4);
+    if (n) memcpy(b + 8, data, n);
+    return WriteFile(h, b, n + 8, &wrote, NULL) && wrote == n + 8;
+}
+/* 1: the pipe is good; answers PING, logs what Discord sends, 0: it is gone (CLOSE or broken) */
+static int dc_read(HANDLE h) {
+    for (;;) {
+        DWORD have = 0, got = 0;
+        if (!PeekNamedPipe(h, NULL, 0, NULL, &have, NULL)) return 0;
+        if (have && s_dc_rxn < sizeof s_dc_rx) {
+            DWORD want = (DWORD)(sizeof s_dc_rx - s_dc_rxn);
+            if (want > have) want = have;
+            if (!ReadFile(h, s_dc_rx + s_dc_rxn, want, &got, NULL) || !got) return 0;
+            s_dc_rxn += got;
+        }
+        uint32_t i = 0;
+        while (s_dc_rxn - i >= 8) {
+            uint32_t op, n;
+            memcpy(&op, s_dc_rx + i, 4), memcpy(&n, s_dc_rx + i + 4, 4);
+            if (n > s_dc_rxn - i - 8) break;
+            if (op == 2) return 0;
+            if (op == 3 && !dc_write(h, 4, (const char *)s_dc_rx + i + 8, n)) return 0;
+            if (op == 1) {
+                char say[512];
+                uint32_t k = n < sizeof say - 1 ? n : (uint32_t)sizeof say - 1;
+                memcpy(say, s_dc_rx + i + 8, k), say[k] = 0;
+                if (strstr(say, "\"READY\"")) s_dc_ready = 1;
+                if (getenv("IW_DISCORD_LOG")) rt_log("discord: resp %s", say);
+            }
+            i += 8 + n;
+        }
+        if (i) memmove(s_dc_rx, s_dc_rx + i, s_dc_rxn - i), s_dc_rxn -= i;
+        if (s_dc_rxn >= sizeof s_dc_rx) return 0;   /* a frame too big for the buffer: start over */
+        if (!have) return 1;
+    }
+}
+static HANDLE dc_dial(const char *id) {
+    const char *test = getenv("IW_DISCORD_PIPE");
+    char path[64], msg[128];
+    for (int i = 0; i < (test && *test ? 1 : 10); i++) {
+        HANDLE h;
+        if (test && *test) snprintf(path, sizeof path, "%s", test);
+        else snprintf(path, sizeof path, "\\\\.\\pipe\\discord-ipc-%d", i);
+        h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        int n = snprintf(msg, sizeof msg, "{\"v\":1,\"client_id\":\"%s\"}", id);
+        if (dc_write(h, 0, msg, (uint32_t)n)) return h;
+        CloseHandle(h);
+    }
+    return INVALID_HANDLE_VALUE;
+}
+/* printable, no quote or backslash: a player's name goes into the JSON as it is */
+static void dc_text(char *d, size_t dn, const char *s) {
+    size_t j = 0;
+    for (; s && *s && j + 1 < dn; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c < 0x20 || c == '"' || c == '\\') c = '?';
+        d[j++] = (char)c;
+    }
+    d[j] = 0;
+}
+void np_presence_tick(void) {
+    uint32_t now = GetTickCount();
+    if (now - s_dc_at < DC_TICK_MS) return;
+    s_dc_at = now;
+    const char *id = getenv("IW_DISCORD_ID");
+    if (!id || !*id) id = NP_DISCORD_ID;
+    if (!*id) return;
+    if (!s_dc_launch) s_dc_launch = (int64_t)time(NULL);
+    int mode = 0;
+    char opp[NP_NAME] = "";
+    LOCK;
+    int replay = s_rp.on, fighting = s_fight_on == 1;
+    int searching = s_job.kind == J_QUEUE || (s_quick && (s_state == NP_JOINING || s_state == NP_HOSTING));
+    int ranked = s_job.kind == J_QUEUE && !strncmp(s_job.cmd, "QUEUE R", 7);
+    if (!replay && fighting) {
+        if (s_watch) mode = 4;
+        else {
+            const char *p = s_by_server ? s_names[s_hosting ? 1 : 0] : s_peer;
+            mode = 3;
+            if (p && *p) snprintf(opp, sizeof opp, "%s", p);
+        }
+    } else if (!replay && searching) mode = ranked ? 2 : 1;
+    UNLOCK;
+    char details[96] = "", state[48] = "";
+    if (mode == 1 || mode == 2) snprintf(details, sizeof details, "%s", mode == 2 ? "Ranqueada" : "Partida r\303\241pida"), snprintf(state, sizeof state, "Puxando partida");
+    else if (mode == 3) {
+        if (opp[0]) snprintf(details, sizeof details, "vs %s", opp);
+        else snprintf(details, sizeof details, "Duelo online");
+        snprintf(state, sizeof state, "Em luta");
+    } else if (mode == 4) snprintf(details, sizeof details, "Assistindo luta");
+    char d[192], st[96], act[512];
+    dc_text(d, sizeof d, details), dc_text(st, sizeof st, state);
+    /* the clock always counts from when the game opened: changing what it is doing changes only the text */
+    if (!mode)   /* in the menus: just "Playing ...", with how long the game has been open */
+        snprintf(act, sizeof act, "{\"timestamps\":{\"start\":%lld}}", (long long)s_dc_launch);
+    else {
+        int p = snprintf(act, sizeof act, "{");
+        if (d[0] && p > 0 && (size_t)p < sizeof act) p += snprintf(act + p, sizeof act - (size_t)p, "\"details\":\"%s\"", d);
+        if (st[0] && p > 0 && (size_t)p < sizeof act) p += snprintf(act + p, sizeof act - (size_t)p, "%s\"state\":\"%s\"", d[0] ? "," : "", st);
+        if (p > 0 && (size_t)p < sizeof act)
+            snprintf(act + p, sizeof act - (size_t)p, "%s\"timestamps\":{\"start\":%lld}}", (d[0] || st[0]) ? "," : "", (long long)s_dc_launch);
+    }
+    if (s_dc_pipe != INVALID_HANDLE_VALUE && !dc_read(s_dc_pipe)) CloseHandle(s_dc_pipe), s_dc_pipe = INVALID_HANDLE_VALUE;
+    if (s_dc_pipe == INVALID_HANDLE_VALUE) {
+        if (now - s_dc_try < DC_RETRY_MS && s_dc_try) return;
+        s_dc_try = now;
+        s_dc_pipe = dc_dial(id);
+        if (getenv("IW_DISCORD_LOG")) rt_log("discord: dial %s", s_dc_pipe == INVALID_HANDLE_VALUE ? "falhou" : "ok");
+        if (s_dc_pipe == INVALID_HANDLE_VALUE) return;
+        s_dc_sent[0] = 0, s_dc_rxn = 0, s_dc_ready = 0;
+        return;   /* the activity goes out on a later turn, once READY has come back */
+    }
+    if (s_dc_ready && strcmp(s_dc_sent, act)) {
+        char msg[768];
+        int n = snprintf(msg, sizeof msg, "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":%lu,\"activity\":%s},\"nonce\":\"%u\"}",
+                         (unsigned long)GetCurrentProcessId(), act, ++s_dc_nonce);
+        int w = dc_write(s_dc_pipe, 1, msg, (uint32_t)n);
+        if (getenv("IW_DISCORD_LOG")) rt_log("discord: SET_ACTIVITY n=%d w=%d err=%lu %s", n, w, (unsigned long)GetLastError(), msg);
+        if (!w) {
+            CloseHandle(s_dc_pipe), s_dc_pipe = INVALID_HANDLE_VALUE, s_dc_sent[0] = 0;
+            return;
+        }
+        snprintf(s_dc_sent, sizeof s_dc_sent, "%s", act);
+    }
+}
+#else
+void np_presence_tick(void) {}
+#endif

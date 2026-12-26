@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY, player TEXT NOT NULL, 
   at INT NOT NULL, UNIQUE(player, reason, ref));
 CREATE INDEX IF NOT EXISTS ledger_p ON ledger(player, at);
 CREATE TABLE IF NOT EXISTS owned(player TEXT, item TEXT, at INT, PRIMARY KEY(player, item));
+CREATE TABLE IF NOT EXISTS copies(player TEXT, item TEXT, n INT NOT NULL, PRIMARY KEY(player, item));   -- copias a mais (repetidos dos baus)
 CREATE TABLE IF NOT EXISTS worn(player TEXT, slot TEXT, item TEXT, PRIMARY KEY(player, slot));
 CREATE TABLE IF NOT EXISTS chests(player TEXT, chest TEXT, n INT NOT NULL, epic INT NOT NULL, legend INT NOT NULL, PRIMARY KEY(player, chest));
 CREATE TABLE IF NOT EXISTS chest_keys(player TEXT, item TEXT, n INT NOT NULL CHECK(n>=0), PRIMARY KEY(player, item));
@@ -366,9 +367,8 @@ class Shop:
                 if pack != item and self.parts(pid, pack) == sum(1 << k for k in self.who(pack)):
                     self.b.run('INSERT INTO owned VALUES(?,?,?)', pid, pack, now)
             else:
-                back = c['repetida'] if 'repetida' in c else (price or c.get('valor', 0)) * self.b.cfg['loja']['sorteio']['repetida'][rarity] // 1000 * 10
-                self.b.run('INSERT INTO ledger(player,amount,reason,ref,at) VALUES(?,?,?,?,?)', pid, back, 'REPEATED', ref, now)
-                self.b.run('UPDATE wallets SET coins=coins+? WHERE player=?', back, pid)
+                self.b.run('INSERT OR IGNORE INTO copies VALUES(?,?,0)', pid, item)      # (o repetido vira mais uma copia, nao Zeni)
+                self.b.run('UPDATE copies SET n=n+1 WHERE player=? AND item=?', pid, item)
             self.b.run('INSERT OR REPLACE INTO chests VALUES(?,?,?,?,?)', pid, cid, n + 1, 0 if rarity >= 2 else epic + 1, 0 if rarity == 3 else legend + 1)
         return k, rarity, new, back
 

@@ -1471,7 +1471,7 @@ class Baus(Base):
         for c in (free, coin):
             self.assertEqual((sum(c['chances']), {r for _, r in self.shop.prizes(c)}), (1000, {0, 1, 2, 3}))
             for k, r in self.shop.prizes(c):
-                self.assertTrue(k in ids and r == 1 or k[0] == 'Z' and k[1:].isdigit() or self.shop.key(k) and r == 2, k)
+                self.assertTrue(k in ids and r in ((1, 2) if k == 'DRIVER' else (1,)) or k[0] == 'Z' and k[1:].isdigit() or self.shop.key(k) and r == (3 if c is free else 2), k)
                 self.assertFalse((self.shop.key(k) or {}).get('evento') or k == 'KDRAGON')
         l = {**l, 'baus': l['baus'][3:-1]}
         self.assertTrue(all(c['preco'] == 0 and c['valor'] > 0 and c['chave'] for c in CFG['loja']['baus'][3:-1]))      # (os outros: so com a chave)
@@ -1504,16 +1504,18 @@ class Baus(Base):
         self.assertIn('I ASTRONAUT|SKINS|15000|0|0|S2|Stellar Odyssey', await self.ma.block('SHOP', 'SHOP'))
         self.assertEqual(await self.ma.ask('WEAR SKINS|ASTRONAUT'), 'OK WEAR ASTRONAUT')
         self.assertEqual((shop.look_on(a.pid, 7), shop.look_on(a.pid, 0), shop.look_on(a.pid, -1)), (2, 0, 0))
-        self.assertEqual(await self.ma.ask('OPEN XSPACE|2500'), 'OK OPEN XSPACE|94|2|0|2500')      # (repetido: volta Zeni)
-        self.assertEqual(shop.wallet(a.pid)['coins'], 3500)
+        self.assertEqual(await self.ma.ask('OPEN XSPACE|2500'), 'OK OPEN XSPACE|94|2|0|0')         # (repetido: vira copia)
+        self.assertEqual(self.s.bank.one('SELECT SUM(n) FROM copies WHERE player=?', a.pid)[0], 1)
+        self.assertEqual(shop.wallet(a.pid)['coins'], 1000)
         got = await self.ma.block('CHESTS', 'CHESTS')
-        self.assertEqual(got[:2], ['CHESTS 3500', 'O 719|210|70|1|20|40|100|250|15|500|200|2|%d' % (shop.day_start(shop.today() + 1) - self.s.bank.now())])
+        self.assertEqual(got[:2], ['CHESTS 1000', 'O 719|210|70|1|20|40|100|250|15|500|200|2|%d' % (shop.day_start(shop.today() + 1) - self.s.bank.now())])
         self.assertIn('C XSPACE|SKINS|2500|Stellar Odyssey|2|0|2|KSPACE|997|-1|0|0', got)
         self.assertIn('P XSPACE|S16*|%s|0' % ('0' * 42), got)
         self.assertIn('P XSPACE|S30:7,23,34|333|0', got)
         self.assertIn('P XSPACE|S2*|%s|80' % ('2' * 42), got)
         self.assertTrue(any(x.startswith('P XCLASSIC|S4,S5,S7,') for x in got))
         self.assertTrue(all(len(x) < 126 for x in got))
+        shop.adjust(a.pid, 2500, 'x')   # (o repetido nao devolve mais Zeni)
         shop.draw = lambda *x: 14
         self.assertEqual(await self.ma.ask('OPEN XAURA|3500'), 'OK OPEN XAURA|14|3|1|0')
         self.assertEqual(await self.ma.ask('WEAR AURAS|RAINBOW'), 'OK WEAR RAINBOW')
@@ -1613,7 +1615,7 @@ class Baus(Base):
         a, b, shop, l = self.a, self.b, self.shop, self.cfg['loja']
         ids = [k['id'] for k in l['chaves']]
         self.assertEqual(sorted(c['chave'] for c in l['baus'] if 'chave' in c), sorted(ids))        # (cada bau tem a sua, e so a sua)
-        self.assertFalse(any('preco' in k for k in l['chaves']))                    # (nenhuma se compra; o dono pode por a venda)
+        self.assertEqual({k['id']: k['preco'] for k in l['chaves'] if 'preco' in k}, {'KAURA': 15000, 'KMAGIC': 15000})   # (so estas a venda)
         self.assertEqual(await self.mb.ask('BUYKEY KSPACE|0'), 'NO GONE')
         for k in l['chaves']:
             if k['id'] in ('KSPACE', 'KDEMON'):
@@ -1648,7 +1650,7 @@ class Baus(Base):
         self.assertEqual(await line(ma, 'XCOIN'), 'C XCOIN|EXTRAS|2000|Key Chest|0|0|0|-|0|0|0|0|809|180|10|1')
         names = [k for k, _ in shop.prizes(self.chests[0])]
         shop.draw = lambda *x: names.index('KSPACE')
-        self.assertEqual(await ma.ask('OPEN XFREE|0'), 'OK OPEN XFREE|%d|2|1|0' % names.index('KSPACE'))
+        self.assertEqual(await ma.ask('OPEN XFREE|0'), 'OK OPEN XFREE|%d|3|1|0' % names.index('KSPACE'))
         self.assertEqual((await ma.ask('OPEN XFREE|0'), shop.keys(a.pid)), ('NO WAIT', {'KSPACE': 1}))
         self.assertTrue((await self.mb.ask('OPEN XFREE|0')).startswith('OK OPEN'))        # (cada conta tem a sua hora)
         self.clock.t += 7190
@@ -1662,10 +1664,10 @@ class Baus(Base):
         self.assertTrue((await ma.ask('OPEN XFREE|0')).startswith('OK OPEN'))
         next(c for c in self.chests if c['id'] == 'XSPACE')['preco'] = 0                  # (os outros: so a chave)
         shop.draw = lambda *x: 0
-        self.assertEqual((await ma.ask('OPEN XSPACE|0'), await ma.ask('OPEN XSPACE|0'), await ma.ask('OPEN XDEMON|2500')), ('OK OPEN XSPACE|0|0|1|0', 'OK OPEN XSPACE|0|0|0|500', 'NO KEY'))
-        self.assertEqual((shop.keys(a.pid), shop.wallet(a.pid)['coins']), ({'KSPACE': 1}, 500))
+        self.assertEqual((await ma.ask('OPEN XSPACE|0'), await ma.ask('OPEN XSPACE|0'), await ma.ask('OPEN XDEMON|2500')), ('OK OPEN XSPACE|0|0|1|0', 'OK OPEN XSPACE|0|0|0|0', 'NO KEY'))
+        self.assertEqual((shop.keys(a.pid), shop.wallet(a.pid)['coins']), ({'KSPACE': 1}, 0))
         self.assertEqual(await ma.ask('OPEN XCOIN|2000'), 'NO COINS')
-        shop.adjust(a.pid, 1500, 'x')
+        shop.adjust(a.pid, 2000, 'x')
         self.assertEqual(await ma.ask('OPEN XCOIN|2000'), 'OK OPEN XCOIN|0|0|1|0')
         self.assertEqual(shop.wallet(a.pid)['coins'], 300)
 
