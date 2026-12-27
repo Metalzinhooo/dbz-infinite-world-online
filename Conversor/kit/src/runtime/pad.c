@@ -4,6 +4,7 @@
 #include "rt.h"
 #include "netplay.h"
 #include "target.h"
+#include "trainhud.h"
 
 #define A0 gpr(c, 4)
 #define A1 gpr(c, 5)
@@ -115,6 +116,7 @@ HLE(hle_scePadRead) {
         b = port == 0 ? plat_pad_buttons() : 0;   /* active high, PS2 bit order */
         if (port == 0) plat_pad_sticks(sticks);
         else memset(sticks, 0x80, 4);
+        if (!netplay_active() && !lab_on() && port == 0) b = trainhud_port0(b);
         if (lab_on()) { int paused, run = fight_runs(&paused); if (run) b = lab_pad(port, !paused); }
         if (port == 0 && np_left()) {                /* the other player is gone: START, until the fight waits */
             int paused, run = fight_runs(&paused);

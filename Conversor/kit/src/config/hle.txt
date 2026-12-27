@@ -180,3 +180,11 @@ site 00132ab8 hle_mpk_lookup2
 002bf410 hle_options_draw asguest
 # (the online version) the sprite queue drawn: the rival's window of capsules left out (runtime/secret.c)
 001b1a00 hle_spr_group asguest
+# training: the status text (MAX HITS and the rest) gives way to the input history and the frame meter
+00255c30 hle_training_display asguest
+00255cb0 hle_training_stats asguest
+00246f60 hle_training_damage asguest
+00247900 hle_training_damage2 asguest
+00231740 hle_punch_boxes asguest
+00231eb0 hle_grab_boxes asguest
+00225560 hle_shot_boxes asguest

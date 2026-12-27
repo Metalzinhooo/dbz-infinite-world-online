@@ -1077,7 +1077,8 @@ enum { NV_W = 330, NV_H = 44, NV_X = CO_X + CO_S - NV_W, NV_Y = CO_Y - NV_H - 14
 void ui_corner(int lit) { s_co.lit = lit, s_co.at = now_ms() | 1; }
 int ui_corner_on(void) { return DISCORD_URL[0] && s_co.at && (int32_t)(now_ms() - s_co.at) < 250 && !ui_up(); }
 void ui_corner_go(void) { s_co.go = 1; }
-int ui_shown(void) { return ui_up() || ui_win_up() || ui_corner_on() || ui_bag_on() || flags_on(); }
+#include "trainhud.h"
+int ui_shown(void) { return ui_up() || ui_win_up() || ui_corner_on() || ui_bag_on() || flags_on() || trainhud_on(); }
 int ui_corner_mouse(float x, float y, int hit) {
     x *= UI_W, y *= UI_H;
     if (ui_win_up()) { if (hit) win_skip(); return 1; }
@@ -1144,6 +1145,203 @@ static int corner_tick(void) {
     return 1;
 }
 
+static const uint16_t k_train_btn[] = {
+    0x0001, 0x0004, 0x0200, 0x0080, 0x0010, 0x0040, 0x0020, 0x0400, 0x0008, 0x0002, 0x0100, 0x0800
+};
+static int train_btn_span(uint16_t bit) {
+    if (bit == 0x0001 || bit == 0x0002 || bit == 0x0004 || bit == 0x0008) return 36;
+    if (bit == 0x0800) return 46;
+    if (bit == 0x0100) return 54;
+    return 28;
+}
+static int train_row_width(const ThRow *r) {
+    int w = 46, drawn = 0;
+    if (r->buttons & 0xf000) w += 28, drawn++;
+    if (r->stick & 15) w += 28, drawn++;
+    if (r->stick >> 4) w += 28, drawn++;
+    for (int i = 0; i < (int)(sizeof k_train_btn / sizeof k_train_btn[0]); i++)
+        if (r->buttons & k_train_btn[i]) w += train_btn_span(k_train_btn[i]), drawn++;
+    if (!drawn) w += 18;
+    return w;
+}
+static void train_poly(const float (*p)[2], int n, float x, float y, float k, uint32_t c) {
+    poly(p, n, x, y, k + 2.4f, C_INK);
+    poly(p, n, x, y, k, c);
+}
+static void train_stick(float x, float y, uint8_t d, int click);
+static void train_cap(float x, float y) {
+    disc(x, y, 13.0f, C_INK, C_INK, C_INK, 0);
+    disc(x, y, 10.2f, RGB(58, 62, 72), RGB(22, 24, 30), RGB(150, 154, 162), 1.4f);
+}
+static void train_shoulder(float x, float y, int tall, const char *lab) {
+    int w = tall ? 28 : 32, h = tall ? 20 : 16;
+    box((int)(x - w / 2) - 2, (int)(y - h / 2) - 2, w + 4, h + 4, tall ? 5.0f : 4.0f, C_INK, C_INK, 255, C_INK, 0);
+    box((int)(x - w / 2), (int)(y - h / 2), w, h, tall ? 4.0f : 3.0f, RGB(86, 90, 98), RGB(34, 36, 44), 255, RGB(168, 172, 180), 1.2f);
+    text(x, y, lab, 12, C_WHITE, MID, 0);
+}
+static void train_symbol(float x, float y, uint16_t bit) {
+    static const float tri[3][2] = {{0, -.78f}, {.90f, .78f}, {-.90f, .78f}};
+    static const float hole[3][2] = {{0, -.34f}, {.40f, .34f}, {-.40f, .34f}};
+    static const float cross[12][2] = {{-.82f, -.5f}, {-.5f, -.82f}, {0, -.28f}, {.5f, -.82f}, {.82f, -.5f}, {.28f, 0}, {.82f, .5f}, {.5f, .82f}, {0, .28f}, {-.5f, .82f}, {-.82f, .5f}, {-.28f, 0}};
+    const uint32_t dark = RGB(28, 30, 38);
+    if (bit == 0x0080 || bit == 0x0010 || bit == 0x0040 || bit == 0x0020) {
+        train_cap(x, y);
+        if (bit == 0x0080) {
+            box((int)x - 6, (int)y - 6, 12, 12, 1, C_INK, C_INK, 255, C_INK, 0);
+            box((int)x - 5, (int)y - 5, 10, 10, 1, dark, dark, 0, RGB(242, 120, 214), 2.2f);
+        } else if (bit == 0x0010) {
+            train_poly(tri, 3, x, y, 6.6f, RGB(64, 214, 150));
+            poly(hole, 3, x, y, 6.4f, dark);
+        } else if (bit == 0x0040) {
+            train_poly(cross, 12, x, y, 6.8f, RGB(110, 156, 255));
+        } else {
+            disc(x, y, 6.6f, C_INK, C_INK, C_INK, 0);
+            disc(x, y, 5.2f, dark, dark, RGB(255, 88, 88), 2.3f);
+        }
+    } else if (bit == 0x0004) {
+        train_shoulder(x, y, 0, "L1");
+    } else if (bit == 0x0008) {
+        train_shoulder(x, y, 0, "R1");
+    } else if (bit == 0x0001) {
+        train_shoulder(x, y, 1, "L2");
+    } else if (bit == 0x0002) {
+        train_shoulder(x, y, 1, "R2");
+    } else if (bit == 0x0200 || bit == 0x0400) {
+        train_stick(x, y, 0, 1);
+    } else if (bit == 0x0100 || bit == 0x0800) {
+        int start = bit == 0x0800, w = start ? 40 : 48, h = 16;
+        box((int)(x - w / 2) - 2, (int)(y - h / 2) - 2, w + 4, h + 4, 8, C_INK, C_INK, 255, C_INK, 0);
+        box((int)(x - w / 2), (int)(y - h / 2), w, h, 7, RGB(78, 82, 90), RGB(32, 34, 42), 255, RGB(156, 160, 168), 1.2f);
+        text(x, y, start ? "START" : "SELECT", 10, C_WHITE, MID, 0);
+    }
+}
+static void train_stick(float x, float y, uint8_t d, int click) {
+    float kx = x, ky = y - 1;
+    if (d & 8) kx -= 2.6f;
+    if (d & 2) kx += 2.6f;
+    if (d & 1) ky -= 2.6f;
+    if (d & 4) ky += 2.6f;
+    disc(x, y, 13.0f, C_INK, C_INK, C_INK, 0);
+    disc(x, y, 10.2f, RGB(52, 56, 64), RGB(20, 22, 28), RGB(140, 144, 152), 1.3f);
+    disc(kx, ky, click ? 4.4f : 5.6f, RGB(74, 78, 86), RGB(32, 34, 42), RGB(168, 172, 180), 1.2f);
+    disc(kx - 1.2f, ky - 1.4f, 1.5f, RGB(188, 192, 200), RGB(188, 192, 200), RGB(188, 192, 200), 0);
+}
+static void train_dpad(float x, float y, uint8_t d) {
+    const uint32_t idle = RGB(58, 62, 72), lit = RGB(236, 238, 242);
+    box((int)x - 6, (int)y - 13, 12, 26, 2, C_INK, C_INK, 255, C_INK, 0);
+    box((int)x - 13, (int)y - 6, 26, 12, 2, C_INK, C_INK, 255, C_INK, 0);
+    box((int)x - 4, (int)y - 11, 8, 22, 1, idle, idle, 255, idle, 0);
+    box((int)x - 11, (int)y - 4, 22, 8, 1, idle, idle, 255, idle, 0);
+    if (d & 1) box((int)x - 3, (int)y - 10, 6, 8, 1, lit, lit, 255, lit, 0);
+    if (d & 4) box((int)x - 3, (int)y + 2, 6, 8, 1, lit, lit, 255, lit, 0);
+    if (d & 8) box((int)x - 10, (int)y - 3, 8, 6, 1, lit, lit, 255, lit, 0);
+    if (d & 2) box((int)x + 2, (int)y - 3, 8, 6, 1, lit, lit, 255, lit, 0);
+    box((int)x - 2, (int)y - 2, 4, 4, 1, RGB(36, 38, 46), RGB(36, 38, 46), 255, RGB(36, 38, 46), 0);
+}
+static void train_history(const ThView *v, int side, int y) {
+    if (!v->rows[side]) return;
+    for (int i = v->rows[side] - 1; i >= 0; i--) {
+        const ThRow *r = &v->row[side][i];
+        char n[8];
+        int col = side ? UI_W - 16 - train_row_width(r) : 16;
+        int drawn = 0;
+        uint32_t ink = i == 0 ? C_WHITE : RGB(210, 214, 220);
+        snprintf(n, sizeof n, "%u", r->frames);
+        text((float)(col + 26), (float)y, n, 15, ink, RIGHT, 0);
+        col += 46;
+        if (r->buttons & 0xf000) train_dpad((float)col, (float)y, (uint8_t)(((r->buttons & 0x1000) ? 1 : 0) | ((r->buttons & 0x2000) ? 2 : 0) | ((r->buttons & 0x4000) ? 4 : 0) | ((r->buttons & 0x8000) ? 8 : 0))), col += 28, drawn = 1;
+        if (r->stick & 15) train_stick((float)col, (float)y, r->stick & 15, 0), col += 28, drawn = 1;
+        if (r->stick >> 4) train_stick((float)col, (float)y, (uint8_t)(r->stick >> 4), 0), col += 28, drawn = 1;
+        for (int b = 0; b < (int)(sizeof k_train_btn / sizeof k_train_btn[0]); b++) {
+            if (!(r->buttons & k_train_btn[b])) continue;
+            train_symbol((float)col, (float)y, k_train_btn[b]);
+            col += train_btn_span(k_train_btn[b]);
+            drawn = 1;
+        }
+        if (!drawn) box(col - 2, y - 2, 14, 4, 1, ink, ink, 255, C_INK, 1);
+        y -= 34;
+    }
+}
+static void train_cell(int x, int y, int w, int h, uint32_t c) {
+    for (int j = 0; j < h; j++) {
+        if (y + j < 0 || y + j >= UI_H) continue;
+        uint32_t *row = U + (y + j) * UI_W;
+        for (int i = 0; i < w; i++) {
+            if (x + i < 0 || x + i >= UI_W) continue;
+            row[x + i] = c;
+        }
+    }
+}
+static uint32_t train_pip_color(uint8_t k) {
+    if (k == TH_START) return RGB(36, 210, 78);
+    if (k == TH_ACTIVE) return RGB(232, 36, 48);
+    if (k == TH_SHOT) return RGB(242, 132, 28);
+    if (k == TH_RECOVER) return RGB(42, 108, 232);
+    if (k == TH_STUN) return RGB(242, 208, 36);
+    if (k == TH_INVULN) return RGB(236, 240, 246);
+    return RGB(28, 32, 40);
+}
+static void train_stats(float x, float y, int side, const ThView *v, int bar_w) {
+    const int size = 13;
+    char num[16];
+    float cx = x;
+    text(cx, y, "Startup", size, C_WHITE, LEFT, 0);
+    cx += text_w("Startup", size) + 8;
+    if (v->startup[side]) snprintf(num, sizeof num, "%dF", v->startup[side]);
+    else snprintf(num, sizeof num, "--");
+    text(cx, y, num, size, C_WHITE, LEFT, 0);
+    cx += text_w(num, size) + 12;
+    text(cx, y, "/", size, RGB(170, 176, 186), LEFT, 0);
+    cx += text_w("/", size) + 12;
+    text(cx, y, "Total", size, C_WHITE, LEFT, 0);
+    cx += text_w("Total", size) + 8;
+    if (v->total[side]) snprintf(num, sizeof num, "%dF", v->total[side]);
+    else snprintf(num, sizeof num, "--");
+    text(cx, y, num, size, C_WHITE, LEFT, 0);
+    cx += text_w(num, size) + 12;
+    text(cx, y, "/", size, RGB(170, 176, 186), LEFT, 0);
+    cx += text_w("/", size) + 12;
+    text(cx, y, "Advantage", size, C_WHITE, LEFT, 0);
+    cx += text_w("Advantage", size) + 8;
+    int adv = side ? -v->advantage : v->advantage;
+    if (v->have_adv) snprintf(num, sizeof num, "%+d", adv);
+    else snprintf(num, sizeof num, "--");
+    uint32_t ink = !v->have_adv ? C_WHITE : adv > 0 ? RGB(80, 170, 255) : adv < 0 ? RGB(255, 80, 72) : C_WHITE;
+    text(cx, y, num, size, ink, LEFT, 0);
+    text(x + (float)bar_w, y, side ? "Player 2" : "Player 1", size, C_WHITE, RIGHT, 0);
+}
+static void train_bar(int x0, int y, int pw, int gap, int ph, const uint8_t *pip) {
+    int bar_w = TH_PIPS * (pw + gap) - gap;
+    train_cell(x0 - 2, y - 2, bar_w + 4, ph + 4, RGB(6, 8, 12));
+    for (int i = 0; i < TH_PIPS; i++)
+        train_cell(x0 + i * (pw + gap), y, pw, ph, train_pip_color(pip[i]));
+}
+static void train_draw(void) {
+    ThView v;
+    trainhud_view(&v);
+    memset(U, 0, UI_W * UI_H * 4);
+    if (!v.on) return;
+    train_history(&v, 0, 576);
+    train_history(&v, 1, 576);
+    const int x0 = 40, pw = 14, gap = 1, ph = 13;
+    const int bar_w = TH_PIPS * (pw + gap) - gap;
+    const int y1 = 648, y2 = 666;
+    train_stats((float)x0, 626, 0, &v, bar_w);
+    train_bar(x0, y1, pw, gap, ph, v.pip[0]);
+    train_bar(x0, y2, pw, gap, ph, v.pip[1]);
+    train_stats((float)x0, 700, 1, &v, bar_w);
+    if (v.recording) text(640, 36, "RECORDING", 16, C_GOLD, MID, 0);
+    else if (v.playing) text(640, 36, "PLAYING", 16, C_GOLD, MID, 0);
+}
+static int train_tick(void) {
+    static int was;
+    const int on = trainhud_on() && !ui_up();
+    if (!on) { was = 0; return 0; }
+    train_draw();
+    was = 1;
+    return 1;
+}
+
 int ui_tick(void) {
     static uint32_t at;
     const uint32_t now = now_ms();
@@ -1164,6 +1362,7 @@ int ui_tick(void) {
         if (!won) return 0;
         if (won > 0) goto whole;
         const int flags = flags_tick();
+        if (trainhud_on() && !ui_up()) { train_tick(); goto whole; }
         if (flags_on() ? !flags : ui_bag_on() || !ui_corner_on() ? !bag_tick() && !corner_tick() : !corner_tick()) return 0;
         goto whole;
     }
@@ -1204,5 +1403,10 @@ whole:
     pthread_mutex_unlock(&s_mx);
     return 1;
 }
-const uint32_t *ui_pixels(void) { pthread_mutex_lock(&s_mx); return s_buf[s_show]; }
-void ui_pixels_done(void) { pthread_mutex_unlock(&s_mx); }
+const uint32_t *ui_pixels(void) {
+    pthread_mutex_lock(&s_mx);
+    return s_buf[s_show];
+}
+void ui_pixels_done(void) {
+    pthread_mutex_unlock(&s_mx);
+}

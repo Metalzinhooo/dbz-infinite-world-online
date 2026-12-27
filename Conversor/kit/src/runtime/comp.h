@@ -64,6 +64,7 @@ void hle_step_go(CPU *restrict c, uint8_t *restrict m) {
 /* a fighter's blows, each frame (0xcbc its state); in it, 5 is the sound of a fully charged one, just before its damage */
 void hle_blow(CPU *restrict c, uint8_t *restrict m) {
     const uint32_t who = c->r[4].w[0];
+    { extern void trainhud_blow(const uint8_t *m, uint32_t who); trainhud_blow(m, who); }
     if (s_comp && m[at(who + 0xcbcu)] == 0x28u) s_chase[side_of(m, who)] = 1;
     s_full_blow = 0;
     F_00221a20(c, m);
@@ -113,6 +114,10 @@ static int pikkon(CPU *restrict c, uint8_t *restrict m) {
     return 1;
 }
 void hle_damage(CPU *restrict c, uint8_t *restrict m) {
+    if (c->r[6].w[0] & 0x1000u) {
+        extern void trainhud_guard(int side);
+        trainhud_guard(side_of(m, c->r[4].w[0]));
+    }
 #ifdef IW_PC_DEBUG
     const uint32_t who = c->r[4].w[0], marks = c->r[6].w[0], foe = word(m, who + 0x1384u), step = foe ? word(m, foe + 0x1830u) : 0;
     const float had = num(m, who + 0x1850u);

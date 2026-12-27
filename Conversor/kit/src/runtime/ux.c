@@ -489,6 +489,41 @@ static int refresh_wheel(uint8_t *m) {
     rt_log("Unlock All: the fighters' wheel filled");
     return 1;
 }
+/* O treino usa o save, mas ali tudo fica aberto: lutadores, fases, roupas e capsulas. Ao voltar ao menu, o save
+   volta ao que era, para o Versus e a historia nao ganharem o que ainda nao foi liberado. */
+static uint8_t s_tr_caps[CAPS_ALL], s_tr_slot[2][CAPS_ALL];
+static int s_tr, s_tr_slots, s_tr_wheel;
+static void caps_own(uint8_t *c, uint32_t story) {
+    for (uint32_t i = 1; i < CAPS_ALL; i++) c[i] |= i >= story ? 0xe1u : 0xe0u;
+}
+static void training_step(uint8_t *m) {
+    if (netplay_active()) return;
+    int menu = task_running(m, 0x2c5800u) || task_running(m, 0x2da070u);
+    if (!s_tr && (m[ST_BASE] == 8 || task_running(m, 0x24aac0u))) {
+        memcpy(s_tr_caps, m + ST_BASE + ST_CAPS, CAPS_ALL);
+        s_tr = 1, s_tr_slots = 0, s_tr_wheel = 0;
+        rt_log("treino: tudo liberado");
+    }
+    if (!s_tr) return;
+    for (int s = 0; s < 2; s++)
+        if (!(s_tr_slots & (1 << s)) && (rw(m, SL_STATE + 4u * (uint32_t)s) & 0x7fffu) == 4u) {
+            memcpy(s_tr_slot[s], m + SL_BASE + SL_SIZE * (uint32_t)s + SL_CAPS, CAPS_ALL);
+            s_tr_slots |= 1 << s;
+        }
+    if (menu && m[ST_BASE] != 8 && !task_running(m, 0x24aac0u)) {
+        memcpy(m + ST_BASE + ST_CAPS, s_tr_caps, CAPS_ALL);
+        for (int s = 0; s < 2; s++)
+            if (s_tr_slots & (1 << s)) memcpy(m + SL_BASE + SL_SIZE * (uint32_t)s + SL_CAPS, s_tr_slot[s], CAPS_ALL);
+        s_tr = 0;
+        rt_log("treino: o save voltou ao que era");
+        return;
+    }
+    uint32_t story = story_caps(m);
+    caps_own(m + ST_BASE + ST_CAPS, story);
+    for (int s = 0; s < 2; s++)
+        if (s_tr_slots & (1 << s)) caps_own(m + SL_BASE + SL_SIZE * (uint32_t)s + SL_CAPS, story);
+    if (!s_tr_wheel && refresh_wheel(m)) s_tr_wheel = 1;
+}
 static void refresh_step(uint8_t *m, int fight) {
     static uint32_t screen, param, wait, total;
     if (!s_refresh) return;
@@ -546,6 +581,8 @@ void ux_step(uint8_t *m, int fight) {
         ux_batch_stats_log();
     }
     refresh_step(m, fight);
+    training_step(m);
+    { extern void trainhud_step(uint8_t *m, int fight); trainhud_step(m, fight); }
     if (!ux_unlock_all() || fight || (n_step & 31u)) return;
     uint32_t n = CAPS_ALL;   /* (not read from the game's table: it is there only in some menus) */
     int sl = own_slots(m);   /* (the memory card's copy is read only in some menus) */
