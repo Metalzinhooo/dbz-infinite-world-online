@@ -392,6 +392,20 @@ static void choose(uint32_t now) {
     s_point = -1, s_hit = 0;
     int sound = 0;
     if (s.leave || (s.v.ready[0] && s.v.ready[1])) return;
+    static int editing;                                  /* the presets' page is over this one */
+    if (editing) {
+        int set[PRE_SLOTS];
+        if (ui_up()) return;
+        editing = 0;
+        if (preset_get(ui_preset_at(), s.v.chr[i], set)) s.v.skill = 2 + ui_preset_at();
+        s.v.serial++;
+        return;
+    }
+    if (s.v.menu && !s.v.ready[i] && ((now & SQUARE && s.v.row == ROW_SKILL) || (hit && over == AT_EDIT)) && row_of(ROW_SKILL)) {
+        editing = 1, s.v.row = ROW_SKILL, s.v.serial++, sfx_play(SFX_WINDOW);
+        ui_preset_edit(s.v.chr[i], s.v.skill >= 2 ? s.v.skill - 2 : 0);
+        return;
+    }
     if (s.v.online && s.v.ready[i]) {                    /* (he may think again until the other is ready too) */
         if (now & (TRIANGLE | CIRCLE)) s.v.ready[i] = 0, s.v.menu = 1, s.v.serial++, sfx_play(SFX_BACK);
         return;

@@ -11,6 +11,8 @@ enum { UW_NONE, UW_OPTIONS, UW_ACCOUNT, UW_REPLAYS, UW_LAN, UW_WATCH, UW_TRAIN, 
 void ui_open(int page, int tab, int from_main);      /* any thread; from_main: the game is at its main menu */
 void ui_player(const char *id, int from_main);       /* ... the profile of somebody, "" one's own */
 void ui_close(void);
+void ui_preset_edit(int chr, int n);              /* the selection's: this fighter's preset n, over it */
+int ui_preset_at(void);                          /* the one that was seen last */
 int ui_up(void);
 int ui_wish(void);
 const char *ui_wish_arg(void);               /* ... of what */

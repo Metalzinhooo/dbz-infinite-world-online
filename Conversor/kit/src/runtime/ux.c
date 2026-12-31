@@ -687,6 +687,7 @@ void ux_step(uint8_t *m, int fight) {
     training_step(m);
     { extern void om_train_step(uint8_t *m, int fight); om_train_step(m, fight); }
     { extern void trainhud_step(uint8_t *m, int fight); trainhud_step(m, fight); }
+    if (!fight && !netplay_active() && !(n_step & 31u)) { extern void caps_give_all(void); caps_give_all(); }
     if (!ux_unlock_all() || fight || (n_step & 31u)) return;
     uint32_t n = CAPS_ALL;   /* (not read from the game's table: it is there only in some menus) */
     int sl = own_slots(m);   /* (the memory card's copy is read only in some menus) */

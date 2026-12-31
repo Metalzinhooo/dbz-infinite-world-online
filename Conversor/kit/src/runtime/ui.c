@@ -1089,6 +1089,17 @@ static void profile(void) {
     const char *t[4];
     for (int i = 0; i < 4; i++) t[i] = T(name[i]);
     frame(0);
+    if (s_pre.sel) {                                      /* (from the selection: his presets alone) */
+        SelView v;
+        select_view(&v);
+        if (v.phase != SEL_FIGHTER) { s_back = 1, s_focus = 60; return; }      /* (the match went on without him) */
+        ball(X0 + 20, Y0 + 20, 15), text(X0 + 48, Y0 + 21, T("Create your preset"), 24, C_GOLD, LEFT, 700);
+        presets();
+        if (s_focus >= 100) s_foot_back = "Back";
+        foot(FOOT_CLOSE);
+        if (button(30, X1 - 170, 626, 170, 42, T("Done"), 0, 1)) s_back = 1;
+        return;
+    }
     int at = tabs(t, 4, s_tab, X0, 536);
     if (at != s_tab) s_tab = at, found = 0;
     box(X0 + 554, Y0 - 6, X1 - X0 - 554, 52, 8, C_CELL, C_CELL, 255, 0, 0);
@@ -1152,6 +1163,8 @@ int ui_up(void) { return s_page != UI_NONE || s_ask_new; }
 int ui_wish(void) { int w = s_wish; s_wish = 0; return w; }
 const char *ui_wish_arg(void) { return s_wish_arg; }
 void ui_open(int page, int tab, int from_main) { s_ask_page = page, s_ask_tab = tab, s_ask_who[0] = 0, s_main = from_main, s_ask_new = 1; }
+void ui_preset_edit(int chr, int n) { s_pre.known = 1, s_pre.chr = chr, s_pre.n = n, s_pre.slot = s_pre.top = 0, s_ask_sel = 1; ui_open(UI_PROFILE, 2, 0); }
+int ui_preset_at(void) { return s_pre.n; }
 void ui_player(const char *id, int from_main) { snprintf(s_ask_who, sizeof s_ask_who, "%s", id); s_ask_page = UI_PROFILE, s_ask_tab = 1, s_main = from_main, s_ask_new = 1; }
 void ui_close(void) { s_page = UI_NONE, s_from_rooms = 0, s_grab.on = s_edit.on = s_confirm = 0; config_flush(); }
 int ui_typing(void) { return s_page && s_edit.on == 1; }
@@ -1214,17 +1227,20 @@ static void hots_told(void) {                            /* (tests) IW_SEL_LOG=1
 }
 uint32_t ui_pad(uint32_t b) {                            /* (what closed the screen is not the game's) */
     static uint32_t eat, start;
-    static int was, resume;
+    static int was, resume, wait;
     uint32_t now = now_ms();
     int up = ui_up();
     if (up != was) {                                      /* (a fight waits at its own pause; online nothing does) */
         if (up) resume = panel_fight() == 1 && !netplay_active();
         if (resume) start = now + 130;
+        if (!up) wait = 1;
         was = up;
     }
     uint32_t pause = resume && (int32_t)(start - now) > 0 ? 0x800u : 0;
     if (up) { eat = b; return pause; }
-    if (ui_win_up()) { eat = b; return 0; }
+    if (ui_win_up()) { eat = b, wait = 1; return 0; }
+    /* the screen may close, on its own thread, before the game has seen the press that closed it: the game gets nothing until all is let go */
+    if (wait) { if (b) return pause; wait = 0; }
     eat &= b;
     return (b & ~eat) | pause;
 }
@@ -1327,7 +1343,7 @@ void ui_corner_go(void) { s_co.go = 1; }
 #include "select.h"
 #include "sfhud_draw.h"
 int sfhud_get(SfHud *out), sfhud_last(SfHud *out);
-static int frame_whole(void) { return s_main; }
+static int frame_whole(void) { return s_pre.sel && s_page == UI_PROFILE || s_main; }
 static int sf_up(void) { SfHud h; return !ui_up() && sfhud_get(&h); }
 static void sl_mouse(float x, float y, int hit);
 int rematch_on(void);
@@ -1502,6 +1518,7 @@ static int tick(void) {
     const int fresh = s_ask_new;
     win_poll();
     if (fresh) {
+        s_pre.sel = s_ask_sel, s_ask_sel = 0;
         s_page = s_ask_page, s_tab = s_ask_tab, s_ask_new = 0, s_aim = 1, s_note[0] = 0, s_old_server = 0;
         snprintf(s_who, sizeof s_who, "%s", s_ask_who);
         s_grab.on = s_edit.on = s_confirm = 0, s_edit.t[0] = 0;

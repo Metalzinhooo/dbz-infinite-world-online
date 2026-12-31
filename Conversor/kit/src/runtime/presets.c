@@ -21,6 +21,13 @@ int caps_first(int shop) {
 }
 /* the progress' capsules: a byte for each (ux.c) */
 static int had(int shop) { return shop > 0 && shop < 0x580 && (g_ram[0x5c0c90u + 0xc4u + (uint32_t)shop] & 0xe0) == 0xe0; }
+/* everybody has every capsule of the fighters (what the server forbids is taken out of a match, balance.c) */
+void caps_give_all(void) {
+    for (int i = 0; i < N_CAPS; i++) for (int k = 0; k < k_caps[i].levels; k++) {
+        const int shop = k_caps[i].shop + k;
+        if (shop > 0 && shop < 0x580) g_ram[0x5c0c90u + 0xc4u + (uint32_t)shop] |= 0xe0;
+    }
+}
 int caps_level(const Caps *c) {
     int best = 0, any = 0;
     if (!c) return 0;

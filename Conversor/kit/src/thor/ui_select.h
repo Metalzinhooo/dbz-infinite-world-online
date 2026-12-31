@@ -305,7 +305,7 @@ static int sl_menu_rows(const SelView *v, int out[SEL_ROWS]) {
     return n;
 }
 /* (under the powers' row, what is in the preset) */
-enum { SL_SET = 90 };
+enum { SL_SET = 124 };                                     /* the strip, and the button that edits it */
 static int sl_opened(const SelView *v) { return (v->online || !v->side) && v->skill != 1 && (v->skill || v->row == ROW_SKILL); }
 static int sl_menu_y(const SelView *v, int n) { return 656 - 12 - n * 42 - (sl_opened(v) ? SL_SET : 0); }
 static void sl_plate(int s, int y, const char *n, const char *sub) {
@@ -328,7 +328,8 @@ static void sl_menu(const SelView *v) {
         case ROW_LOOK: sl_row_box(x, y, 336, 36, T("Outfit"), fmt("%d", v->costume[s] + 1), on, 1); break;
         case ROW_SKILL: 
             sl_row_box(x, y, 336, 36, T("Powers"), v->skill >= 2 ? fmt(T("Preset %d"), v->skill - 1) : T(!v->skill ? "The fighter's own" : v->online ? "Skill Edit" : "From Skill Edit"), on, 1);
-            if (opened) { int set[PRE_SLOTS]; preset_get(v->skill ? v->skill - 2 : -1, v->chr[s], set), pre_strip(x, y + 40, 336, set, v->online == 2), under = 1; }
+            if (opened) { int set[PRE_SLOTS]; preset_get(v->skill ? v->skill - 2 : -1, v->chr[s], set), pre_strip(x, y + 40, 336, set, v->online == 2), under = 1;
+                box(x, y + 128, 336, 30, 6, RGB(40, 90, 160), RGB(22, 54, 110), 255, on ? C_GOLD : C_SKY, 1.4f), sign(IN_SQUARE, (float)x + 18, (float)y + 143, 10), text((float)x + 176, (float)y + 144, T(v->skill >= 2 ? "Edit the preset" : "Create a preset"), 15, C_WHITE, MID, 260); }
             break;
         case ROW_HEALTH: sl_row_box(x, y, 336, 36, T("Health"), NULL, on, 1), sl_bars(cx, cy, v->health[s], 7, green); break;
         case ROW_TIME: sl_row_box(x, y, 336, 36, T("Time"), sl_time(v->time), on, 1); break;
@@ -474,6 +475,8 @@ static void sl_who_mouse(const SelView *v, float x, float y, int hit) {
         const int a = (int)((x - GX) / (CW + CG)), b = (int)((y - GY) / (CH + CG));
         if (a < SEL_COLS && b * SEL_COLS + a < v->shown) at = b * SEL_COLS + a;
     }
+    if (hit && at == AT_MORE + ROW_SKILL && sl_opened(v)) for (int i = 0; i < n; i++) if (r[i] == ROW_SKILL && y >= (float)(sl_menu_y(v, n) + i * 42 + 40)) at = AT_EDIT;
+    if (hit && at == AT_LESS + ROW_SKILL && sl_opened(v)) for (int i = 0; i < n; i++) if (r[i] == ROW_SKILL && y >= (float)(sl_menu_y(v, n) + i * 42 + 40)) at = AT_EDIT;
     if (hit && at < 0 && y >= 666 && x > 500 && x < 900) at = AT_BACK;
     if (at >= 0 && (hit || at != over)) select_point(at, hit);
     over = at;

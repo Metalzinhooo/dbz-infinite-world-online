@@ -6,7 +6,7 @@
 enum { SEL_NONE, SEL_FIGHTER, SEL_MAP, SEL_VS };
 enum { SEL_WHO = 42, SEL_COLS = 6 };                 /* the fighters, and how many to a row */
 enum { ROW_SKIN, ROW_LOOK, ROW_SKILL, ROW_HEALTH, ROW_TIME, ROW_LEVEL, ROW_GO, SEL_ROWS };      /* a fighter's small menu */
-enum { AT_CELL = 0, AT_LIST = 50, AT_ROW = 60, AT_LESS = 80, AT_MORE = 100, AT_BACK = 120 };     /* select_point's places */
+enum { AT_CELL = 0, AT_LIST = 50, AT_ROW = 60, AT_LESS = 80, AT_MORE = 100, AT_BACK = 120, AT_EDIT };     /* select_point's places */
 enum { SEL_STAGES = 13, SEL_ANY = 12 };              /* a stage's number: 0 to 11, 12: any */
 typedef struct {
     int phase;

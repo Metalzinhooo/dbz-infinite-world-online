@@ -5,8 +5,9 @@
 #ifndef TUNE_H
 #define TUNE_H
 #include <stdint.h>
-enum { T_BARS, T_ULT, T_ULT5, T_TWO, T_ONE, T_TEN, T_TIRES, T_REST, T_STRING, T_STRING_REST, T_RESETS, T_FORM, T_TRIPLE, T_CHAINED, T_N };
-#define TUNE_DEFAULTS {5, 1000, 1200, 500, 250, 600, 50, 20, 320, 100, 3, 50, 40, 60}
+enum { T_BARS, T_ULT, T_ULT5, T_TWO, T_ONE, T_TEN, T_TIRES, T_REST, T_STRING, T_STRING_REST, T_RESETS, T_FORM, T_TRIPLE, T_CHAINED, T_DROP, T_FLOOR, T_WALL, T_WHOLE, T_MIN1, T_MIN2, T_MIN3, T_CAP, T_KIBLOW, T_KIDMG, T_FATHIT, T_WORN, T_N };
+#define T_FIRST 14                                       /* what 2.0.1 sent: a server with no more than these is read too */
+#define TUNE_DEFAULTS {5, 1000, 1200, 500, 250, 600, 50, 20, 320, 100, 3, 50, 40, 60, 7, 35, 100, 2, 30, 40, 50, 1500, 75, 25, 60, 10}
 #define TUNE_CAPS 2048
 typedef struct { int16_t v[T_N]; uint8_t on[TUNE_CAPS / 8], off[TUNE_CAPS / 8]; } Tune;    /* a bit for each capsule's number */
 const Tune *np_tune(void);                               /* this match's, NULL: none */

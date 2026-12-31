@@ -562,6 +562,20 @@ typedef struct { float x, y, z, l, r, u, v, e, h; } Seen;
 static uint32_t s_rim = 0xFFB4DCFFu;                             /* (the colour of the light from behind) */
 static int s_edge_w = 3;                                   /* (how thick the line around him, then) */
 static int s_fine;                                       /* drawn with more care: the selection's large pictures */
+static int s_quick;                                      /* (one that moves: its texture smoothed with 4 points, not 16, for it to move evenly) */
+static uint32_t bilinear(const Tex *t, float u, float v, int face) {
+    u = u * t->w - .5f, v = v * t->h - .5f;
+    const int iu = (int)floorf(u), iv = (int)floorf(v); const float fu = u - iu, fv = v - iv;
+    float s[4] = {0}, all = 0;
+    for (int k = 0; k < 4; k++) {
+        const uint32_t c = t->px[((iv + (k >> 1)) & (t->h - 1)) * t->w + ((iu + (k & 1)) & (t->w - 1))];
+        const float w = (k & 1 ? fu : 1 - fu) * (k >> 1 ? fv : 1 - fv), a = face || c >> 24 >= 90 ? w : 0;
+        s[3] += w * (c >> 24), all += a;
+        for (int i = 0; i < 3; i++) s[i] += a * (c >> 8 * i & 255);
+    }
+    if (all < .05f) return 0;
+    return (uint32_t)(s[0] / all) | (uint32_t)(s[1] / all) << 8 | (uint32_t)(s[2] / all) << 16 | (uint32_t)s[3] << 24;
+}
 /* the texture made smooth, its lines kept: a Catmull-Rom curve over 4 x 4 points; the colour of a hole does not count */
 static uint32_t fine(const Tex *t, float u, float v, int face) {
     u = u * t->w - .5f, v = v * t->h - .5f; const int iu = (int)floorf(u), iv = (int)floorf(v); float wx[4], wy[4], s[4] = {0}, all = 0;
@@ -599,7 +613,7 @@ static void tri(const Seen *a, const Seen *b, const Seen *c, const Run *r, const
             if (z <= s_z[at]) continue;
             uint32_t q = 0xFFFFFFFFu;
             if (t) {
-                if (s_fine) q = fine(t, wa * a->u + wb * b->u + wc * c->u, wa * a->v + wb * b->v + wc * c->v, face || !r->both); else {      /* (only those have holes) */
+                if (s_fine) q = (s_quick ? bilinear : fine)(t, wa * a->u + wb * b->u + wc * c->u, wa * a->v + wb * b->v + wc * c->v, face || !r->both); else {      /* (only those have holes) */
                 const int tx = (int)floorf((wa * a->u + wb * b->u + wc * c->u) * (float)t->w) & (t->w - 1), ty = (int)floorf((wa * a->v + wb * b->v + wc * c->v) * (float)t->h) & (t->h - 1);
                 q = t->px[ty * t->w + tx]; }
                 if (r->both && !face && q >> 24 < 90) continue;
@@ -629,7 +643,7 @@ static void tri(const Seen *a, const Seen *b, const Seen *c, const Run *r, const
         }
     }
 }
-enum { BANDS = 4, BAND_ROWS = 32 };
+enum { BANDS = 6, BAND_ROWS = 24 };
 typedef struct { const Model *m; const uint8_t *face; int first, step; } Band;
 static void *band_draw(void *p) {
     const Band *b = p;
@@ -650,6 +664,50 @@ static void *band_draw(void *p) {
         }
         if (b->step == 1) break;
     }
+    return NULL;
+}
+/* the picture made half as large, with the line around him and his shadow: its rows shared among the threads too */
+typedef struct { uint32_t *out; float gx, gy, rx, ry, flash; int first, step; } Down;
+static void *down_rows(void *p) {
+    const Down *d_ = p;
+    const int WIDE = s_wide, HIGH = s_high;
+    const float gx = d_->gx, gy = d_->gy, rx = d_->rx, ry = d_->ry, flash = d_->flash;
+    uint32_t *out = d_->out;
+    for (int y = d_->first; y < HIGH / 2; y += d_->step)
+        for (int x = 0; x < WIDE / 2; x++) {
+            uint32_t sum[3] = {0, 0, 0}, n = 0;            /* (n: of 4 * 255) */
+            for (int q = 0; q < 4; q++) {
+                const int X = 2 * x + (q & 1), Y = 2 * y + (q >> 1), at = Y * WIDE + X;
+                const float z = s_z[at];
+                float far = z;                             /* the line around him, and between what is near and what is far */
+                const int d = s_fine ? s_edge_w : 1;
+                if (X >= d) far = fminf(far, s_z[at - d]);
+                if (X < WIDE - d) far = fminf(far, s_z[at + d]);
+                if (Y >= d) far = fminf(far, s_z[at - d * WIDE]);
+                if (Y < HIGH - d) far = fminf(far, s_z[at + d * WIDE]);
+                if (z < -1e8f) {
+                    n += s_a[at];
+                    for (int i = 0; s_a[at] && i < 3; i++) sum[i] += s_px[at] >> (8 * i) & 255;
+                    continue;
+                }
+                n += 255;
+                const uint32_t c = z - far > .45f ? 0x201418u : s_px[at];
+                for (int i = 0; i < 3; i++) sum[i] += c >> (8 * i) & 255;
+            }
+            const float ex = ((float)(2 * x) - gx) / rx, ey = ((float)(2 * y) - gy) / ry, e = 1 - ex * ex - ey * ey;
+            const uint32_t sh = e > 0 ? (uint32_t)(e * 170 > 120 ? 120 : e * 170) : 0;
+            uint32_t o = sh << 24;
+            if (n) {
+                const uint32_t al = n / 4 + (4 * 255 - n) * sh / (4 * 255);
+                o = al << 24;
+                for (int i = 0; i < 3; i++) {
+                    float v = (float)sum[i] * 255 / 4 / (float)al;
+                    v += (255 - v) * flash;
+                    o |= (uint32_t)(v > 255 ? 255 : v) << (8 * i);
+                }
+            }
+            out[y * (WIDE / 2) + x] = o;
+        }
     return NULL;
 }
 /* turn: once around is 1; near: 0 all of him, 1 from the belt up; flash: 0 to 1 */
@@ -706,41 +764,10 @@ static void draw(const Model *m, float turn, float near_, float flash, uint32_t 
     for (int i = 0; i < n; i++) if (on[i]) pthread_join(th[i], NULL);
     s_y0 = 0, s_y1 = 1 << 30;
     const float gx = WIDE / 2, gy = HIGH / 2 - (m->foot + .15f - mid) * k, rx = 3.4f * k, ry = rx * .24f;      /* the shadow he stands on */
-    for (int y = 0; y < HIGH / 2; y++)
-        for (int x = 0; x < WIDE / 2; x++) {
-            uint32_t sum[3] = {0, 0, 0}, n = 0;            /* (n: of 4 * 255) */
-            for (int q = 0; q < 4; q++) {
-                const int X = 2 * x + (q & 1), Y = 2 * y + (q >> 1), at = Y * WIDE + X;
-                const float z = s_z[at];
-                float far = z;                             /* the line around him, and between what is near and what is far */
-                const int d = s_fine ? s_edge_w : 1;
-                if (X >= d) far = fminf(far, s_z[at - d]);
-                if (X < WIDE - d) far = fminf(far, s_z[at + d]);
-                if (Y >= d) far = fminf(far, s_z[at - d * WIDE]);
-                if (Y < HIGH - d) far = fminf(far, s_z[at + d * WIDE]);
-                if (z < -1e8f) {
-                    n += s_a[at];
-                    for (int i = 0; s_a[at] && i < 3; i++) sum[i] += s_px[at] >> (8 * i) & 255;
-                    continue;
-                }
-                n += 255;
-                const uint32_t c = z - far > .45f ? 0x201418u : s_px[at];
-                for (int i = 0; i < 3; i++) sum[i] += c >> (8 * i) & 255;
-            }
-            const float ex = ((float)(2 * x) - gx) / rx, ey = ((float)(2 * y) - gy) / ry, e = 1 - ex * ex - ey * ey;
-            const uint32_t sh = e > 0 ? (uint32_t)(e * 170 > 120 ? 120 : e * 170) : 0;
-            uint32_t o = sh << 24;
-            if (n) {
-                const uint32_t al = n / 4 + (4 * 255 - n) * sh / (4 * 255);
-                o = al << 24;
-                for (int i = 0; i < 3; i++) {
-                    float v = (float)sum[i] * 255 / 4 / (float)al;
-                    v += (255 - v) * flash;
-                    o |= (uint32_t)(v > 255 ? 255 : v) << (8 * i);
-                }
-            }
-            out[y * (WIDE / 2) + x] = o;
-        }
+    Down down[BANDS];
+    for (int i = 0; i < n; i++) down[i] = (Down){out, gx, gy, rx, ry, flash, i, n}, on[i] = i && !pthread_create(&th[i], NULL, down_rows, &down[i]);
+    for (int i = 0; i < n; i++) if (!on[i]) down_rows(&down[i]);
+    for (int i = 0; i < n; i++) if (on[i]) pthread_join(th[i], NULL);
 }
 
 /* ---- the thread */
@@ -964,7 +991,9 @@ static int large_draw(uint32_t t) {                    /* how many were asked fo
         if (!rig_pose(r, l.a.at < 0 ? fmodf((float)(t % 3600000u) * .06f, end) : l.a.at * (float)(r->frames - 1))) continue;
         r->m->foot = s_duel[i & 1].foot, r->m->top = s_duel[i & 1].top, r->m->wide = .01f;
         s_wide = l.w * 2, s_high = l.h * 2, s_fine = 1, s_close_who = l.a.chr, s_close = l.close, s_rim = l.rim, s_grown = i < 2 && l.close <= 0 ? s_size_at[i] = size_of(r->m->top - r->m->foot) : 0;
+        s_quick = l.a.at < 0;
         draw(r->m, l.turn, 0, 0, out);
+        s_quick = 0;
         s_wide = PREVIEW_W * 2, s_high = PREVIEW_H * 2, s_fine = 0, s_close = 0, s_grown = 0;
         pthread_mutex_lock(&s_pv_mx);
         if (!memcmp(&s_large[i].l, &l, sizeof l) && s_large[i].px) {

@@ -273,7 +273,8 @@ class Build:
         libs = [core.kit('win', 'lib', n) for n in ('libSDL3.dll.a', 'libEGL.lib', 'libGLESv2.lib')]
         rsp = self.new + '.rsp'
         with open(rsp, 'w', encoding='utf-8', newline='\n') as f:
-            for item in ['-o', self.new] + [o for _, o in self.jobs] + libs + ['-lwinmm', '-luser32', '-lgdi32', '-lws2_32', '-lwinhttp', '-lcrypt32',
+            icon = core.kit('src', 'thor', 'radar.res')      # (o icone do .exe do jogo)
+            for item in ['-o', self.new] + [o for _, o in self.jobs] + ([icon] if os.path.isfile(icon) else []) + libs + ['-lwinmm', '-luser32', '-lgdi32', '-lws2_32', '-lwinhttp', '-lcrypt32',
                                                                              '-Wl,--subsystem,windows', '-s']:
                 f.write('"%s"\n' % item.replace('\\', '/'))
         code, out = self.run([core.zig(), 'cc', '-target', 'x86_64-windows-gnu', '-mcpu=x86_64_v2',
@@ -527,7 +528,7 @@ class BuildSwitch(Build):
         nacp = os.path.join(tools, 'nacptool' + ('.exe' if os.name == 'nt' else ''))
         out = os.path.join(self.out, 'dbz-infinite-world-online.nro')
         nacp_out = os.path.join(core.home('obj', 'switch-' + GAME), 'game.nacp')
-        self.run([nacp, '--create', 'DBZ Infinite World Online', 'Metalzinhooo', '2.0', nacp_out])
+        self.run([nacp, '--create', 'DBZ Infinite World Online', 'Metalzinhooo', '2.0.2', nacp_out])
         cmd = [elf2nro, self.elf, out, '--nacp=' + nacp_out]
         icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'switch', 'icon.jpg')
         if not os.path.isfile(icon):

@@ -28,26 +28,26 @@ void F_0021ce60(CPU *restrict c, uint8_t *restrict m);
 void F_0022e9a0(CPU *restrict c, uint8_t *restrict m);
 void F_0022b270(CPU *restrict c, uint8_t *restrict m);
 
-#define KI_BLOW 75.f        /* ki to who takes a blow... */
-#define KI_PER_DAMAGE .25f  /* ...and for each point of its damage */
-#define FATIGUE_HIT .6f     /* of the fatigue that damage gives */
+static int16_t s_tv[T_N] = TUNE_DEFAULTS;
+#define KI_BLOW ((float)s_tv[T_KIBLOW])        /* ki to who takes a blow... */
+#define KI_PER_DAMAGE (s_tv[T_KIDMG] / 100.f)  /* ...and for each point of its damage */
+#define FATIGUE_HIT (s_tv[T_FATHIT] / 100.f)     /* of the fatigue that damage gives */
 #define FATIGUE_REST 10.f   /* times as fast as it goes away alone */
-#define WORN_BLOWS 10       /* so many taken while worn out, and no longer worn out */
-#define ULT_MOST 1500       /* (a bar and a half) */
+#define WORN_BLOWS s_tv[T_WORN]       /* so many taken while worn out, and no longer worn out */
+#define ULT_MOST s_tv[T_CAP]       /* (a bar and a half) */
 #define GLIDE 1.25f
 #ifdef IW_PC_DEBUG                  /* (the test build may ask for smaller ones, to see them work) */
 static int comp_try(const char *k, int no) { const char *e = getenv(k); return e ? atoi(e) : no; }
 #undef WORN_BLOWS
-#define WORN_BLOWS comp_try("IW_WORN", 10)
+#define WORN_BLOWS comp_try("IW_WORN", s_tv[T_WORN])
 #undef ULT_MOST
-#define ULT_MOST comp_try("IW_ULT", 1500)
+#define ULT_MOST comp_try("IW_ULT", s_tv[T_CAP])
 #endif
 /* The specials and the ultimates, in a tournament's rules. In the disc one ultimate takes 1100 and another 2300, a special of one bar as
  * much as one of two, and each tires who takes it with half of its damage, up to all that there is to tire. Here an ultimate or a
  * special takes by the bars it uses, whoever does it and in whatever form, shared among its blows; they tire half as much, and all
  * fatigue goes away slowly. A step of the game's (0x40 bytes): + 8 its marks, + 0x12 its ki, + 0x16 its capsule, the level 1's. */
 /* the numbers of the fight: a tournament's, or the server's (tune.h), taken anew as each fight begins */
-static int16_t s_tv[T_N] = TUNE_DEFAULTS;
 #define ULT_TAKES s_tv[T_ULT]
 #define ULT_FIVE s_tv[T_ULT5]                 /* the ones of five bars */
 #define TWO_BARS s_tv[T_TWO]
@@ -61,10 +61,14 @@ static int16_t s_tv[T_N] = TUNE_DEFAULTS;
 #define TRIPLE s_tv[T_TRIPLE]                 /* in a hundred */
 #define CHAINED s_tv[T_CHAINED]
 static struct { int cap, takes, blows, done, least, pct; } s_sp[2];
-/* Street Fighter 6's scaling: the first two hits of a combo are whole, then 80, 70, 60... down to 10 in a hundred. A super is scaled
+/* A combo's scaling, after Street Fighter 6's but gentler (it left long combos with next to nothing): the first two hits are whole, then
+ * each takes DROP less in a hundred, down to FLOOR (the server's, tune.h). A super is scaled
  * once, as a whole, by the hits before it, and never under 30 (one bar), 40 (two) or 50 (more) in a hundred. */
-static int combo_pct(int hit) { return hit <= 2 ? 100 : hit >= 10 ? 10 : 100 - 10 * (hit - 1); }
-#define WALL_TAKES 50                          /* of what the wall takes in the disc, in a hundred */
+static int combo_pct(int hit) {
+    const int p = 100 - s_tv[T_DROP] * (hit - 1);
+    return hit <= s_tv[T_WHOLE] ? 100 : p > s_tv[T_FLOOR] ? p : s_tv[T_FLOOR];
+}
+#define WALL_TAKES s_tv[T_WALL]                /* a throw out of the arena (the boundary, 0x6020; the disc's 100): always this, with no attack nor combo in it */
 static int s_in_special;
 static int16_t half(const uint8_t *m, uint32_t a) { int16_t n; memcpy(&n, m + at(a), 2); return n; }
 /* the Kamehameha of either Goku and Vegeta's Galick Gun as a Super Saiyan 4: the same capsule's, another step */
@@ -102,7 +106,7 @@ static void special_begin(const uint8_t *m, int side, uint32_t who, uint32_t ste
     rt_log("BAL begins: cap %d ki %d act %x, has %.0f", cap, ki, half(m, step + 0x18u), num(m, who + 0x185cu));
 #endif
     s_sp[side].cap = cap, s_sp[side].done = 0, s_sp[side].blows = blows_of(cap);
-    s_sp[side].least = ki > 2000 ? 50 : ki >= 2000 ? 40 : 30;
+    s_sp[side].least = ki > 2000 ? s_tv[T_MIN3] : ki >= 2000 ? s_tv[T_MIN2] : s_tv[T_MIN1];
     s_sp[side].takes = ult ? ki >= 5000 ? ULT_FIVE : ULT_TAKES : ten_times(m, step) ? TEN_TIMES : ki >= 2000 ? TWO_BARS : ki > 0 ? ONE_BAR : 0;
 }
 static int s_chase[2], s_ult_live[2], s_ult_done[2], s_worn[2], s_full_blow, s_in_damage;
@@ -341,7 +345,7 @@ static void plain_damage(CPU *restrict c, uint8_t *restrict m) {
     }
     if (s_champ && n > 0 && !(marks & 0x19080u)) {                       /* (not guarded, no special's) */
         const int32_t had_n = (int32_t)c->r[5].w[0];
-        if (marks == 0x6020u) c->r[5].sd[0] = had_n * WALL_TAKES / 100;   /* the wall */
+        if (marks == 0x6020u) c->r[5].sd[0] = WALL_TAKES;                  /* the wall */
         else {
             c->r[5].sd[0] = (had_n * combo_pct((int32_t)word(m, who + 0x1aacu) + 1) + 50) / 100;
             c->r[6].sd[0] = (int32_t)(marks | 0x40u);                    /* (the game's own loss with the combo: none) */
@@ -351,6 +355,7 @@ static void plain_damage(CPU *restrict c, uint8_t *restrict m) {
     const int side = side_of(m, who), foe = side ^ 1, ult = s_ult_live[foe], chase = s_chase[foe] && (marks & 8u), whole = marks == 0x6020u || s_full_blow || chase;
     const float had = num(m, who + 0x1850u);
     if (whole) c->r[6].sd[0] = (int32_t)(marks | 0x40u);                /* 0x40: the combo does not make it small */
+    if (s_champ && marks == 0x6020u) c->r[6].sd[0] = (int32_t)((marks & ~3u) | 0x840u);      /* (the wall's own, nothing in it) */
     if (ult) {                                                          /* its own damage, with no attack nor combo in it */
         const int32_t left = ULT_MOST - s_ult_done[foe];
         c->r[5].sd[0] = left <= 0 ? 0 : n < left ? n : left;

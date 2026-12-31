@@ -7,6 +7,7 @@ typedef struct { short first, shop; unsigned char levels, kind, ki; const char *
 const Caps *caps_of(int first);                   /* NULL: none */
 int caps_again(int first);                        /* it brings him back to life: locked in a ranked match (balance.c) */
 int caps_first(int shop);                         /* a capsule's number in the shop, at any level -> its first; 0 none */
+void caps_give_all(void);                         /* (ux.c, outside fights) */
 int caps_level(const Caps *c);                    /* the highest one the player has, 0 none */
 int caps_list(int chr, int slot, const Caps **out, int max);      /* what may go there */
 int preset_get(int n, int chr, int set[PRE_SLOTS]);               /* 0: not touched, his own as the game has them */

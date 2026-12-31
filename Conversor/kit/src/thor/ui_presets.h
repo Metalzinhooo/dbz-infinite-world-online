@@ -44,7 +44,9 @@ static void pre_strip(int x, int y, int w, const int set[PRE_SLOTS], int ranked)
     }
 }
 
-static struct { int n, chr, slot, top, known; } s_pre;
+#include "select.h"
+static struct { int n, chr, slot, top, known, sel; } s_pre;      /* sel: opened over the selection, for the one chosen there */
+static volatile int s_ask_sel;
 static int on_presets(void) { return s_page == UI_PROFILE && s_tab == 2; }
 static int pre_back(void) {                              /* from the list to its slot */
     if (!on_presets() || s_focus < 100) return 0;
@@ -61,10 +63,10 @@ static void presets(void) {
     wardrobe_of(s_pre.chr, own, &skin);
     figure(s_pre.chr, skin, 0, X0, TOP, AW, 486);
     {
-        const int y = TOP + 486 - ROW_H, r = hot(70, X0, y, AW, ROW_H, W_VALUE), f = r & W_FOCUS;
+        const int y = TOP + 486 - ROW_H, r = s_pre.sel ? 0 : hot(70, X0, y, AW, ROW_H, W_VALUE), f = r & W_FOCUS;
         box(X0, y, AW, ROW_H, 7, f ? RGB(58, 84, 126) : C_VALUE, f ? RGB(44, 66, 104) : C_VALUE, 255, 0, 0);
         if (f) lit(X0, y, AW, ROW_H, 7);
-        arrow(X0 + 22, (float)y + 23, 9, 0, f ? C_GOLD : C_SOFT), arrow(X0 + AW - 22, (float)y + 23, 9, 1, f ? C_GOLD : C_SOFT);
+        if (!s_pre.sel) arrow(X0 + 22, (float)y + 23, 9, 0, f ? C_GOLD : C_SOFT), arrow(X0 + AW - 22, (float)y + 23, 9, 1, f ? C_GOLD : C_SOFT);
         text(X0 + AW / 2, (float)y + 23, om_fighter(s_pre.chr), 18, C_WHITE, MID, AW - 80);
         const int by = r & W_LEFT ? -1 : r & W_RIGHT ? 1 : r & W_PRESS ? s_mx_x > 0 && s_mx_x < X0 + AW / 2 ? -1 : 1 : 0;
         if (by) s_pre.chr = (s_pre.chr + by + 42) % 42, s_pre.top = 0;

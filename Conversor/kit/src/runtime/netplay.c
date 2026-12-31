@@ -351,9 +351,12 @@ static void tune_read(const char *p) {
     if (*p == ' ') {
         Tune t;
         memset(&t, 0, sizeof t);
+        static const int16_t first[T_N] = TUNE_DEFAULTS;
+        memcpy(t.v, first, sizeof first);
         for (int i = 0; i < T_N; i++, p = end + (*end == ',')) {
-            t.v[i] = (int16_t)strtol(p, &end, 10);
-            if (end == p) return;
+            const long v = strtol(p, &end, 10);
+            if (end == p) { if (i < T_FIRST) return; break; }
+            t.v[i] = (int16_t)v;
         }
         s_srv_tune.t = t, s_srv_tune.mark = TUNE_MARK;
         return;

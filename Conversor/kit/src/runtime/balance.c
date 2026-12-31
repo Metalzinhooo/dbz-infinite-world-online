@@ -2,9 +2,9 @@
  *
  * - The Aura Burst (L2): the disc's, the new one or none (burst.h).
  * - A match online between two games that know them: a tournament's rules, ranked or not (comp.h); offline, in training and versus too.
- * - A match online, of any kind: five health bars for both, whatever was set, and no health capsules (the green ones 108
- *   to 112, + 500 to + 4000). With those rules, none of the six is left but the transformations (300 to 452: 0x234bc0 takes
- *   them from these same six to a fighter's 0x2050; the attacks are elsewhere, its 0xba8). With a game that does not know the tournament's rules,
+ * - A match online, of any kind: five health bars for both, whatever was set. Every capsule goes in but the ones the server
+ *   forbids (tune.h) and, ranked, the two that bring him back (the transformations are 300 to 452: 0x234bc0 takes them
+ *   from these same six to a fighter's 0x2050; the attacks are elsewhere, its 0xba8). With a game that does not know the tournament's rules,
  *   only the yellow ones are out of a ranked one (kind 1 in the game's table: potions and the like), as before them. A fight's set-up has each player's health, its most, and six capsules (+ 0x10 + 0x50 * player: + 0x28, + 0x2c,
  *   + 0x3a); 0x20f000 goes over them once before the capsules count (0x22a670) and the fighters are made: there it is
  *   all put right, in both games and in who watches.
@@ -76,8 +76,8 @@ void hle_fight_capsules(CPU *restrict c, uint8_t *restrict m) {
             int16_t id, none = -1;
             memcpy(&id, p + 0x3a + 2 * i, 2);
             const int strict = np_comp() && !nr_get(own, NR_CAPS), out = (form(id) && nr_get(own, NR_FORMS)) || (again(id) && nr_get(own, NR_SHIPS));
-            const int let = tune && tune_has(tune->on, id), shut = tune && tune_has(tune->off, id);
-            int y = (strict || np_is_ranked()) && yellow(m, id), g = !nr_get(own, NR_CAPS) && health_up(id) && !let, o = out || (shut && id > 0) || (strict && id > 0 && !let && !y && !g && !form(id) && !(np_again() && again(id)));
+            const int shut = tune && tune_has(tune->off, id);      /* (all goes in but what the server forbids) */
+            int y = (strict || np_is_ranked()) && yellow(m, id), g = !nr_get(own, NR_CAPS) && health_up(id) && shut, o = out || (shut && id > 0 && !g) || (strict && !y && again(id) && !np_again());
             if (y || g || o) memcpy(p + 0x3a + 2 * i, &none, 2);
             yellows += y, greens += g, others += o, forms += form(id) && !out;
         }
