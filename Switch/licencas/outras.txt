@@ -1,0 +1,11 @@
+libnx - Copyright (c) libnx Authors - ISC
+Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted,
+provided that the above copyright notice and this permission notice appear in all copies.
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE.
+
+SDL2 - Copyright (C) Sam Lantinga - zlib license (https://libsdl.org/license.php)
+Mesa (EGL, GLESv2, glapi) - Copyright (C) Brian Paul and Mesa authors - MIT (https://docs.mesa3d.org/license.html)
+libdrm_nouveau - Copyright (c) nouveau authors - MIT
+newlib - BSD-style licenses (https://sourceware.org/newlib/)
+libstdc++ e libgcc - GPL-3.0 com a GCC Runtime Library Exception
+Fonte Nunito - Copyright The Nunito Project Authors - SIL Open Font License 1.1 (https://openfontlicense.org)

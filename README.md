@@ -2,12 +2,12 @@
 
 # DBZ Infinite World Online
 
-**Dragon Ball Z: Infinite World com modo online nativo, no PC e no Android.**
+**Dragon Ball Z: Infinite World com modo online nativo, no PC, no Android e no Nintendo Switch.**
 
 [![Versão](https://img.shields.io/github/v/release/Metalzinhooo/dbz-infinite-world-online?label=vers%C3%A3o&color=f29230)](https://github.com/Metalzinhooo/dbz-infinite-world-online/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Metalzinhooo/dbz-infinite-world-online/total?label=downloads&color=5638b0)](https://github.com/Metalzinhooo/dbz-infinite-world-online/releases)
 [![Licença](https://img.shields.io/badge/licen%C3%A7a-AGPL--3.0-2c62d8)](LICENSE)
-![Plataformas](https://img.shields.io/badge/plataformas-Windows%20%7C%20Android-3c3c4a)
+![Plataformas](https://img.shields.io/badge/plataformas-Windows%20%7C%20Android%20%7C%20Switch-3c3c4a)
 
 [**Baixar a versão mais nova**](https://github.com/Metalzinhooo/dbz-infinite-world-online/releases/latest) · [Novidades](https://github.com/Metalzinhooo/dbz-infinite-world-online/releases) · [Guia do online](ONLINE.md) · [Créditos](CREDITOS.md)
 
@@ -35,7 +35,7 @@ menu principal, com contas, partidas ranqueadas, lobbies, loja e save na nuvem.
 | 🏆 **Ranqueada** | 5 lutas de colocação, 13 patentes, temporadas, ranking e perfil. |
 | 🛒 **Loja e recompensas** | Zeni a cada luta, presente diário, objetivos e códigos de resgate. |
 | 👕 **Skins, auras e magias** | Cinco pacotes de skins para os 42 lutadores, auras e cores de magia, com prévia em 3D na loja. |
-| 📱 **PC e Android** | As duas versões jogam juntas, com a mesma conta. |
+| 📱 **PC, Android e Switch** | A mesma conta vale nos três. A versão de Switch é nova e está em teste. |
 | 🖱️ **Mouse, teclado e controle** | Mouse em todos os menus, botões trocáveis e suporte a gamepad. |
 | 🗣️ **Seis idiomas** | Português, inglês, espanhol, francês, alemão e italiano. |
 
@@ -89,6 +89,10 @@ menu principal, com contas, partidas ranqueadas, lobbies, loja e save na nuvem.
 - Cerca de 1,5 GB livres, além da `.iso`
 - A sua `.iso` do jogo (USA, SLUS-21842)
 
+**Nintendo Switch** (em teste)
+- Console com o menu homebrew
+- A sua `.iso` do jogo (USA, SLUS-21842)
+
 ## Instalação
 
 ### No PC
@@ -110,6 +114,13 @@ Prefere usar o PC? O launcher também tem o botão **Gerar .apk**. O Android nã
 Quando sai uma versão nova, o jogo e o instalador avisam: toque em **Atualizar agora** e confirme quando o Android perguntar. O jogo é feito de novo sozinho.
 
 O app tem launcher próprio, opções de vídeo e um editor para mover, aumentar ou esconder os botões da tela. Controle bluetooth também funciona.
+
+### No Nintendo Switch (em teste)
+1. Baixe `DBZ-Infinite-World-Online-vX-switch.nro` e copie para a pasta `switch/DBLauncher` do cartão, junto com a sua `.iso`.
+2. Abra o menu homebrew segurando **R** em cima de um jogo e escolha o **DBLauncher**.
+3. Aperte **A** para montar o jogo. A primeira vez leva cerca de 4 horas: deixe o console na tomada.
+
+Quando sai uma versão nova, aperte **Y** para atualizar o launcher e depois **A** para atualizar o jogo. Os saves continuam. O código está em [Switch](Switch).
 
 > Os programas não são assinados, então o Windows pode mostrar um aviso na primeira vez.
 

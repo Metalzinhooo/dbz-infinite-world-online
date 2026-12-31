@@ -8,6 +8,8 @@ salas e launcher):
   (`DBZ Converter.exe`, com o código-fonte lá) e o port em que este se baseia.
 - Instalador para Android: segue o conversor para Android do mesmo projeto e leva o [Python](https://www.python.org) (licença PSF) e o compilador
   [Zig](https://ziglang.org) (licença MIT), com os textos das licenças dentro do pacote.
+- Launcher para Nintendo Switch: leva Python, LLVM (clang e lld), libnx, SDL2, Mesa, FreeType, libpng, zlib e bzip2, com os
+  textos em [Switch/licencas](Switch/licencas).
 - Demais componentes e licenças: [THIRD_PARTY.md](Conversor/kit/src/THIRD_PARTY.md).
 
 Projeto de fãs, sem ligação com os donos de Dragon Ball ou do jogo, e sem fins lucrativos.
