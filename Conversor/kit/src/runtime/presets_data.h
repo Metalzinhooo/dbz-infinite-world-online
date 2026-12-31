@@ -1,7 +1,7 @@
 /* The capsules a fighter may take in his three presets, as the disc has them: generated (_ferramentas/selecao/presets_dados/gera.py) from the
    game's tables (0x473b40, 0x472014, 0x46f880) and from the pictures of their names. first: its number at level 1; shop: the
    shop's at level 1; kind: 0 a green one, 1 an ultimate, 2 a power, 3 the transformations; ki: the bars it uses
-   (935, 977, 980 and 1144 take 5 here and 4 in the disc: comp.h, dearer) */
+   (935, 977, 980, 1067 and 1144 take 5 here and 4 in the disc: comp.h, dearer) */
 static const Caps k_caps[] = {
     {1, 700, 5, 0, 0, "Unlimited Power!", "Blows hit harder"},
     {6, 705, 5, 0, 0, "Unlimited Ki!", "Ki attacks hit harder"},
@@ -190,7 +190,7 @@ static const Caps k_caps[] = {
     {1058, 547, 3, 1, 4, "Full Power Consecutive Ki Blast", NULL},
     {1061, 550, 3, 1, 4, "Saiyan Spirit", NULL},
     {1064, 553, 3, 1, 5, "Gigantic Meteor", NULL},
-    {1067, 556, 3, 1, 4, "Gigantic Slam", NULL},
+    {1067, 556, 3, 1, 5, "Gigantic Slam", NULL},
     {1070, 559, 3, 1, 5, "Minus Energy Power Ball", NULL},
     {1073, 562, 3, 1, 4, "Self-Destruct", NULL},
     {1088, 577, 3, 1, 5, "Shocking Death Ball", NULL},

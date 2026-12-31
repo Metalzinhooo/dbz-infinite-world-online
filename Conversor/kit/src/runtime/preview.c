@@ -570,6 +570,8 @@ static uint32_t fine(const Tex *t, float u, float v, int face) {
     uint32_t o = 0; if (all < .05f) return 0; for (int k = 0; k < 4; k++) { float x = k < 3 ? s[k] / all : s[3]; x = x < 0 ? 0 : x > 255 ? 255 : x; o |= (uint32_t)x << 8 * k; } return o;
 }
 static Seen *s_seen; static int s_nseen;
+/* the rows this thread draws: the large pictures are shared among several (draw) */
+static __thread int s_y0, s_y1 = 1 << 30;
 static int mix_of(const Tex *t);                    /* (portrait.h) a face's picture: its alpha says what keeps its own colour, the eyes' white and iris, and is no hole */
 static void tri(const Seen *a, const Seen *b, const Seen *c, const Run *r, const Tex *t, int face) {
     const int WIDE = s_wide, HIGH = s_high;
@@ -581,6 +583,8 @@ static void tri(const Seen *a, const Seen *b, const Seen *c, const Run *r, const
     if (y0 < 0) y0 = 0;
     if (x1 >= WIDE) x1 = WIDE - 1;
     if (y1 >= HIGH) y1 = HIGH - 1;
+    if (y0 < s_y0) y0 = s_y0;
+    if (y1 >= s_y1) y1 = s_y1 - 1;
     const float k = 1 / A, ax = (b->y - c->y) * k, bx = (c->y - a->y) * k;
     for (int y = y0; y <= y1; y++) {
         const float fy = (float)y;
@@ -625,6 +629,29 @@ static void tri(const Seen *a, const Seen *b, const Seen *c, const Run *r, const
         }
     }
 }
+enum { BANDS = 4, BAND_ROWS = 32 };
+typedef struct { const Model *m; const uint8_t *face; int first, step; } Band;
+static void *band_draw(void *p) {
+    const Band *b = p;
+    const Model *m = b->m;
+    for (int top = b->first * BAND_ROWS; top < s_high; top += b->step * BAND_ROWS) {
+        s_y0 = top, s_y1 = b->step > 1 ? top + BAND_ROWS : 1 << 30;
+        for (int i = 0; i < 2 * m->nr; i++) {              /* (glass after all that is not) */
+            const Run *r = &m->r[i % m->nr];
+            if (!r->glass != (i < m->nr)) continue;
+            const Tex *t = r->tex >= 0 ? &m->tex[r->tex] : NULL;
+            const int face = b->face[i % m->nr];
+            for (int j = 0; j + 2 < r->n; j += r->list ? 3 : 1) {
+                const Seen *v = &s_seen[r->first + j];
+                const float A = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y);
+                if (!r->both && (!r->list && j & 1 ? A < 0 : A > 0)) continue;                             /* its back */
+                tri(v, v + 1, v + 2, r, t, face);
+            }
+        }
+        if (b->step == 1) break;
+    }
+    return NULL;
+}
 /* turn: once around is 1; near: 0 all of him, 1 from the belt up; flash: 0 to 1 */
 static float s_grown;                                    /* (the selection's: how large among the others, 0 all alike) */
 static int s_close_who; static float s_close;                             /* (the VS screen: his face alone, very near) */
@@ -663,18 +690,21 @@ static void draw(const Model *m, float turn, float near_, float flash, uint32_t 
     mix_of(NULL);
     memset(s_px, 0, (size_t)(WIDE * HIGH) * 4), memset(s_a, 0, (size_t)(WIDE * HIGH));
     for (int i = 0; i < WIDE * HIGH; i++) s_z[i] = -1e9f;
-    for (int i = 0; i < 2 * m->nr; i++) {                  /* (glass after all that is not) */
-        const Run *r = &m->r[i % m->nr];
-        if (!r->glass != (i < m->nr)) continue;
-        const Tex *t = r->tex >= 0 ? &m->tex[r->tex] : NULL;
-        const int face = t && mix_of(t);
-        for (int j = 0; j + 2 < r->n; j += r->list ? 3 : 1) {
-            const Seen *v = &s_seen[r->first + j];
-            const float A = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y);
-            if (!r->both && (!r->list && j & 1 ? A < 0 : A > 0)) continue;                             /* its back */
-            tri(v, v + 1, v + 2, r, t, face);
-        }
+    static uint8_t *face; static int faces;
+    if (m->nr > faces) free(face), face = malloc((size_t)m->nr), faces = face ? m->nr : 0;
+    if (m->nr > faces) return;
+    for (int i = 0; i < m->nr; i++) face[i] = m->r[i].tex >= 0 && mix_of(&m->tex[m->r[i].tex]);
+    const int n = s_fine ? BANDS : 1;                      /* (a core is left for the game and one for the screen) */
+    Band band[BANDS];
+    pthread_t th[BANDS];
+    int on[BANDS];
+    for (int i = 0; i < n; i++) {                          /* short bands, each thread every n-th: the work is even */
+        band[i] = (Band){m, face, i, n};
+        on[i] = i && !pthread_create(&th[i], NULL, band_draw, &band[i]);
     }
+    for (int i = 0; i < n; i++) if (!on[i]) band_draw(&band[i]);
+    for (int i = 0; i < n; i++) if (on[i]) pthread_join(th[i], NULL);
+    s_y0 = 0, s_y1 = 1 << 30;
     const float gx = WIDE / 2, gy = HIGH / 2 - (m->foot + .15f - mid) * k, rx = 3.4f * k, ry = rx * .24f;      /* the shadow he stands on */
     for (int y = 0; y < HIGH / 2; y++)
         for (int x = 0; x < WIDE / 2; x++) {

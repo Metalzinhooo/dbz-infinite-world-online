@@ -79,7 +79,10 @@ void select_point(int at, int hit) { if (hit) s_hit = 1; s_point = at; }
 int select_sound(void) {
     return !select_on();                                   /* (what goes on behind: the port's screens have their own, sfx.h) */
 }
+static int s_free;                          /* the next fight was picked on our screen, offline */
+int select_free_fight(void) { return s_free; }
 static void phase(int p) {
+    if (p == SEL_VS && !s.v.online) s_free = 1;
     if (s.v.phase == p) return;
     rt_log("select: phase %d -> %d", s.v.phase, p);
     s.v.phase = p, s.v.since = ms(), s.v.serial++;
@@ -506,6 +509,7 @@ static uint32_t pad_step(uint32_t b, uint8_t st[4]) {
         else if (f == 0x2e3580) old.edit = n & 0x1FFFFFFu;
         else if (!memcmp(g_ram + (n & 0x1FFFFFFu), "CHARASEL", 8) && w(n + 0x30) >= 0x100000u) { const uint32_t a = w(n + 0x30); const int i = b1(a + 7) & 1; old.wheel[i] = a, old.fn[i] = f; }
     }
+    if (title) s_free = 0;
     if (netplay_active() || np_left() || title) { s.mode = -1; phase(SEL_NONE); return b; }
     if (duel) { s.v.train = 0, s.mode = b1(duel + 0x5b); phase(SEL_NONE); return b; }
     if (b1(0x5c0c90u) == 8 && (old.wheel[0] || old.wheel[1])) s.v.train = 1, s.mode = 0;      /* (the training's fighters: the same wheels) */

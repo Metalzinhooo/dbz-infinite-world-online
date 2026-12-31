@@ -27,7 +27,7 @@ NUMBERS = [
     ('especial_cansa', 'Cansaço dos especiais', 0, 200, 50, '%', '100% é o do jogo original.'),
     ('descanso', 'Velocidade do descanso', 1, 100, 20, 'vezes', 'Quão rápido a fadiga some.'),
     ('combo', 'Sequência com dano cheio até', 0, 3000, 320, 'de dano', 'Golpes normais: depois disso tiram só uma parte.'),
-    ('combo_resto', 'Dano depois do limite', 0, 100, 20, '%', ''),
+    ('combo_resto', 'Dano depois do limite', 0, 100, 100, '%', '100% = só a escala de combo do Street Fighter 6.'),
     ('resets', 'Resets por combo', 0, 20, 3, 'resets', 'O próximo arremessa o rival.'),
     ('forma', 'Força das transformações', 0, 200, 50, '%', '100% é a do jogo original.'),
     ('pikkon', 'Chute triplo do Pikkon', 0, 100, 40, '%', 'Quanto vale cada um dos três.'),

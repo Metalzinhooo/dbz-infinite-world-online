@@ -1,7 +1,7 @@
 /* The fight's rules that are ours, not the game's (config/hle.txt: each takes the place of a function of the game's).
  *
  * - The Aura Burst (L2): the disc's, the new one or none (burst.h).
- * - A match online between two games that know them: a tournament's rules, ranked or not (comp.h).
+ * - A match online between two games that know them: a tournament's rules, ranked or not (comp.h); offline, in training and versus too.
  * - A match online, of any kind: five health bars for both, whatever was set, and no health capsules (the green ones 108
  *   to 112, + 500 to + 4000). With those rules, none of the six is left but the transformations (300 to 452: 0x234bc0 takes
  *   them from these same six to a fighter's 0x2050; the attacks are elsewhere, its 0xba8). With a game that does not know the tournament's rules,
@@ -18,6 +18,8 @@
 #include <string.h>
 #include "netplay.h"
 #include "tune.h"
+
+int select_free_fight(void);              /* select.c: training and versus have the same damage as online */
 
 void F_00200e40(CPU *restrict c, uint8_t *restrict m);
 void F_0020f000(CPU *restrict c, uint8_t *restrict m);
@@ -52,7 +54,7 @@ void hle_fight_capsules(CPU *restrict c, uint8_t *restrict m) {
     burst_begin(m);
 #ifdef IW_ONLINE_MENU
     const uint32_t own = netplay_active() ? np_rules() : 0;
-    comp_begin(netplay_active() ? np_comp() && nr_get(own, NR_STYLE) ? 1 : np_comp() : getenv("IW_COMP") ? atoi(getenv("IW_COMP")) : 0);     /* (IW_COMP: to try them alone) */
+    comp_begin(netplay_active() ? np_comp() && nr_get(own, NR_STYLE) ? 1 : np_comp() : getenv("IW_COMP") ? atoi(getenv("IW_COMP")) : select_free_fight() ? 2 : 0);     /* (IW_COMP: to try them alone) */
     if (s_comp || s_champ) s_burst = BU_OFF;
 #endif
 #ifdef IW_ONLINE_MENU

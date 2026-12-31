@@ -60,7 +60,11 @@ static int16_t s_tv[T_N] = TUNE_DEFAULTS;
 #define RESETS s_tv[T_RESETS]
 #define TRIPLE s_tv[T_TRIPLE]                 /* in a hundred */
 #define CHAINED s_tv[T_CHAINED]
-static struct { int cap, takes, blows, done; } s_sp[2];
+static struct { int cap, takes, blows, done, least, pct; } s_sp[2];
+/* Street Fighter 6's scaling: the first two hits of a combo are whole, then 80, 70, 60... down to 10 in a hundred. A super is scaled
+ * once, as a whole, by the hits before it, and never under 30 (one bar), 40 (two) or 50 (more) in a hundred. */
+static int combo_pct(int hit) { return hit <= 2 ? 100 : hit >= 10 ? 10 : 100 - 10 * (hit - 1); }
+#define WALL_TAKES 50                          /* of what the wall takes in the disc, in a hundred */
 static int s_in_special;
 static int16_t half(const uint8_t *m, uint32_t a) { int16_t n; memcpy(&n, m + at(a), 2); return n; }
 /* the Kamehameha of either Goku and Vegeta's Galick Gun as a Super Saiyan 4: the same capsule's, another step */
@@ -77,7 +81,7 @@ static int blows_of(int cap) {
     for (size_t i = 0; i < sizeof k / sizeof *k; i++) if (k[i].cap == cap) return k[i].n;
     return 1;
 }
-/* four bars in the disc, five here, in any fight: Teen Gohan's Super Kamehameha, Goten's ultimate and Piccolo's two; and the 10x Kamehameha, of one,
+/* four bars in the disc, five here, in any fight: Teen Gohan's Super Kamehameha, Goten's ultimate, Broly's Gigantic Slam and Piccolo's two; and the 10x Kamehameha, of one,
  * only where it takes TEN_TIMES */
 static void dearer(uint8_t *m, uint32_t step) {
 #ifdef IW_ONLINE_MENU
@@ -87,7 +91,7 @@ static void dearer(uint8_t *m, uint32_t step) {
 #endif
     const int cap = half(m, step + 0x16u);
     const int ten = ten_times(m, step);
-    if (!ten && cap != 935 && cap != 1144 && cap != 977 && cap != 980) return;
+    if (!ten && cap != 935 && cap != 1067 && cap != 1144 && cap != 977 && cap != 980) return;
     const int16_t ki = half(m, step + 0x12u), was = ten ? 1000 : 4000, more = ten ? 2500 : 5000, now = (ten ? !s_champ : disc) ? was : more;
     if ((ki == was || ki == more) && ki != now) memcpy(m + at(step + 0x12u), &now, 2);
 }
@@ -98,6 +102,7 @@ static void special_begin(const uint8_t *m, int side, uint32_t who, uint32_t ste
     rt_log("BAL begins: cap %d ki %d act %x, has %.0f", cap, ki, half(m, step + 0x18u), num(m, who + 0x185cu));
 #endif
     s_sp[side].cap = cap, s_sp[side].done = 0, s_sp[side].blows = blows_of(cap);
+    s_sp[side].least = ki > 2000 ? 50 : ki >= 2000 ? 40 : 30;
     s_sp[side].takes = ult ? ki >= 5000 ? ULT_FIVE : ULT_TAKES : ten_times(m, step) ? TEN_TIMES : ki >= 2000 ? TWO_BARS : ki > 0 ? ONE_BAR : 0;
 }
 static int s_chase[2], s_ult_live[2], s_ult_done[2], s_worn[2], s_full_blow, s_in_damage;
@@ -282,7 +287,11 @@ static int special(CPU *restrict c, uint8_t *restrict m) {
     else {
         if (s_sp[side].done++ >= s_sp[side].blows) each = 1;
         else if (word(m, foe + 0xb8cu) == PIKKON && cap == 893 && (int32_t)word(m, who + 0x1aacu) > 0) each = each * CHAINED / 100;
-        c->r[5].sd[0] = each;
+        if (s_sp[side].done == 1) {
+            const int p = combo_pct((int32_t)word(m, who + 0x1aacu) + 1);
+            s_sp[side].pct = p > s_sp[side].least ? p : s_sp[side].least;
+        }
+        c->r[5].sd[0] = each > 1 ? each * s_sp[side].pct / 100 : each;
         c->r[6].sd[0] = (int32_t)((marks & ~3u) | 0x840u);                  /* (its own damage, with no attack nor combo in it) */
     }
 #ifdef IW_PC_DEBUG
@@ -329,6 +338,14 @@ static void plain_damage(CPU *restrict c, uint8_t *restrict m) {
     if (s_champ && n > 0 && (marks & 8u) && !(marks & 0x19080u)) {        /* (a blow, not guarded, no special's) */
         const uint32_t foe = word(m, who + 0x1384u);
         if (foe) c->r[5].sd[0] = string_damage(m, foe, side_of(m, foe), n);
+    }
+    if (s_champ && n > 0 && !(marks & 0x19080u)) {                       /* (not guarded, no special's) */
+        const int32_t had_n = (int32_t)c->r[5].w[0];
+        if (marks == 0x6020u) c->r[5].sd[0] = had_n * WALL_TAKES / 100;   /* the wall */
+        else {
+            c->r[5].sd[0] = (had_n * combo_pct((int32_t)word(m, who + 0x1aacu) + 1) + 50) / 100;
+            c->r[6].sd[0] = (int32_t)(marks | 0x40u);                    /* (the game's own loss with the combo: none) */
+        }
     }
     if (!s_comp || s_in_damage || n <= 0 || (marks & 0x80u)) { F_002353b0(c, m); return; }
     const int side = side_of(m, who), foe = side ^ 1, ult = s_ult_live[foe], chase = s_chase[foe] && (marks & 8u), whole = marks == 0x6020u || s_full_blow || chase;
