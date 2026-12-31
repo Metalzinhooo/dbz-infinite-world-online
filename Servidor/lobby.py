@@ -24,17 +24,18 @@ class Station:
 
 class Member:
     def __init__(self, player):
-        self.p, self.away, self.silenced = player, 0, False
+        self.p, self.away, self.silenced, self.training, self.face = player, 0, False, False, -1
 
 
 class Lobby:
-    def __init__(self, server, name, owner='', private=False, size=0, region='--', fixed=False, code=None):
+    def __init__(self, server, name, owner='', private=False, size=0, region='--', fixed=False, code=None, rules=0):
         c = server.cfg['lobby']
         self.s, self.name, self.owner, self.private, self.region, self.fixed = server, name, owner, private, region, fixed
         self.size = max(2, min(c['jogadores'], size or c['jogadores']))
         self.code = code or ''.join(secrets.choice(ALPHABET) for _ in range(5))
         self.members, self.kicked = {}, set()
-        self.stations = [Station(i + 1) for i in range(c['estacoes'])]
+        self.stations = [Station(i + 1) for i in range(min(c['estacoes'], max(1, self.size // 2)))]
+        self.rules = rules                                        # (regras.py: 0 as de campeonato)
         self.challenges = {}                                      # (de, para) -> (quando acaba, privado)
         self.chat = collections.deque(maxlen=30)
         self.dirty, self.sent = True, 0
@@ -52,6 +53,7 @@ class Lobby:
             if p.lobby:
                 p.lobby.leave(p)
             m = self.members[p.pid] = Member(p)
+            m.face = self.s.bank.last_fighter(p.pid)
         m.p, m.away, p.lobby, self.dirty = p, 0, self, True
         for at, pid, name, text in self.chat:
             if pid not in p.blocked:
@@ -88,6 +90,27 @@ class Lobby:
                 s.clear()
         self.dirty = True
 
+    # ---- as regras e quem entra
+    def set(self, private, rules):
+        """O dono muda; as lutas em curso acabam como comecaram."""
+        said = []
+        if private != self.private:
+            said.append('A SALA AGORA E %s.' % ('PRIVADA' if private else 'ABERTA A TODOS'))
+        if rules != self.rules:
+            said.append('AS REGRAS DA SALA MUDARAM.')
+        self.private, self.rules, self.dirty = private, rules, True
+        for s in self.stations:                                   # (quem ja estava com um jogo de antes nao luta com regras que ele nao tem)
+            if rules and not s.match:
+                for p in [p for p in s.seats + s.queue if not p.knows]:
+                    self.stand(p)
+                    p.send('NO OLD\n')
+        for text in said:
+            self.tell(text)
+
+    def tell(self, text):
+        for m in self.members.values():
+            m.p.send('CH %s|%s|%s|%s\n' % (time.strftime('%H:%M', time.gmtime()), '-', 'SERVIDOR', text))
+
     # ---- estacoes
     def sit(self, p, n, mode='D', private=False, max_wins=0):
         k = self.s.cfg['koth']
@@ -95,6 +118,8 @@ class Lobby:
             return 'BAD'
         if self.station_of(p) or p.occupied():
             return 'BUSY'
+        if self.rules and not p.knows:
+            return 'OLD'
         s = self.stations[n - 1]
         if not s.seats and not s.match:
             s.clear()
@@ -122,6 +147,8 @@ class Lobby:
             return 'GONE'
         if (p.pid, pid) in self.challenges:
             return 'TWICE'
+        if self.rules and not (p.knows and m.p.knows):
+            return 'OLD'
         if self.busy(p) or self.busy(m.p):
             return 'BUSY'
         if (pid, p.pid) in self.challenges:                       # (os dois se desafiaram)
@@ -151,8 +178,11 @@ class Lobby:
     def ended(self, m, left, reason):
         """A luta de uma estacao acabou."""
         s = m.where[1]
+        for p, c in zip(m.players, m.chars):
+            if p.pid in self.members and c >= 0:
+                self.members[p.pid].face = c
         s.match, self.dirty = None, True
-        winner = m.final[0] if m.final else None
+        winner = m.champion() if m.final else None
         if winner is None:                                        # (nao valeu: quem nao apareceu ou saiu, sai)
             s.seats = [p for i, p in enumerate(m.players) if i != left and reason != 'divergiu']
             s.streak = 0
@@ -198,8 +228,9 @@ class Lobby:
                 self.dirty = True
             if len(s.seats) == 2 and all(p.ready() for p in s.seats):
                 s.match = Match(self.s, 'K' if s.mode == 'K' else 'L', list(s.seats), self.s.delay_for(*s.seats), s.private or self.private,
-                                (self, s), self.name)
+                                (self, s), self.name, self.rules)
                 for i, p in enumerate(s.seats):
+                    self.members[p.pid].training = False
                     p.send('MATCH %s %s\n' % (s.match.mid, s.match.tokens[i]))
                 self.dirty = True
         if self.dirty and now - self.sent > .25 or now - self.sent > 15:
@@ -207,6 +238,17 @@ class Lobby:
             text = self.snapshot()
             for m in self.members.values():
                 m.p.send(text + self.pending(m.p.pid, now) + 'LE\n')
+
+    def preview(self):
+        """Quem esta aqui e quem luta, para quem olha a lista de salas."""
+        o = ['LSEE %s|%s|%d|%d|%x\n' % (self.code, self.name, len(self.members), self.size, self.rules)]
+        for s in self.stations:
+            if s.match and not s.private:
+                a, b = s.match.names()
+                c = [x if x >= 0 else self.members[p.pid].face if p.pid in self.members else -1 for x, p in zip(s.match.chars, s.match.players)]
+                o.append('F %s|%d|%s|%d\n' % (a, c[0], b, c[1]))
+        o += ['U %s|%d|%d\n' % (m.p.name, m.p.rank, m.p.level) for m in list(self.members.values())[:16]]
+        return ''.join(o) + 'END\n'
 
     def pending(self, pid, now):
         o = ''
@@ -218,11 +260,11 @@ class Lobby:
         return o
 
     def snapshot(self):
-        o = ['LB %s|%s|%s|%d|%d|%d|%s|1\n' % (self.code, self.name, self.owner or '-', len(self.members), self.size, self.private, self.region)]
+        o = ['LB %s|%s|%s|%d|%d|%d|%s|1|%x\n' % (self.code, self.name, self.owner or '-', len(self.members), self.size, self.private, self.region, self.rules)]
         for m in self.members.values():
             p = m.p
-            state = 1 if p.match else 4 if m.away else 2 if p.watching else 3 if self.station_of(p) else 0
-            o.append('U %s|%s|%d|%d|%d|%d|%d\n' % (p.pid, p.name, p.rank, p.level, state, m.silenced, getattr(p, 'ms', 0)))
+            state = 1 if p.match else 4 if m.away else 2 if p.watching else 5 if m.training else 3 if self.station_of(p) else 0
+            o.append('U %s|%s|%d|%d|%d|%d|%d|%d\n' % (p.pid, p.name, p.rank, p.level, state, m.silenced, getattr(p, 'ms', 0), m.face))
         for s in self.stations:
             g, n = s.match, [p.name for p in s.seats] + ['', '']
             watch = g and g.watchable(self)

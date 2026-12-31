@@ -11,7 +11,7 @@
 
 [**Baixar a versão mais nova**](https://github.com/Metalzinhooo/dbz-infinite-world-online/releases/latest) · [Novidades](https://github.com/Metalzinhooo/dbz-infinite-world-online/releases) · [Guia do online](ONLINE.md) · [Créditos](CREDITOS.md)
 
-<img src="docs/prints/v191-skins.jpg" width="800" alt="Skins refeitas na versão 1.9.1">
+<img src="docs/prints/v20-luta.jpg" width="800" alt="Seleção, tela de VS e luta na versão 2.0">
 
 </div>
 
@@ -30,7 +30,7 @@ menu principal, com contas, partidas ranqueadas, lobbies, loja e save na nuvem.
 
 | | |
 |---|---|
-| 🌐 **Online de verdade** | Partida ranqueada, partida rápida, salas, lobbies com chat, espectadores e replays. |
+| 🌐 **Online de verdade** | Partida ranqueada, partida rápida, salas com chat, convite de amigos, espectadores e replays com os comandos. |
 | ☁️ **Save na nuvem** | Entre com a sua conta e o save (inclusive o modo história) fica no servidor, em qualquer PC. |
 | 🏆 **Ranqueada** | 5 lutas de colocação, 13 patentes, temporadas, ranking e perfil. |
 | 🛒 **Loja e recompensas** | Zeni a cada luta, presente diário, objetivos e códigos de resgate. |
@@ -121,7 +121,7 @@ Na tela do Mestre Kame (onde ficavam New Game e Load Game) aparecem três opçõ
 - **Entrar** ou **Criar Conta**: o save fica no servidor e é baixado ao entrar. O jogo vai direto para o menu principal. No online, todos os lutadores e mapas estão liberados; no modo História e no Versus vale o seu progresso. No primeiro acesso, a conta recebe uma cópia do save do computador.
 - **Jogar Offline**: usa o save do computador, como no jogo original, sem o modo ONLINE.
 
-A senha tem de 8 a 24 caracteres. Não existe recuperação por e-mail: guarde a sua senha e não use a de outro site.
+A senha tem de 4 a 24 caracteres. Não existe recuperação por e-mail: guarde a sua senha e não use a de outro site.
 
 ### Modos online
 | Modo | O que faz |
@@ -137,10 +137,10 @@ A senha tem de 8 a 24 caracteres. Não existe recuperação por e-mail: guarde a
 
 ### Regras do online
 - Todos lutam com o mesmo progresso e todos os lutadores; o save não interfere.
-- As regras são as mesmas na ranqueada, na partida rápida, nas salas e nos lobbies: regras de campeonato.
-- Cinco barras de vida, sem itens nem cápsulas de equipamento. Golpes especiais e transformações continuam.
+- As regras são as mesmas na ranqueada, na partida rápida, nas salas e nos lobbies: regras do server.
+- Cinco barras de vida, sem itens nem cápsulas de equipamento. Golpes especiais e transformações continuam. As cápsulas de reviver só valem no casual.
 - Sem Aura Burst (L2) e sem o palco World Tournament.
-- Fora do online, o L2 é o original na História e pode ser Clássico, Novo ou Desligado no Versus e no treino (F1).
+- Fora do online, o L2 é o original na História e pode ser Clássico, Novo ou Desligado no Versus e no treino (nas Opções).
 - Não há pausa. Segurar START por 3 segundos desiste da luta.
 - Se a conexão cair, há 20 segundos para voltar à mesma luta.
 - A seleção do adversário fica escondida até a luta começar.
@@ -154,7 +154,6 @@ A senha tem de 8 a 24 caracteres. Não existe recuperação por e-mail: guarde a
 | Q / E | L1 / R1 |
 | U / O | L2 / R2 |
 | Enter / Backspace | START / SELECT |
-| F1 | Configurações |
 | F11 | Tela cheia |
 | Mouse | Clique escolhe, botão direito volta |
 

@@ -90,6 +90,7 @@ HLE(hle_scePadSetReqState) { (void)m; set_ret(c, 0); }
 
 /* int scePadRead(int port, int slot, unsigned char *rdata) */
 extern uint32_t intro_pad(uint32_t b);
+#include "select.h"
 HLE(hle_scePadRead) {
     (void)m;
     int port = (int)A0;
@@ -116,8 +117,15 @@ HLE(hle_scePadRead) {
         b = port == 0 ? plat_pad_buttons() : 0;   /* active high, PS2 bit order */
         if (port == 0) plat_pad_sticks(sticks);
         else memset(sticks, 0x80, 4);
-        if (!netplay_active() && !lab_on() && port == 0) b = trainhud_port0(b);
+        if (port == 0) b = select_pad(b, sticks);
+        if (port == 0 && trainhud_lent()) b &= 0x0900u, memset(sticks, 0x80, 4);      /* (the buttons are the dummy's: it is being recorded) */
         if (lab_on()) { int paused, run = fight_runs(&paused); if (run) b = lab_pad(port, !paused); }
+        if (port == 0) {                             /* (a rival came: out of the training) */
+            extern int om_train_out(void);
+            static uint32_t step;
+            int paused;
+            if (!om_train_out()) step = 0; else { const int run = fight_runs(&paused); b = trainhud_leave(run, step++), memset(sticks, 0x80, 4); }
+        }
         if (port == 0 && np_left()) {                /* the other player is gone: START, until the fight waits */
             int paused, run = fight_runs(&paused);
             if (rematch_up()) b = 0;                                      /* (rematch.c takes the way out) */

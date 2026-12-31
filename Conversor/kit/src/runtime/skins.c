@@ -91,13 +91,19 @@ void skin_wear(int side, int skin, int aura) {
     }
     s_aura[side] = aura > 0 && aura <= AURAS ? aura : 0;
 }
+#ifdef PREVIEW_TEST
+int skin_fx(void) { return !getenv("IW_NOFX"); }
+#else
+#include "config.h"
+int skin_fx(void) { return g_cfg[CF_SKINFX]; }
+#endif
 int skin_worn(int side) { from_env(); return s_worn[side & 1]; }
-int aura_worn(int side) { from_env(); return s_aura[side & 1]; }
+int aura_worn(int side) { from_env(); return !s_aura[side & 1] && s_worn[side & 1] == SKIN_OLYMPUS && skin_fx() ? AURA_INFERNO : s_aura[side & 1]; }
 void magic_wear(int side, int magic) {
     from_env();
     if (!s_env && side >= 0 && side <= 1) s_magic[side] = magic > 0 && magic <= MAGICS ? magic : 0;
 }
-int magic_worn(int side) { from_env(); return s_magic[side & 1]; }
+int magic_worn(int side) { from_env(); return !s_magic[side & 1] && s_worn[side & 1] == SKIN_OLYMPUS && skin_fx() ? MAGIC_CRIMSON : s_magic[side & 1]; }
 
 static uint32_t mix(uint32_t a, uint32_t b, float t);
 static float ab(float v);
@@ -141,7 +147,7 @@ static uint32_t variant(uint64_t hash, uint32_t v) {
         for (const Cloth *c = k_goku; hash && c->hash; c++) if (c->hash == hash) return v;
         return 0;
     }
-    if ((v & 7) >= RICH_FORM) return hash && (SK_WHO(v)) >= SK_DEMONS && demon_cloth((int)((SK_WHO(v)) - SK_DEMONS) % DEMONS, hash) ? v : 0;
+    if ((v & 7) >= RICH_FORM) return hash && (SK_WHO(v)) >= SK_DEMONS && (demon_cloth((int)((SK_WHO(v)) - SK_DEMONS) % DEMONS, hash) || (SK_WHO(v) >= SK_DEMONS + DEMONS * PACK_OLIMPO && SK_WHO(v) < SK_DEMONS + DEMONS * PACK_TOP && greek_more((int)(SK_WHO(v) - SK_DEMONS) % DEMONS, hash))) ? v : 0;
     if ((SK_WHO(v)) >= SK_DEMONS) return hash && demon_cloth(pack_look((int)(SK_WHO(v))) % DEMONS, hash) ? v : 0;
     if ((SK_WHO(v)) >= SKIN_RANGER && skin_chr((int)(SK_WHO(v))) != CHR_GOKU) return hash && wild_cloth((int)(SK_WHO(v)), hash) ? v : 0;
     for (const Cloth *c = k_goku; hash && c->hash; c++)
@@ -172,7 +178,7 @@ static void solids(const uint32_t *c, uint32_t *px, uint32_t w, uint32_t h);
 void skin_texture(uint64_t hash, uint32_t v, uint32_t *px, uint32_t w, uint32_t h) {
     v = sk_plain(v, &s_supreme);
     const uint32_t s = SK_WHO(v), form = (v & 7) < 6 ? v & 7 : 0, n = w * h;
-    if (s >= SK_DEMONS && s < SK_DEMONS + DEMONS * PACKS) {
+    if (s >= SK_DEMONS && s < SK_DEMONS + DEMONS * (PACK_TOP + 1)) {
         if ((v & 7) >= RICH_FORM) { if (!(v & SK_PALETTE)) simple_texture((int)s - SK_DEMONS, (v & 7) == RICH_FORM, hash, px, w, h); return; }
         if (v & SK_PALETTE) demon_palette(pack_look((int)s), (int)form, px, w, h);
         else demon_texture(pack_look((int)s), (int)form, hash, px, w, h);
@@ -230,13 +236,22 @@ static void *warm(void *arg) {
 int skin_large(uint32_t v, uint32_t **px, uint32_t *w, uint32_t *h) {
     v = sk_plain(v, &s_supreme);
     const uint32_t s = SK_WHO(v), form = (v & 7) < 6 ? v & 7 : 0;
-    if (v & SK_PALETTE && s >= SK_DEMONS + DEMONS * PACK_NATAL && s < SK_DEMONS + DEMONS * PACKS) {       /* (what is knitted and tied has fine lines) */
-        uint32_t *q = malloc(256 * 256 * 4);
+    if (v & SK_PALETTE && ((s >= SK_DEMONS + DEMONS * PACK_NATAL && s < SK_DEMONS + DEMONS * PACKS) || (s_supreme && s >= SK_DEMONS && (pack_look((int)s) == CYCLOPS || ep_drawn(pack_look((int)s)))))) {       /* (what is knitted and tied has fine lines) */
+        const int look = pack_look((int)s), once = s_supreme && (look == CYCLOPS || ep_drawn(look)), side = once ? FINE : 256;
+        uint32_t *q = malloc((size_t)side * side * 4);
         if (!q) return 0;
-        demon_palette(pack_look((int)s), (int)form, q, 256, 256);
-        for (int i = 0; i < 256 * 256; i++) q[i] |= 0xFF000000u;
+        if (once) {                             /* (painted once) */
+            static uint32_t *all[4];
+            uint32_t **at = &all[look == CYCLOPS ? 0 : look % DEMONS - 23], *done;
+            pthread_mutex_lock(&s_fine_mx);
+            done = *at;
+            if (!done && (done = *at = malloc((size_t)side * side * 4)) != NULL) demon_palette(look, (int)form, done, side, side);
+            if (done) memcpy(q, done, (size_t)side * side * 4);
+            pthread_mutex_unlock(&s_fine_mx);
+        } else demon_palette(look, (int)form, q, 256, 256);
+        for (int i = 0; i < side * side; i++) q[i] |= 0xFF000000u;
         free(*px);
-        *px = q, *w = *h = 256;
+        *px = q, *w = *h = side;
         return 1;
     }
     if (!(v & SK_PALETTE) || s < SKIN_DRIVER || s > SKINS || pack_of((int)s) >= 0) return 0;

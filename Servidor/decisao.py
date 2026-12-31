@@ -25,15 +25,18 @@ def outcome(a, b):
 
 
 class Vote:
-    def __init__(self, fight, left, cfg, now=time.monotonic):
-        """left: revanches que restam (-1: sem limite)"""
+    def __init__(self, fight, left, cfg, now=time.monotonic, more=False, keeps=-1, once=False):
+        """left: revanches que restam (-1: sem limite); more: o confronto nao acabou, e quem nao escolhe segue nele;
+        keeps: o lado que fica com o lutador (na ranqueada, quem venceu), -1 nenhum; once: so ha as saidas, e ninguem espera muito"""
+        self.more, self.keeps = more, keeps
         self.id, self.fight, self.left, self.cfg, self.now = secrets.randbits(32) | 1, fight & 255, left, cfg, now
         self.row, self.ok, self.open, self.seq = [0 if left else LOBBY] * 2, [False, False], [False, False], [0, 0]
         self.flow = None
-        self.end = now() + cfg['abrir_s'] + cfg['espera_s']       # (o prazo corre de vez quando os dois abriram o menu)
+        self.wait = min(cfg['espera_s'], 12) if more or once else cfg['espera_s']
+        self.end = now() + cfg['abrir_s'] + self.wait       # (o prazo corre de vez quando os dois abriram o menu)
 
-    def allowed(self, row):
-        return row in (LOBBY, MAIN) or (row in (REMATCH, CHANGE) and self.left != 0)
+    def allowed(self, row, side):
+        return row in (LOBBY, MAIN) or (row in (REMATCH, CHANGE) and self.left != 0 and (row != CHANGE or side != self.keeps))
 
     def hear(self, side, data):
         """Um pedido de um lado. True: mudou alguma coisa."""
@@ -45,11 +48,11 @@ class Vote:
         if not self.open[side]:
             self.open[side] = True
             if all(self.open):
-                self.end = min(self.end, self.now() + self.cfg['espera_s'])
+                self.end = min(self.end, self.now() + self.wait)
         if self.ok[side]:
             self.ok[side] = bool(ok)                              # (confirmado: so desfazer; a linha nao anda junto)
         else:
-            self.row[side], self.ok[side] = row, bool(ok) and self.allowed(row)
+            self.row[side], self.ok[side] = row, bool(ok) and self.allowed(row, side)
         if self.ok[side] and self.row[side] in (LOBBY, MAIN):     # (quem sai nao espera o prazo inteiro)
             self.end = min(self.end, self.now() + self.cfg['espera_saida_s'])
         return before != (self.row[side], self.ok[side], self.open[side])
@@ -60,13 +63,15 @@ class Vote:
     def due(self):
         """Os dois confirmaram, ou o prazo acabou: o destino. None: ainda nao."""
         if self.flow is None and (all(self.ok) or self.now() >= self.end):
-            self.flow = outcome(*self.choices())
+            self.flow = outcome(*[REMATCH if self.more and c == NONE else c for c in self.choices()])
         return self.flow
 
-    def board(self):
+    def board(self, side=0):
+        """O placar como um lado o recebe: nos 4 bits de baixo o que ele pode escolher; nos de cima, se for diferente, o outro."""
         left = NONE if self.left < 0 else min(self.left, 254)
+        mine, other = (sum(self.allowed(r, s) << r for r in range(4)) for s in (side, 1 - side))
         return BOARD.pack(self.id, self.fight, *self.row, self.ok[0] | self.ok[1] << 1, max(0, min(250, int(self.end - self.now() + .99))),
-                          left, sum(self.allowed(r) << r for r in range(4)), self.open[0] | self.open[1] << 1)
+                          left, mine | (other << 4 if other != mine else 0), self.open[0] | self.open[1] << 1)
 
     def decision(self, step):
         return DECIDE.pack(self.id, self.fight, self.flow, *self.choices(), step)

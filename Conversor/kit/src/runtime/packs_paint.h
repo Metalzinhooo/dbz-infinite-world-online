@@ -400,9 +400,13 @@ static const Fiend k_supreme[PACKS] = {
     [PACK_NATAL] = {{0, 0x58aaec, 0x2a50a4, 0xe0f0ff, 0xf6fbff, 0}, 0x98d6fa, 0xffffff, 0x5cbcff, 0xecffff, 0x4080dc}};
 /* and each legend's own */
 static const struct { uint8_t pack, who; Fiend f; } k_own[] = {
+    {PACK_TOP, 15, {{0x3a241e, 0x241614, 0x1a0e0c, 0x0a0706, 0x140c0a, 0x0c0808}, 0x2a1b18, 0x4e4034, 0xff1c00, 0xa89878, 0x400808}},
     {PACK_SPACE, 7, {{0, 0x24227a, 0xe8ecfa, 0x1a1840, 0xffcc4c, 0}, 0x262484, 0xffcc4c, 0x4cc0ff, 0xe8faff, 0xb02454}},
     {PACK_SPACE, 23, {{0, 0xf0eaff, 0x5a2aa8, 0x2a1c58, 0xffc860, 0}, 0xf0eaff, 0xffc860, 0xc050ff, 0xffe4ff, 0x5a2aa8}},
+    {PACK_TOP, 23, {{0, 0xf0eaff, 0x5a2aa8, 0x2a1c58, 0xffc860, 0}, 0xf0eaff, 0xffc860, 0xc050ff, 0xffe4ff, 0x5a2aa8}},      /* (what of Frieza is not Hades's) */
     {PACK_SPACE, 34, {{0, 0x2c3850, 0x4a5468, 0x1c2230, 0xff8a2a, 0}, 0x2e3c58, 0xff8a2a, 0xff5a1e, 0xffe29a, 0xb4261e}},
+    {PACK_TOP, 34, {{0, 0x1c161c, 0x5a1014, 0x100c10, 0xb07c34, 0}, 0x2c2630, 0x9c6c34, 0xff3a10, 0xd8a850, 0x7a0a12}},
+    {PACK_TOP, 20, {{0x98aa96, 0x3c423e, 0x4a3424, 0x4a3424, 0xf0e4c2, 0}, 0x76808e, 0xf0e4c2, 0x22d0a4, 0xf6f4ea, 0x85502c}},
     {PACK_DEMON, 0, {{0, 0x1c1a2c, 0x17152a, 0x1a1624, 0xd8dcec, 0}, 0x201e34, 0xd8dcec, 0x2e74ff, 0xa8f2ff, 0x2c349c}},
     {PACK_DEMON, 35, {{0, 0x5a1a24, 0x2a2024, 0x4a3428, 0xe8dcc0, 0}, 0x3a2c30, 0xe8dcc0, 0x2e74ff, 0xa8f2ff, 0x5e1824}},
     {PACK_DEMON, 40, {{0, 0x4c1c78, 0x241034, 0xa01c40, 0xf0e6ff, 0}, 0x501e80, 0xf0e6ff, 0x30a4ff, 0xc4f8ff, 0xa81e42}},
@@ -425,7 +429,7 @@ static const Fiend *fiend_of(int look, int form) {
     if (was == look * 8 + k + s_supreme * 0x10000) return &f;
     int best = -1;
     for (int i = 0; i < (int)(sizeof k_looks / sizeof *k_looks); i++)
-        if (k_looks[i].pack == pack && k_looks[i].who == who && k_looks[i].form <= k && (best < 0 || k_looks[i].form > k_looks[best].form)) best = i;
+        if (k_looks[i].pack == pack_row(pack) && k_looks[i].who == who && k_looks[i].form <= k && (best < 0 || k_looks[i].form > k_looks[best].form)) best = i;
     was = look * 8 + k + s_supreme * 0x10000;
     if (best < 0) return memset(&f, 0, sizeof f), &f;
     f = k_looks[best].f;
@@ -435,13 +439,18 @@ static const Fiend *fiend_of(int look, int form) {
         for (int i = D_TOP; i <= D_TRIM; i++) if (f.cloth[i]) f.cloth[i] = mix(f.cloth[i], f.web, more);
     }
     if (s_supreme) {                                       /* (and more light in it, form after form) */
-        const Fiend *s = &k_supreme[pack];
+        const Fiend *s = &k_supreme[pack_row(pack)];
         float own = .16f;
         for (int i = 0; i < (int)(sizeof k_own / sizeof *k_own); i++) if (k_own[i].pack == pack && k_own[i].who == who) s = &k_own[i].f, own = 0;
         const float up = .05f * (float)k;
         f.plate = mix(mix(s->plate, f.plate, own), s->light, up), f.bone = mix(s->bone, f.bone, own * .5f), f.fire = s->fire, f.light = s->light, f.web = mix(mix(s->web, f.web, own), s->fire, up);
         for (int i = D_TOP; i <= D_TRIM; i++) f.cloth[i] = mix(mix(s->cloth[i], f.cloth[i], f.cloth[i] ? own : 0), s->fire, i == D_TRIM ? 0 : up * .6f);
-        if (own <= 0) f.cloth[D_HAIR] = 0, f.cloth[D_SKIN] = 0;      /* (his own hair and skin: the clothes are what is new) */
+        if (pack == PACK_TOP && who == 20 && own <= 0) return f.cloth[D_SKIN] = s->cloth[D_SKIN], &f;      /* (the giant: his hands go with the rest of him) */
+        if (pack == PACK_TOP && epic_colours(who, k)) {
+            for (int i = D_TOP; i <= D_TRIM; i++) if (epic_cloth(who)) f.cloth[i] = epic_cloth(who);
+            return f.cloth[D_SKIN] = who == 35 && k > 0 ? 0x6484c4 : epic_skin(who), f.cloth[D_HAIR] = epic_hair(who, k), &f;
+        }
+        if (own <= 0 && !(pack == PACK_TOP && who == 15)) f.cloth[D_HAIR] = 0, f.cloth[D_SKIN] = 0;      /* (his own hair and skin: the clothes are what is new) */
         if (f.cloth[D_SKIN]) f.cloth[D_SKIN] = mix(f.cloth[D_SKIN], s->web, .45f);
     }
     return &f;
@@ -655,6 +664,10 @@ static uint32_t basalt_drawn(const uint32_t *c, int which, float x, float y) {
 }
 #define PI_ 3.14159265f
 #include "natal_paint.h"
+#define CY_PAINTER
+#include "ciclope_paint.h"
+#define EP_PAINTER
+#include "epicas_pintura.h"
 static uint32_t pack_drawn(int pack, const uint32_t *c, int which, float x, float y) {
     return pack == PACK_NATAL ? natal_drawn(c, which, x, y) : pack == PACK_DEMON ? demon_drawn(c, which, x, y) : pack == PACK_DESERT ? desert_drawn(c, which, x, y) : pack == PACK_CYBER ? cyber_drawn(c, which, x, y) : pack == PACK_DRUID ? druid_drawn(c, which, x, y) : pack == PACK_BASALT ? basalt_drawn(c, which, x, y) : drawn(c, which, x, y);
 }

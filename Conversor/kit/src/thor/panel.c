@@ -427,7 +427,8 @@ static Img *half(int file, int right, int red) {   /* red: the glow asked for */
     free(st); free(seen);
     return m;
 }
-static Img *portrait(int id, int red, int tall, int *cut) {   /* tall: how high on the screen; cut: at its inner edge */
+static Img *portrait(int id, int red, int tall, int *cut, const int *win) {      /* win: only this of the drawing whole (its middle, w, h) */
+      /* tall: how high on the screen; cut: at its inner edge */
     int file = id < 42 ? k_who[id].portrait : 1053;
     Img *a = half(file, 0, red), *b = half(file + 1, 1, red), *o = NULL;
     *cut = 0;
@@ -463,6 +464,12 @@ static Img *portrait(int id, int red, int tall, int *cut) {   /* tall: how high 
                 t.px[y * t.w + x] = (mix(u >> 24 ? u : v, v >> 24 ? v : u, (uint32_t)(k * 255)) & 0xFFFFFFu) | al << 24;
                 if (al > 250) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; }
             }
+        if (win) {
+            Img *w = art_crop(&t, win[0] - win[2] / 2, win[1] - win[3] / 2, win[2], win[3]);
+            o = w ? art_scale(w, win[2] * tall / win[3], tall, 0) : NULL;
+            art_free(w), free(t.px), art_free(a), art_free(b);
+            return o;
+        }
         int c = 0;
         int xc = red ? x0 + 4 : x1 - 4;   /* the inner side */
         for (int y = 0; y < t.h && xc >= 0 && xc < t.w; y++) c += t.px[y * t.w + xc] >> 24 > 250;
@@ -483,13 +490,15 @@ static Img *portrait(int id, int red, int tall, int *cut) {   /* tall: how high 
     return o;
 }
 /* (ui.c) a fighter's big drawing and face, its name's picture; free them with art_free */
-Img *panel_portrait(int id, int tall) { int cut; return s_art ? portrait(id, 0, tall, &cut) : NULL; }
+Img *panel_portrait(int id, int tall) { int cut; return s_art ? portrait(id, 0, tall, &cut, NULL) : NULL; }
+/* (ui.c) his face from that drawing, nearer: w x h, in the same place of it for all; red: the glow round it */
+Img *panel_bust(int id, int red, int w, int h) { int cut, win[4] = {204, 152, 188, 188 * h / w}; return s_art ? portrait(id, red, h, &cut, win) : NULL; }
 Img *panel_face(int id, float k) { return id >= 0 && id < 42 ? load_scaled(ART_CMN, 1088, -1, id, k, 0) : NULL; }
 static float soft(float v) { v = v < 0 ? 0 : v > 1 ? 1 : v; return v * v * (3 - 2 * v); }
 static void back_duel(int a, int b, int tall, uint32_t dark) {   /* player 1 at the left edge, player 2 at the right one */
     const int h = TAB_Y - 16;
     int cut[2];
-    Img *m[2] = {portrait(a, 0, tall, &cut[0]), portrait(b, 1, tall, &cut[1])};
+    Img *m[2] = {portrait(a, 0, tall, &cut[0], NULL), portrait(b, 1, tall, &cut[1], NULL)};
     for (int y = 0; y < h; y++)
         for (int x = 0; x < PANEL_W; x++) {
             float at = (float)x - 620 - 0.2f * (float)(h / 2 - y), far = fabsf(at);   /* from the line between them, leaning */

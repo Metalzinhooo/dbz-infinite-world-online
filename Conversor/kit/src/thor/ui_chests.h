@@ -3,9 +3,9 @@
    only shown. (only ui.c includes it, before the shop) */
 #include "chest_art.h"
 uint8_t *ux_png_decode(const unsigned char *png, int n, int *w, int *h);     /* runtime/bars.c */
-enum { CHESTS = 12, PRIZES = 180, GRID = 15, STRIP_ = 46, STOP = 40 };
+enum { CHESTS = 24, SHELF = 8, PRIZES = 180, GRID = 8, STRIP_ = 46, STOP = 40 };
 typedef struct { uint8_t rarity, own; uint16_t num; uint8_t chr; char kind; } Prize;          /* chr: whose, of a pack's; 255: not one fighter's; kind S, A, M, Y a key, Z that much Zeni */
-typedef struct { char id[12], cat[16], name[32], key[12]; int price, opened, epic, legend, n, have, keys, key_price, event, way, odds[4], every; uint32_t free_at; Prize p[PRIZES]; } Chest;      /* (key_price -1: not sold; event: how long its event still lasts; way: 1 the key is an event's, 2 it is the Discord's Dragon Balls'; odds: its own, if it has them; every: the seconds between two free ones, 0: it is not a free chest; free_at: when the next is) */
+typedef struct { char id[12], cat[16], name[32], key[12]; int price, opened, epic, legend, n, have, fresh, keys, key_price, event, way, odds[4], every; uint32_t free_at; Prize p[PRIZES]; } Chest;      /* (key_price -1: not sold; event: how long its event still lasts; way: 1 the key is an event's, 2 it is the Discord's Dragon Balls'; odds: its own, if it has them; every: the seconds between two free ones, 0: it is not a free chest; free_at: when the next is) */
 static Chest s_chest[CHESTS];
 static int s_chests, s_odds[4], s_back_pc[4], s_sure_at[2];
 static int s_a_day, s_opened;                           /* how many chests a day the server lets him open (0: any), and today's */
@@ -18,17 +18,17 @@ static struct { int on, chest, pos, rarity, is_new, back, cell[STRIP_], seeded; 
 static const char *const k_rarity[4] = {"Common", "Rare", "Epic", "Legendary"};
 static const uint32_t k_rare_c[4] = {RGB(132, 160, 196), RGB(64, 124, 255), RGB(196, 76, 255), RGB(255, 190, 44)};
 static const uint32_t k_rare_low[4] = {RGB(44, 56, 76), RGB(18, 40, 104), RGB(66, 16, 98), RGB(120, 66, 0)};
-static const uint32_t k_theme_c[13] = {RGB(110, 92, 224), RGB(214, 44, 40), RGB(228, 168, 52), RGB(28, 206, 226), RGB(74, 170, 66), RGB(96, 176, 236), RGB(240, 128, 28), RGB(255, 204, 62), RGB(216, 80, 214), RGB(236, 52, 58), RGB(40, 184, 118), RGB(72, 176, 255), RGB(255, 142, 32)};
+static const uint32_t k_theme_c[14] = {RGB(110, 92, 224), RGB(214, 44, 40), RGB(228, 168, 52), RGB(28, 206, 226), RGB(74, 170, 66), RGB(96, 176, 236), RGB(240, 128, 28), RGB(255, 204, 62), RGB(216, 80, 214), RGB(236, 52, 58), RGB(40, 184, 118), RGB(72, 176, 255), RGB(255, 142, 32), RGB(84, 164, 255)};
 
 static int own_odds(const Chest *c) { return c->odds[0] + c->odds[1] + c->odds[2] + c->odds[3] > 0; }      /* (keys and Zeni: nothing in it is ever "his") */
 static int theme_of(const Chest *c) {
-    static const char *const id[13] = {"XSPACE", "XDEMON", "XDESERT", "XCYBER", "XDRUID", "XNATAL", "XCLASSIC", "XAURA", "XMAGIC", "XWIN", "XCOIN", "XFREE", "XDRAGON"};
-    for (int i = 0; i < 13; i++) if (!strcmp(c->id, id[i])) return i;
+    static const char *const id[14] = {"XSPACE", "XDEMON", "XDESERT", "XCYBER", "XDRUID", "XNATAL", "XCLASSIC", "XAURA", "XMAGIC", "XWIN", "XCOIN", "XFREE", "XDRAGON", "XOLIMPO"};
+    for (int i = 0; i < 14; i++) if (!strcmp(c->id, id[i])) return i;
     return c->cat[0] == 'A' ? 7 : c->cat[0] == 'M' ? 8 : 6;
 }
 static const Img *chest_img(int theme, int open, int small) {
-    static Img *m[26][2];
-    static uint8_t tried[26];
+    static Img *m[28][2];
+    static uint8_t tried[28];
     const int k = theme * 2 + open;
     if (!tried[k]++) {
         Img t;
@@ -39,6 +39,24 @@ static const Img *chest_img(int theme, int open, int small) {
         }
     }
     return m[k][small];
+}
+#include "chest_lid.h"
+/* the same with its lid at any place: 0 shut, 1 open (a little more too: it swings) */
+static const Img *lid_img(int theme, float at) {
+    static uint32_t px[256 * 240];
+    static Img m = {.w = 256, .h = 240, .px = px};
+    const Img *shut = chest_img(theme, 0, 0), *open = chest_img(theme, 1, 0);
+    if (at <= .004f || !shut || !open || shut->w != 256 || shut->h != 240 || open->w != 256 || open->h != 240) return at > .5f ? open : shut;
+    if (fabsf(at - 1) < .004f) return open;
+    lid_turn(shut->px, open->px, 256, 240, .3f, at * LID_OPEN, px);
+    return &m;
+}
+/* a lid thrown open: past its place, and back; ms since it began */
+static float lid_swing(int ms) {
+    const float t = (float)ms / 430;
+    if (t <= 0) return 0;
+    if (t >= 1.6f) return 1;
+    return 1 - expf(-t * 5.2f) * cosf(t * 6.4f);
 }
 static void add_prize(Chest *c, const char *what, int chr, int rarity, int own) {
     if (c->n >= PRIZES) return;
@@ -64,6 +82,7 @@ static void read_chests(const SesBlock *b) {
             for (int k = 0; k < 4; k++) c->odds[k] = ses_int(l, 12 + k);
             c->free_at = now_ms() + (uint32_t)ses_int(l, 16) * 1000 + 300, c->every = ses_int(l, 17);
         }
+        if (b->line[i][0] == 'N' && s_chests) { char id[12]; ses_field(l, 0, id, sizeof id); if (!strcmp(id, s_chest[s_chests - 1].id)) s_chest[s_chests - 1].fresh = 1; }      /* (it has just come: shown more) */
         if (b->line[i][0] == 'P' && s_chests) {
             char id[12], what[96], rare[48], hex[20];
             Chest *c = &s_chest[s_chests - 1];
@@ -118,28 +137,45 @@ static int whose(const Prize *p) {
     return 0;
 }
 /* a picture of w x h from another's, smoothly */
-static void shrunk(const uint32_t *px, int sw, int sh, int x0, int y0, int w, int h, int solid) {
-    for (int j = 0; j < h; j++)
+typedef struct { const uint32_t *px; int sw, sh, x0, y0, w, h, solid; } Shrunk;
+static void shrunk_rows(int j0, int j1, const void *a_) {
+    const Shrunk *z = a_;
+    const uint32_t *px = z->px;
+    const int sw = z->sw, sh = z->sh, w = z->w, h = z->h;
+    for (int j = j0; j < j1; j++) {
+        const int Y = z->y0 + j;
+        if (Y < 0 || Y >= UI_H) continue;
+        if (sw == w && sh == h) {                        /* (its own size: as it is) */
+            for (int i = 0; i < w; i++) { const uint32_t o = px[j * sw + i], al = z->solid ? 255 : o >> 24; if (al) dot(z->x0 + i, Y, o | 0xFF000000u, al); }
+            continue;
+        }
+        const float v = ((float)j + .5f) * (float)sh / (float)h - .5f;
+        const int b = v < 0 ? 0 : (int)v, b1 = b + 1 < sh ? b + 1 : b, fy = (int)((v - (float)b) * 256), g = fy < 0 ? 0 : fy;
+        const float step = (float)sw / (float)w;
         for (int i = 0; i < w; i++) {
-            const int X = x0 + i, Y = y0 + j;
-            if (X < 0 || Y < 0 || X >= UI_W || Y >= UI_H) continue;
-            const float u = ((float)i + .5f) * (float)sw / (float)w - .5f, v = ((float)j + .5f) * (float)sh / (float)h - .5f;
-            const int a = u < 0 ? 0 : (int)u, b = v < 0 ? 0 : (int)v, a1 = a + 1 < sw ? a + 1 : a, b1 = b + 1 < sh ? b + 1 : b;
-            const int fx = (int)((u - (float)a) * 256), fy = (int)((v - (float)b) * 256);
+            const int X = z->x0 + i;
+            if (X < 0 || X >= UI_W) continue;
+            const float u = ((float)i + .5f) * step - .5f;
+            const int a = u < 0 ? 0 : (int)u, a1 = a + 1 < sw ? a + 1 : a, fx = (int)((u - (float)a) * 256), f = fx < 0 ? 0 : fx;
             const uint32_t p[4] = {px[b * sw + a], px[b * sw + a1], px[b1 * sw + a], px[b1 * sw + a1]};
-            const int f = fx < 0 ? 0 : fx, g = fy < 0 ? 0 : fy, k[4] = {(256 - f) * (256 - g), f * (256 - g), (256 - f) * g, f * g};
+            if (!z->solid && !((p[0] | p[1] | p[2] | p[3]) >> 24)) continue;
+            const int k[4] = {(256 - f) * (256 - g), f * (256 - g), (256 - f) * g, f * g};
             uint32_t c[3] = {0}, al = 0;
             for (int q = 0; q < 4; q++) {
-                const uint32_t o = solid ? 255 : p[q] >> 24, m = (uint32_t)k[q] * o / 256;
+                const uint32_t o = z->solid ? 255 : p[q] >> 24, m = (uint32_t)k[q] * o / 256;
                 for (int t = 0; t < 3; t++) c[t] += (p[q] >> 8 * t & 255) * m;
                 al += m;
             }
             if (al < 256) continue;
             dot(X, Y, RGB(c[0] / al, c[1] / al, c[2] / al), al / 256 > 255 ? 255 : al / 256);
         }
+    }
+}
+static void shrunk(const uint32_t *px, int sw, int sh, int x0, int y0, int w, int h, int solid) {
+    const Shrunk z = {px, sw, sh, x0, y0, w, h, solid};
+    if (w > 0 && h > 0) sl_share(shrunk_rows, &z, h, w * h);
 }
 static void glow_at(float cx, float cy, float rx, float ry, uint32_t c, int most);
-static uint32_t s_pad[UI_W * UI_H];
 static int spends(const Prize *p) { return p->kind == 'Y' || p->kind == 'Z'; }      /* a key, Zeni: as many as come */
 static void heap(int zeni, int x, int y, int w, int h) {                             /* that much Zeni, in piles */
     static const int most[5] = {25, 40, 100, 200, 1000};
@@ -164,35 +200,17 @@ static void prize_picture(const Prize *p, int x, int y, int w, int h, uint32_t g
     if (p->kind == 'Y') { key_picture(p->num, x, y, w, h, key_turn()); return; }
     if (p->kind == 'Z') { heap(p->num, x, y, w, h); return; }
     if (p->kind == 'S') {
-        static uint32_t px[PREVIEW_W * PREVIEW_H];
-        if (preview_thumb(p->num, whose(p), px) > 0) shrunk(px, PREVIEW_W, PREVIEW_H, x, y, w, h, 0);
+        static uint32_t px[SHARP_MOST];
+        if (preview_sharp(p->num, whose(p), w, h, px) > 0) { for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) { const uint32_t q = px[j * w + i]; if (q >> 24) dot(x + i, y + j, q, q >> 24); } }
         else for (int i = 0; i < 3; i++) disc((float)(x + w / 2 - 14 + 14 * i), (float)(y + h / 2), 3.5f, C_SOFT, C_SOFT, 0, 0);
         return;
     }
     char icon[8];
-    uint32_t *was = U;
     snprintf(icon, sizeof icon, "%c%d", p->kind, p->num);
-    /* (over black and over white: what differs is how much of it is seen through) */
-    static uint32_t cut[PREVIEW_W * PREVIEW_H];
-    U = s_pad;
-    for (int pass = 0; pass < 2; pass++) {
-        for (int j = 0; j < PREVIEW_H; j++) for (int i = 0; i < PREVIEW_W; i++) s_pad[j * UI_W + i] = pass ? C_WHITE : 0xFF000000u;
-        item_picture(icon, 0, 0, PREVIEW_W, PREVIEW_H, 0);
-        for (int j = 0; j < PREVIEW_H; j++) for (int i = 0; i < PREVIEW_W; i++) {
-            const uint32_t q = s_pad[j * UI_W + i];
-            uint32_t *o = &cut[j * PREVIEW_W + i];
-            if (!pass) { *o = q; continue; }
-            int seen = 255;
-            for (int k = 0; k < 24; k += 8) { const int a = 255 - (int)(q >> k & 255) + (int)(*o >> k & 255); if (a < seen) seen = a; }
-            if (seen <= 0) { *o = 0; continue; }
-            uint32_t c = (uint32_t)seen << 24;
-            for (int k = 0; k < 24; k += 8) { const uint32_t v = (*o >> k & 255) * 255 / (uint32_t)seen; c |= (v > 255 ? 255 : v) << k; }
-            *o = c;
-        }
-    }
-    U = was;
+    s_exact = 1;
+    item_picture(icon, x, y, w, h, 0);
+    s_exact = 0;
     (void)ground;
-    shrunk(cut, PREVIEW_W, PREVIEW_H, x, y, w, h, 0);
 }
 static const char *prize_name(const Prize *p) { return p->kind == 'Z' ? fmt("%s Zeni", money(p->num)) : p->kind == 'Y' ? T(k_key_name[p->num % KEYS_]) : p->chr < DEMONS ? k_whose[p->chr] : thing_name(p->kind, p->num); }
 /* a prize's card: its picture, the rarity's colour under it, its name */
@@ -202,8 +220,9 @@ static void prize_card(const Prize *p, int x, int y, int w, int h, int focus, in
     const char *name = prize_name(p);
     prize_picture(p, x + 5, y + 4, w - 10, h - 46, mix(RGB(34, 40, 60), low, 110));
     box(x + 2, y + h - 40, w - 4, 4, 2, c, c, 255, 0, 0);       /* (at one height in all of them, whether the name takes a line or two) */
-    if (text_w(name, 12) > (float)(w - 14) && strchr(name, ' ')) wrap((float)(x + w / 2), (float)(y + h - 26), name, 11, dark ? C_SOFT : C_WHITE, w - 10, 13, MID);
-    else text((float)(x + w / 2), (float)(y + h - 19), name, 12, dark ? C_SOFT : C_WHITE, MID, w - 14);
+    const int big = w > 170 ? 15 : 12;
+    if (text_w(name, big) > (float)(w - 14) && strchr(name, ' ')) wrap((float)(x + w / 2), (float)(y + h - 26), name, 11, dark ? C_SOFT : C_WHITE, w - 10, 13, MID);
+    else text((float)(x + w / 2), (float)(y + h - 19), name, big, dark ? C_SOFT : C_WHITE, MID, w - 14);
     if (focus) lit(x, y, w, h, 9);
 }
 static void own_mark(int x, int y) {
@@ -242,11 +261,12 @@ static void seed_reel(int chest) {
     s_reel.seeded = chest;
     s_reel.off = ((float)dice(1000) / 1000 - .5f) * .7f;
 }
+enum { REEL_W = 158, REEL_H = 168 };
 static void warm_reel(void) {
-    static uint32_t px[PREVIEW_W * PREVIEW_H];
+    static uint32_t px[SHARP_MOST];
     const Chest *c = &s_chest[s_reel.seeded];
     static int at;
-    for (int i = 0; i < 3; i++) { at = (at + 1) % STRIP_; const Prize *p = &c->p[s_reel.cell[at]]; if (p->kind == 'S') preview_thumb(p->num, whose(p), px); }
+    for (int i = 0; i < 3; i++) { at = (at + 1) % STRIP_; const Prize *p = &c->p[s_reel.cell[at]]; if (p->kind == 'S') preview_sharp(p->num, whose(p), REEL_W - 10, REEL_H - 46, px); }      /* (as large as the strip shows them: prize_card) */
 }
 static void chest_heard(const char *l) {                      /* id|the prize|rarity|new|Zeni back */
     if (s_reel.on != 1) { again(SES_SHOP), again(SES_CHESTS); return; }
@@ -270,22 +290,58 @@ static void open_chest(int k) {
     s_reel.on = 1, s_reel.chest = k, s_reel.at = now_ms(), s_aim = 1;
     ses_ask("OPEN %s|%d", s_chest[k].id, s_chest[k].price);
 }
-static void glow_at(float cx, float cy, float rx, float ry, uint32_t c, int most) {
-    for (int y = (int)(cy - ry); y <= (int)(cy + ry); y++)
-        for (int x = (int)(cx - rx); x <= (int)(cx + rx); x++) {
-            const float u = ((float)x - cx) / rx, v = ((float)y - cy) / ry, g = 1 - u * u - v * v;
-            if (g > 0) dot(x, y, c, (uint32_t)(g * g * (float)most));
+typedef struct { float cx, cy, rx, ry; uint32_t c; int most, y; } Light;
+static void glow_rows(int j0, int j1, const void *a_) {
+    const Light *l = a_;
+    for (int y = l->y + j0; y < l->y + j1; y++) {
+        const float v = ((float)y - l->cy) / l->ry, left = 1 - v * v;
+        if (left <= 0 || y < 0 || y >= UI_H) continue;
+        const float half = sqrtf(left) * l->rx, k = 1 / l->rx;
+        for (int x = (int)(l->cx - half), x1 = (int)(l->cx + half) + 1; x <= x1; x++) {
+            const float u = ((float)x - l->cx) * k, g = left - u * u;
+            if (g > 0) dot(x, y, l->c, (uint32_t)(g * g * (float)l->most));
         }
+    }
+}
+static void glow_at(float cx, float cy, float rx, float ry, uint32_t c, int most) {
+    const Light l = {cx, cy, rx, ry, c, most, (int)(cy - ry)};
+    if (rx > 0 && ry > 0) sl_share(glow_rows, &l, (int)(cy + ry) + 1 - l.y, (int)(rx * ry * 3));
+}
+/* sparks out of what has just opened; ms since */
+static void sparkles(float cx, float cy, uint32_t c, int ms) {
+    for (int i = 0; i < 34; i++) {
+        const float a = (float)(i * 73 % 34) / 34, b = (float)(i * 41 % 29) / 29, k = (float)(i * 17 % 23) / 23, t = (float)(ms - (int)(k * 260)) / 1000, life = .75f + .75f * b;
+        if (t <= 0 || t >= life) continue;
+        const float x = cx + (a - .5f) * (110 + 420 * t), y = cy - (250 + 230 * b) * t + 300 * t * t, r = (3.5f + 4 * k) * (1 - t / life);
+        glow_at(x, y, r * 2.6f, r * 2.6f, c, 150), star(x, y, r, i % 3 ? C_WHITE : C_GOLD);
+    }
+}
+/* the angle of (u, v), near enough for a light: atan2 to a two-hundredth of a turn's sixtieth */
+static inline float angle(float v, float u) {
+    const float a = fabsf(u), b = fabsf(v), hi = a > b ? a : b, q = hi > 0 ? (a > b ? b : a) / hi : 0, s = q * q;
+    float r = ((-.0464964749f * s + .15931422f) * s - .327622764f) * s * q + q;
+    if (b > a) r = 1.57079637f - r;
+    if (u < 0) r = 3.14159274f - r;
+    return v < 0 ? -r : r;
+}
+static void beam_rows(int j0, int j1, const void *a_) {
+    const Light *l = a_;
+    const float r = l->rx, t = l->ry;
+    for (int y = l->y + j0; y < l->y + j1; y++) {
+        const float v = (float)y - l->cy, left = r * r - v * v;
+        if (left <= 0 || y < 0 || y >= UI_H) continue;
+        const float half = sqrtf(left);
+        for (int x = (int)(l->cx - half), x1 = (int)(l->cx + half) + 1; x <= x1; x++) {
+            const float u = (float)x - l->cx, d = sqrtf(u * u + v * v) / r;
+            if (d >= 1) continue;
+            const float a = (angle(v, u) + t) * 14 / 6.28318f, f = fabsf(a - floorf(a) - .5f) * 2, k = clamp01((f - .42f) * 5) * (1 - d) + .55f * (1 - d) * (1 - d);
+            if (k > 0) dot(x, y, l->c, (uint32_t)(clamp01(k) * (float)l->most));
+        }
+    }
 }
 static void beams(float cx, float cy, float r, uint32_t c, int most) {        /* light that turns behind it */
-    const float t = (float)(now_ms() % 628318u) * .00035f;
-    for (int y = (int)(cy - r); y <= (int)(cy + r); y++)
-        for (int x = (int)(cx - r); x <= (int)(cx + r); x++) {
-            const float u = (float)x - cx, v = (float)y - cy, d = sqrtf(u * u + v * v) / r;
-            if (d >= 1) continue;
-            const float a = (atan2f(v, u) + t) * 14 / 6.28318f, f = fabsf(a - floorf(a) - .5f) * 2, k = clamp01((f - .42f) * 5) * (1 - d) + .55f * (1 - d) * (1 - d);
-            if (k > 0) dot(x, y, c, (uint32_t)(clamp01(k) * (float)most));
-        }
+    const Light l = {cx, cy, r, (float)(now_ms() % 628318u) * .00035f, c, most, (int)(cy - r)};
+    if (r > 0) sl_share(beam_rows, &l, (int)(cy + r) + 1 - l.y, (int)(r * r * 3));
 }
 /* one of them from near: him, large, going round, or the colour; and what it is */
 static void prize_near(const Chest *c, const Prize *p, int x, int y) {
@@ -314,15 +370,26 @@ static void prize_words(const Chest *c, const Prize *p, int x, int y) {
 static float eased(float t) { return 1 - powf(1 - t, 4.2f); }
 /* it opens: the chest shakes, its lid goes up, the strip runs under the mark and stops */
 static void reel(void) {
-    enum { CW = 158, CH_ = 168, SY = 418, OPENS = 900, RUNS = 5600, WAITS = 650 };
+    enum { CW = REEL_W, CH_ = REEL_H, SY = 418, OPENS = 900, LIDS = 420, RUNS = 5600, WAITS = 650 };      /* LIDS: the lid is up before the strip runs */
     const Chest *c = &s_chest[s_reel.chest];
-    const int theme = theme_of(c), ms = (int)(now_ms() - s_reel.at), run = s_reel.on == 2 ? ms - OPENS : 0;
+    const int theme = theme_of(c), ms = (int)(now_ms() - s_reel.at), lid = s_reel.on == 2 ? ms - OPENS : 0, run = lid - LIDS;
+    static int heard, card;                                     /* the key turns, the lid, each card under the mark, the prize */
+    if (s_reel.on == 1 && ms < heard) heard = 0;
+    if (s_reel.on < 3) {
+        if (key_theme(c->key) >= 0 && heard < 520 && ms >= 520 && lid <= 0) sfx_play(SFX_KEY), heard = 520;
+        if (lid > 0 && heard < 10000) sfx_play(SFX_OPEN), heard = 10000, card = -1;
+    } else if (heard != 20000) {
+        const Prize *won = &c->p[s_reel.pos];
+        heard = 20000, sfx_play(won->kind != 'Z' && !s_reel.is_new ? SFX_COIN : won->rarity > 1 ? SFX_RARE : SFX_PRIZE);
+    }
     if (s_reel.on == 1 && ms > 9000) { s_reel.on = 0, s_aim = 1, note(1, T("That didn't work.")), again(SES_SHOP), again(SES_CHESTS); return; }
     if (s_reel.on == 3) {
         const Prize *p = &c->p[s_reel.pos];
         char id[16];
         const float in = clamp01((float)ms / 260);
         prize_near(c, p, X0 + 6, 116);
+        if (ms < 1500) sparkles((float)(X0 + 256), 400, k_rare_c[p->rarity], ms);
+        if (ms < 260 && p->rarity) { const uint32_t a = (uint32_t)(210 * (260 - ms) / 260); for (int y = 116; y < 606; y++) for (int i = X0 + 6; i < X0 + 520; i++) dot(i, y, mix(C_WHITE, k_rare_c[p->rarity], 90), a); }
         const int x = X0 + 548;
         prize_words(c, p, x, 138);
         if (p->kind == 'Z') coin((float)(x + 18), 311, 18), text((float)(x + 46), 311, fmt("+%s Zeni!", money(p->num)), 26, C_GOLD, LEFT, 420);
@@ -331,7 +398,8 @@ static void reel(void) {
             if (in >= 1) text((float)(x + 115), 311, T("New in your inventory!"), 16, C_WHITE, MID, 214);
         } else {
             text((float)x, 300, T("You already had this one."), 17, C_SOFT, LEFT, 470);
-            coin((float)(x + 18), 338, 17), text((float)(x + 44), 338, fmt(T("+%s Zeni back"), money(s_reel.back)), 22, C_GOLD, LEFT, 420);
+            if (s_reel.back > 0) coin((float)(x + 18), 338, 17), text((float)(x + 44), 338, fmt(T("+%s Zeni back"), money(s_reel.back)), 22, C_GOLD, LEFT, 420);
+            else text((float)x, 330, T("One more copy kept for you."), 18, C_GOLD, LEFT, 470);
         }
         const int coins = ses_int(s_got[SES_SHOP].head, 0);
         if (button(100, x, 396, 470, 56, spent() ? T("Come back tomorrow") : c->every && locked(c) ? fmt(T("Free in %s"), clock_text(free_left(c))) : fmt(T(locked(c) ? "You need another key" : c->price ? "Open another: %s Zeni" : "Open another"), money(c->price)), 1, coins >= c->price && c->have < c->n && !locked(c) && !spent())) { seed_reel(s_reel.chest), open_chest(s_reel.chest); return; }
@@ -343,14 +411,18 @@ static void reel(void) {
         return;
     }
     hot(100, X0, 116, X1 - X0, 500, 0);                          /* (its cross: straight to the prize) */
-    if (s_press == 100 && s_reel.on == 2 && run > 300) s_reel.at = now_ms() - OPENS - RUNS - WAITS;
+    if (s_press == 100 && s_reel.on == 2 && lid > 700) s_reel.at = now_ms() - OPENS - LIDS - RUNS - WAITS;
     /* the chest */
-    const int open = run > 0;
+    const int open = lid > 0;
     const float sh = open ? 0 : clamp01((float)ms / OPENS) * (s_reel.on == 2 ? 9.f : 3.f), sway = sinf((float)ms * .055f) * sh, hop = fabsf(sinf((float)ms * .021f)) * sh;
-    const Img *m = chest_img(theme, open, 0);
+    /* it draws itself in, springs open, and settles */
+    const float low = s_reel.on == 2 && !open ? clamp01((float)(ms - OPENS + 170) / 170) : 0, burst = open ? expf(-(float)lid * .0085f) : 0, spring = open ? expf(-(float)lid * .007f) * cosf((float)lid * .021f) : 0;
+    const int cw = (int)(256 * (1 + .05f * low - .05f * spring)), ch = (int)(240 * (1 - .08f * low + .08f * spring)), leap = open ? (int)(22 * sinf(clamp01((float)lid / 300) * 3.14159f)) : 0;
+    const Img *m = lid_img(theme, lid_swing(lid));
     glow_at(640, 262, 330, 150, k_theme_c[theme], open ? 170 : 90);
-    if (open) beams(640, 214, 150, RGB(255, 240, 190), run < 500 ? 90 + 150 * (500 - run) / 500 : 90);
-    if (m) img(m, 640 - m->w / 2 + (int)sway, 132 - (int)hop, 255);
+    if (open) beams(640, 214, 150 + 46 * burst, RGB(255, 240, 190), (int)(90 + 160 * burst));
+    if (m) shrunk(m->px, m->w, m->h, 640 - cw / 2 + (int)sway, 372 - ch - (int)hop - leap, cw, ch, 0);
+    if (open) sparkles(640, 246, k_theme_c[theme], lid);
     if (!open && key_theme(c->key) >= 0) {                      /* (its key comes to it, and turns) */
         const float in = clamp01((float)ms / 520), u = 1 - (1 - in) * (1 - in);
         glow_at(640 + 300 * (1 - u), 250, 80, 80, k_theme_c[theme], 130);
@@ -360,6 +432,7 @@ static void reel(void) {
     /* the strip */
     const float t = run <= 0 ? 0 : run >= RUNS ? 1 : (float)run / RUNS, settle = clamp01((float)(run - RUNS) / 260);
     const float at = eased(t) * ((float)(STOP - 3) + s_reel.off) - s_reel.off * settle * settle * (3 - 2 * settle) + 3;     /* (in cells: the one under the mark) */
+    if (run > 0 && (int)(at + .5f) != card) { static uint32_t last; card = (int)(at + .5f); if (now_ms() - last > 45) last = now_ms(), sfx_play(SFX_TICK); }
     box(X0, SY - 10, X1 - X0, CH_ + 20, 12, RGB(10, 14, 24), RGB(16, 22, 36), 255, RGB(62, 80, 110), 1.5f);
     static uint32_t beside[2][CH_ + 24][CW + 12];               /* (what is beside the strip: put back over the cards that stick out) */
     const int from[2] = {X0 - CW - 12, X1};
@@ -382,6 +455,14 @@ static void reel(void) {
         if (run > RUNS - 1500 && p->kind == 'S') preview_fighter(whose(p), p->num, px);
     }
     if (run > RUNS + WAITS) s_reel.on = 3, s_reel.at = now_ms(), s_reel.seeded = -1, s_aim = 1, again(SES_SHOP), again(SES_CHESTS);
+}
+/* which page of how many, between its two arrows; how many on it goes (the way back is one short of all of them) */
+static int turner(int x, int at, int pages) {
+    int by = 0;
+    if (button(40, x, 626, 46, 42, "<", 0, 1)) by = pages - 1;
+    text((float)(x + 87), 647, fmt("%d / %d", at + 1, pages), 16, C_WHITE, MID, 74);
+    if (button(41, x + 128, 626, 46, 42, ">", 0, 1)) by = 1;
+    return by;
 }
 /* what is inside one, and its odds */
 static int s_in_at;                                      /* the chest whose page is shown + 1: just opened, the focus goes to its button */
@@ -428,7 +509,7 @@ static void inside(void) {
     if (button(60, X0 + 14, TOP + 400, 242, 44, T(all ? "All yours!" : spent() ? "Come back tomorrow" : shut && c->every ? "Wait a little" : shut ? "You need the key" : coins >= c->price ? "OPEN" : "Not enough Zeni"), can, can)) { open_chest(s_case); return; }
     if (key >= 0 && c->key_price >= 0) {
         if (button(59, X0 + 14, TOP + 450, 242, 34, fmt(T("Buy a key: %s Zeni"), money(c->key_price)), shut && coins >= c->key_price, coins >= c->key_price && !all)) ses_ask("BUYKEY %s|%d", c->key, c->key_price);
-    } else if (key >= 0) wrap(X0 + 135, TOP + 459, c->way == 2 ? T("Gather the 7 Dragon Balls on our Discord: this key is yours!") : !c->way ? T("Rare key: it may come out of the Free, Key and Dragon Ball chests.") : c->event > 0 ? fmt(T("Event key: play every day! %s left"), span(c->event)) : T("Only in events: it will be back!"), 12, C_GOLD, 240, 17, MID);
+    } else if (key >= 0) wrap(X0 + 135, TOP + 459, c->way == 2 ? T("Gather the 7 Dragon Balls on our Discord: this key is yours!") : !c->way ? T("Rare key: from the Free, Key and Dragon Ball chests.") : c->event > 0 ? fmt(T("Event key: play every day! %s left"), span(c->event)) : T("Only in events: it will be back!"), 12, C_GOLD, 240, 17, MID);
     if (c->every) text(X0 + 135, TOP + 468, fmt(T("Free every %s"), span(c->every)), 14, C_GOLD, MID, 240);
     /* the rarities, that choose what is shown */
     const int x0 = X0 + 290;
@@ -455,9 +536,9 @@ static void inside(void) {
             const Prize *p = &c->p[i];
             k++;
             box(x, TOP + 70, 254, 420, 12, mix(RGB(34, 40, 60), k_rare_c[p->rarity], 50), k_rare_low[p->rarity], 255, k_rare_c[p->rarity], 2);
-            beams((float)(x + 127), TOP + 238, 124, k_rare_c[p->rarity], 120);
-            if (p->kind == 'S') prize_picture(p, x + 4, TOP + 120, 246, 212, 0);
-            else prize_picture(p, x + 24, TOP + 130, 206, 178, mix(RGB(34, 40, 60), k_rare_low[p->rarity], 120));
+            beams((float)(x + 127), TOP + 228, 124, k_rare_c[p->rarity], 120);
+            if (p->kind == 'S') prize_picture(p, x + 4, TOP + 78, 246, 296, 0);
+            else prize_picture(p, x + 10, TOP + 110, 234, 236, mix(RGB(34, 40, 60), k_rare_low[p->rarity], 120));
             text((float)(x + 127), TOP + 400, prize_name(p), 20, C_WHITE, MID, 230);
             text((float)(x + 127), TOP + 430, p->chr < DEMONS ? thing_name(p->kind, p->num) : p->kind == 'S' ? k_whose[whose(p)] : "", 14, C_SOFT, MID, 230);
             text((float)(x + 127), TOP + 460, p->own ? T("Yours") : "", 15, C_GREEN, MID, 230);
@@ -466,17 +547,19 @@ static void inside(void) {
         }
     } else for (int i = 0; i < c->n && k < (s_grid + 1) * GRID; i++) {
         if (c->p[i].rarity != s_kind || k++ < s_grid * GRID) continue;
-        const int n = (k - 1) % GRID, x = x0 + n % 5 * 160, y = TOP + 66 + n / 5 * 144, r = hot(100 + n, x, y, 150, 136, 0);
-        prize_card(&c->p[i], x, y, 150, 136, (r & W_FOCUS) != 0, !c->p[i].own && !spends(&c->p[i]));
-        if (c->p[i].own) own_mark(x + 136, y + 14);
+        const int n = (k - 1) % GRID, x = x0 + n % 4 * 203, y = TOP + 70 + n / 4 * 214, r = hot(100 + n, x, y, 189, 202, 0);
+        prize_card(&c->p[i], x, y, 189, 202, (r & W_FOCUS) != 0, !c->p[i].own && !spends(&c->p[i]));
+        if (c->p[i].own) own_mark(x + 175, y + 14);
         if (r & W_PRESS) near_ = i;
     }
     if (near_ >= 0) s_look = near_, s_aim = 1;
     if (pages > 1) {
-        if (button(41, X1 - 560, 626, 170, 42, fmt("%d / %d", s_grid + 1, pages), 0, 1)) s_grid = (s_grid + 1) % pages;
+        s_grid = (s_grid + turner(X1 - 366, s_grid, pages)) % pages;
     }
-    if (button(42, X1 - 380, 626, 200, 42, T("All the chests"), 0, 1)) s_case = -1, s_aim = 1;
 }
+static int s_shelf_at;                                   /* the place on the shelf the focus goes back to */
+static float s_lid_dt;
+static void flow_wake(uint32_t t, uint32_t ms);
 static void chests(const SesBlock *b) {
     if (s_case < 0) s_in_at = 0;
     if (s_reel.on) { reel(); return; }
@@ -484,39 +567,61 @@ static void chests(const SesBlock *b) {
     if (s_case >= 0) { inside(); return; }
     s_look = -1;
     const int coins = ses_int(s_got[SES_SHOP].head, 0);
-    const int across = s_chests > 10 ? 6 : 5, step = across == 6 ? 182 : 219, w = step - 9, mid = w / 2;
-    for (int i = 0; i < s_chests && i < 2 * across; i++) {
+    /* four to a row, two rows to a page, with room between them */
+    enum { W = 254, H = 232, DX = W + 24, DY = H + 24, mid = W / 2, w = W };
+    static int page;
+    static int last = -1;                                    /* (the one just left: its page is shown again) */
+    if (last >= 0) page = last / SHELF, s_shelf_at = last % SHELF, last = -1;
+    const int pages = s_chests > SHELF ? (s_chests + SHELF - 1) / SHELF : 1;
+    if (page >= pages) page = 0;
+    const int first = page * SHELF, shown = s_chests - first < SHELF ? s_chests - first : SHELF;
+    for (int n = 0; n < shown; n++) {
+        const int i = first + n;
         const Chest *c = &s_chest[i];
-        const int x = X0 + i % across * step, y = TOP - 4 + i / across * 250, r = hot(100 + i, x, y, w, 242, 0), f = (r & W_FOCUS) != 0, theme = theme_of(c);
+        const int x = X0 + n % 4 * DX, y = TOP - 4 + n / 4 * DY, r = hot(100 + n, x, y, w, H, 0), f = (r & W_FOCUS) != 0, theme = theme_of(c);
         const uint32_t col = k_theme_c[theme];
-        const Img *m = chest_img(theme, f, 1);
-        box(x, y, w, 242, 14, mix(RGB(30, 36, 58), col, f ? 110 : 56), RGB(14, 18, 30), 255, mix(C_INK, col, f ? 255 : 150), 2);
-        glow_at((float)(x + mid), (float)(y + 104), (float)mid - 5, 84, col, f ? 190 : 90);
-        if (m) img(m, x + mid - m->w / 2, y + 6 - (f ? 3 + (int)(3 * sinf((float)now_ms() * .005f)) : 0), 255);
-        text((float)(x + mid), (float)(y + 196), T(c->name), 15, C_WHITE, MID, w - 14);
+        static float lid[CHESTS];                               /* (the one looked at opens, the one left shuts) */
+        static uint32_t lids;
+        if (!n) { const uint32_t t = now_ms(); s_lid_dt = fminf((float)(t - lids) / 1000, .05f), lids = t; }
+        lid[i] += ((f ? 1.f : 0.f) - lid[i]) * (1 - expf(-s_lid_dt * (f ? 13 : 17)));
+        if (fabsf(lid[i] - (f ? 1.f : 0.f)) < .01f) lid[i] = f ? 1.f : 0.f; else flow_wake(now_ms(), 60);
+        const Img *m = lid[i] > 0 && lid[i] < 1 ? lid_img(theme, lid[i]) : chest_img(theme, lid[i] > .5f, 1);
+        box(x, y, w, H, 14, mix(RGB(30, 36, 58), col, f ? 110 : 56), RGB(14, 18, 30), 255, mix(C_INK, col, f ? 255 : 150), 2);
+        glow_at((float)(x + mid), (float)(y + 96), (float)mid - 14, 82, col, f ? 190 : 90);
+        if (c->fresh) beams((float)(x + mid), (float)(y + 96), 92, C_GOLD, 150);
+        if (m) shrunk(m->px, m->w, m->h, x + mid - 96, y + 2 - (int)(lid[i] * (3 + 3 * sinf((float)now_ms() * .005f))), 192, 180, 0);
+        text((float)(x + mid), (float)(y + 184), T(c->name), 17, C_WHITE, MID, w - 14);
         const int left = free_left(c), solo = !c->price || own_odds(c);      /* (one thing under its name: in the middle) */
-        if (c->price) coin((float)(solo ? x + mid - 34 : x + 22), (float)(y + 222), 11), text((float)(solo ? x + mid - 17 : x + 39), (float)(y + 222), money(c->price), 16, coins >= c->price ? C_GOLD : C_RED, LEFT, 80);
-        if (c->every) text((float)(x + mid), (float)(y + 222), left ? clock_text(left) : T("Free"), 17, left ? C_SOFT : C_GREEN, MID, w - 14);
-        if (c->way == 2) text((float)(x + mid), (float)(y + 222), c->keys ? T("Open it!") : T("On our Discord"), 14, c->keys ? C_GREEN : C_SOFT, MID, w - 14);
+        if (c->price) coin((float)(solo ? x + mid - 34 : x + 26), (float)(y + 210), 11), text((float)(solo ? x + mid - 17 : x + 43), (float)(y + 210), money(c->price), 16, coins >= c->price ? C_GOLD : C_RED, LEFT, 80);
+        if (c->every) text((float)(x + mid), (float)(y + 210), left ? clock_text(left) : T("Free"), 17, left ? C_SOFT : C_GREEN, MID, w - 14);
+        if (c->way == 2) text((float)(x + mid), (float)(y + 210), c->keys ? T("Open it!") : T("On our Discord"), 14, c->keys ? C_GREEN : C_SOFT, MID, w - 14);
         if (key_theme(c->key) >= 0) {                           /* (how many keys to it he has) */
             box(x + w - 64, y + 8, 56, 34, 9, RGB(12, 16, 28), RGB(18, 24, 40), 225, c->keys ? C_GREEN : RGB(62, 80, 110), 1.3f);
             key_picture(key_theme(c->key), x + w - 63, y + 9, 30, 32, .3f), text((float)(x + w - 23), (float)(y + 25), fmt("%d", c->keys), 15, c->keys ? C_WHITE : C_DIM, MID, 24);
-            if (c->way == 1) box(x + 8, y + 10, 74, 24, 7, RGB(226, 48, 60), RGB(150, 16, 34), 255, C_WHITE, 1.2f), text((float)(x + 45), (float)(y + 22), T("Event"), 12, C_WHITE, MID, 68);
+            if (c->way == 1 && !c->fresh) box(x + 8, y + 10, 74, 24, 7, RGB(226, 48, 60), RGB(150, 16, 34), 255, C_WHITE, 1.2f), text((float)(x + 45), (float)(y + 22), T("Event"), 12, C_WHITE, MID, 68);
         }
-        if (!own_odds(c)) text((float)(solo ? x + mid : x + w - 12), (float)(y + 222), c->have >= c->n ? T("All yours!") : fmt("%d / %d", c->have, c->n), 13, c->have >= c->n ? C_GREEN : C_SOFT, solo ? MID : RIGHT, 84);
-        if (f) lit(x, y, w, 242, 14);
-        if (r & W_PRESS) s_case = i, s_kind = own_odds(c) ? 2 : 3, s_grid = 0, s_look = -1, s_aim = 1;
+        if (!own_odds(c) && solo && c->keys > 0 && c->have < c->n && key_theme(c->key) >= 0) text((float)(x + mid), (float)(y + 210), T("Open it!"), 16, C_GREEN, MID, w - 14);      /* (he has a key to it) */
+        else if (!own_odds(c)) text((float)(solo ? x + mid : x + w - 16), (float)(y + 210), c->have >= c->n ? T("All yours!") : fmt("%d / %d", c->have, c->n), 13, c->have >= c->n ? C_GREEN : C_SOFT, solo ? MID : RIGHT, 84);
+        if (c->fresh) {                                     /* (just come, or an event's: a frame of gold and a sign that beats) */
+            box(x, y, w, H, 14, 0, 0, 0, C_GOLD, 3);
+            const int up = (int)(1.5f + 1.5f * sinf((float)now_ms() * .005f));
+            const int ev = c->way == 1, sw = ev ? 96 : 82;
+            box(x + 10, y + 12 - up, sw, 30, 8, ev ? RGB(240, 60, 70) : RGB(255, 206, 64), ev ? RGB(164, 18, 38) : RGB(240, 120, 12), 255, C_WHITE, 1.6f), text((float)(x + 10 + sw / 2), (float)(y + 27 - up), T(ev ? "Event" : "New"), 16, C_WHITE, MID, sw - 8);
+        }
+        if (f) lit(x, y, w, H, 14);
+        if (r & W_PRESS) last = s_case = i, s_kind = own_odds(c) ? 2 : 3, s_grid = 0, s_look = -1, s_aim = 1;
     }
-    if (s_chests <= 9) {                                        /* the tenth place: the odds */
-        const int x = X0 + 4 * 219, y = TOP + 246;
-        box(x, y, 210, 242, 14, RGB(30, 36, 58), RGB(14, 18, 30), 255, RGB(62, 80, 110), 1.5f);
-        text((float)(x + 105), (float)(y + 22), T("Chances"), 16, C_GOLD, MID, 190);
+    if (page == pages - 1 && shown < SHELF) {                 /* the last place, if it is free: the odds */
+        const int x = X0 + 3 * DX, y = TOP - 4 + DY;
+        box(x, y, W, H, 14, RGB(30, 36, 58), RGB(14, 18, 30), 255, RGB(62, 80, 110), 1.5f);
+        text((float)(x + mid), (float)(y + 22), T("Chances"), 16, C_GOLD, MID, 220);
         for (int k = 0; k < 4; k++) {
-            const int q = 3 - k, h = y + 50 + k * 28;
+            const int q = 3 - k, h = y + 52 + k * 26;
             box(x + 14, h - 9, 18, 18, 5, k_rare_c[q], mix(k_rare_c[q], C_INK, 110), 255, 0, 0);
-            text((float)(x + 42), (float)h, T(k_rarity[q]), 14, C_WHITE, LEFT, 104), text((float)(x + 196), (float)h, odds_text(s_odds, q), 15, k_rare_c[q], RIGHT, 50);
+            text((float)(x + 42), (float)h, T(k_rarity[q]), 14, C_WHITE, LEFT, 104), text((float)(x + W - 16), (float)h, odds_text(s_odds, q), 15, k_rare_c[q], RIGHT, 50);
         }
-        wrap((float)(x + 105), (float)(y + (s_a_day ? 164 : 180)), T("One you already have gives Zeni back."), 13, C_SOFT, 186, 18, MID);
-        if (s_a_day) text((float)(x + 105), (float)(y + 222), fmt(T("Today: %d/%d"), s_opened, s_a_day), 16, spent() ? C_RED : C_WHITE, MID, 186);
+        wrap((float)(x + mid), (float)(y + (s_a_day ? 162 : 176)), T("One you already have becomes one more copy."), 13, C_SOFT, 224, 17, MID);
+        if (s_a_day) text((float)(x + mid), (float)(y + 210), fmt(T("Today: %d/%d"), s_opened, s_a_day), 16, spent() ? C_RED : C_WHITE, MID, 220);
     }
+    if (pages > 1) { const int by = turner(X1 - 366, page, pages); if (by) page = (page + by) % pages, s_shelf_at = 0, s_aim = 1; }
 }

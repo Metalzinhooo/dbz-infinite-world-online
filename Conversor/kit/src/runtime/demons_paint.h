@@ -1,7 +1,10 @@
+#define MINO_HANDS 0xdb73c9d5e16c7e94ull
 /* The demons' colours and pictures (skins.c includes it). What each picture of their clothes is, its own colour (0: white, that
    takes any) and whose. */
 enum { D_SKIN, D_TOP, D_LEGS, D_BOOTS, D_TRIM, D_HAIR, D_PARTS };
 #include "roster_cloth.h"
+#include "epicas_paint.h"
+#define CYCLOPS (DEMONS * PACK_TOP + 20)
 /* each one's forms: his skin (0: as it is; what white becomes), clothes above and below, boots, what trims them, his hair's light;
    then of the pieces: the plate, the bone, the fire, its light, the skin of the wings */
 typedef struct { uint32_t cloth[D_PARTS], plate, bone, fire, light, web; } Fiend;
@@ -31,15 +34,35 @@ static const uint32_t *demon_colours(int look, int form) {
     static _Thread_local uint32_t c[SK_SOLIDS];
     const Fiend *f = fiend_of(look, form);
     const int tech = look >= DEMONS;
-    c[SK_MAIN] = f->plate, c[SK_TRIM] = f->bone, c[SK_DARK] = mix(f->plate, 0, look / DEMONS == PACK_SPACE ? .74f : .62f), c[SK_METAL] = tech ? mix(mix(f->bone, 0x8a90a0, .6f), f->plate, .15f) : mix(f->bone, f->plate, .55f), c[SK_LIGHT1] = f->fire;
+    c[SK_MAIN] = f->plate, c[SK_TRIM] = f->bone, c[SK_DARK] = mix(f->plate, 0, pack_row(look / DEMONS) == PACK_SPACE ? .74f : .62f), c[SK_METAL] = tech ? mix(mix(f->bone, 0x8a90a0, .6f), f->plate, .15f) : mix(f->bone, f->plate, .55f), c[SK_LIGHT1] = f->fire;
     c[SK_LIGHT2] = f->light, c[SK_ACCENT] = f->web, c[SK_SILVER] = tech ? mix(f->plate, 0xffffff, .45f) : f->bone, c[SK_GLASS] = f->fire, c[SK_GLOW] = mix(f->light, f->fire, .25f);
     if (look / DEMONS == PACK_DRUID) c[SK_METAL] = mix(mix(f->bone, 0x5a3c22, .74f), f->plate, .15f), c[SK_SILVER] = mix(f->bone, f->plate, .35f);      /* (wood) */
     if (look / DEMONS == PACK_NATAL) c[SK_DARK] = 0x2a2026, c[SK_METAL] = 0x8a5830, c[SK_SILVER] = 0xf8faff, c[SK_GLASS] = natal_hair(look % DEMONS, form) ? natal_hair(look % DEMONS, form) : 0xc8e8ff, c[SK_GLOW] = 0xffe880;      /* (leather, fur, a globe's glass) */
+    if (s_supreme && look == DEMONS * PACK_TOP + 15) c[SK_SILVER] = 0xa50c04, c[SK_GLOW] = 0xff5a08;      /* (the Minotaur's fire: crimson, ember) */
+    if (s_supreme && look == DEMONS * PACK_TOP + 15 && form > 0) c[SK_MAIN] = 0x211517, c[SK_DARK] = 0x0c0809, c[SK_METAL] = 0x4c4448, c[SK_TRIM] = 0x5c2c1c, c[SK_LIGHT1] = 0xff3a08, c[SK_LIGHT2] = 0xc0ad8c, c[SK_ACCENT] = 0x74100a, c[SK_SILVER] = 0xcc1c04, c[SK_GLOW] = 0xff8416;      /* (Asterios: burnt hide, what runs under it) */
+    if (s_supreme && look == DEMONS * PACK_TOP + 34) c[SK_SILVER] = 0xe3c291, c[SK_GLASS] = 0x8c5a38, c[SK_GLOW] = 0xffd070;      /* (Ares: skin, its creases, his eyes) */
+    if (s_supreme && look == DEMONS * PACK_TOP + 20) c[SK_SILVER] = 0x98aa96, c[SK_GLASS] = 0x4a5360, c[SK_GLOW] = 0xe4fff0, c[SK_DARK] = 0x1b1c22, c[SK_METAL] = 0xd8c08e;      /* (Polyphemus: skin, its folds, his eye, hair, wool) */
+    if (s_supreme && look / DEMONS == PACK_TOP && epic_colours(look % DEMONS, form)) memcpy(c, epic_colours(look % DEMONS, form), sizeof c);
     for (int i = 0; i < SK_SOLIDS; i++) c[i] = demon_lit(look, form, c[i]);
     return c;
 }
+#define ZEUS (DEMONS * PACK_TOP + 35)
+/* Broly as Zeus: his skin's shade and his hair's (ramps taken away from them), and the hair itself */
+static int zeus_cloth(uint64_t hash) { return hash == 0x260beba1db1784e3ull || hash == 0x11dff6023af6c968ull ? 1 : hash == 0xcb043694974b19dbull || hash == 0x3c7622cb1d937409ull ? 2 : hash == 0x66cf41307a7bcc01ull || hash == 0x82571b1a5e967ea7ull ? 3 : 0; }
+static void zeus_paint(int what, int form, uint32_t *px, uint32_t n) {
+    static const uint8_t lit[4][3] = {{0x05, 0x08, 0x10}, {0, 0, 0}, {0x14, 0x0e, 0x06}, {0x18, 0x0c, 0}}, deep[4][3] = {{0x4c, 0x50, 0x50}, {0x30, 0x38, 0x38}, {0x48, 0x3c, 0x28}, {0x54, 0x3a, 0x12}};
+    const int k = (what - 1) * 2 + (form > 0);
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t *p = (uint8_t *)&px[i];
+        if (what == 3) { p[0] = (uint8_t)(p[0] * 0xf6 / 255), p[1] = (uint8_t)(p[1] * 0xf8 / 255); continue; }
+        const int t = p[1] < 0x30 ? 0 : p[1] > 0x74 ? 0x44 : p[1] - 0x30;
+        for (int j = 0; j < 3; j++) p[j] = (uint8_t)(lit[k][j] + (deep[k][j] - lit[k][j]) * t / 0x44);
+    }
+}
 static uint32_t demon_cloth(int who, uint64_t hash) {
+    if (who == 35 && zeus_cloth(hash)) return 1;
     if (who == CHR_SBUU && hash == 0x21cfd3f1d1c703bbull) return 1;      /* (TAN_SHADE) */
+    if (hash == MINO_HANDS && who == 15) return 1;
     for (int i = k_demon_first[who]; i < k_demon_first[who + 1]; i++) if (k_demon_cloth[i].hash == hash) return 1;
     return 0;
 }
@@ -93,11 +116,26 @@ static void tan_shade(uint32_t *px, uint32_t n) {
 }
 static void demon_texture(int look, int form, uint64_t hash, uint32_t *px, uint32_t w, uint32_t h) {
     const uint32_t n = w * h;
+    if (hash == MINO_HANDS && look % DEMONS == 15 && look / DEMONS == PACK_TOP) {      /* (this ramp is taken away from them: the more of it, the darker) */
+        for (uint32_t i = 0; i < n; i++) { uint8_t *p = (uint8_t *)&px[i]; p[0] = (uint8_t)(172 + p[0] * 83 / 255), p[1] = (uint8_t)(190 + p[1] * 65 / 255), p[2] = (uint8_t)(196 + p[2] * 59 / 255); }
+        return;
+    }
+    if (hash == MINO_HANDS && look == CYCLOPS && s_supreme) {      /* (the same ramp: a giant's shade, not a man's) */
+        for (uint32_t i = 0; i < n; i++) {
+            uint8_t *p = (uint8_t *)&px[i];
+            const int t = p[2] < 0x72 ? 0 : p[2] > 0x92 ? 32 : p[2] - 0x72;
+            p[0] = (uint8_t)(0x1d + 0x4c * t / 32), p[1] = (uint8_t)(0x3c + 0x48 * t / 32), p[2] = (uint8_t)(0x6d + 0x4a * t / 32);
+        }
+        return;
+    }
+    if (look == ZEUS && s_supreme && zeus_cloth(hash)) { zeus_paint(zeus_cloth(hash), form, px, n); return; }
     if (hash == TAN_SHADE) { if (fiend_of(look, form)->cloth[D_SKIN]) tan_shade(px, n); return; }
     uint8_t *was = look / DEMONS == PACK_BASALT ? malloc(n) : NULL;
     for (uint32_t i = 0; was && i < n; i++) { const uint8_t *p = (const uint8_t *)&px[i]; was[i] = (uint8_t)((p[0] + p[1] + p[2]) / 3); }
     const Fiend *f = fiend_of(look, form);
     const int who = look % DEMONS;
+    if (look == CYCLOPS && s_supreme && hash == 0x0f5dbf3eb73961a0ull)     /* (his gauntlet has a corner of the hands' picture: skin, as the rest of it) */
+        for (uint32_t i = 0; i < n; i++) { uint8_t *p = (uint8_t *)&px[i]; const float x = (float)(i % w) / (float)w, y = (float)(i / w) / (float)h; if (x > .53f && x < .63f && y > .25f && y < .485f) p[0] = 0xd6, p[1] = 0xbc, p[2] = 0x95; }      /* (no shade is taken away from that: what is left is his skin) */
     uint8_t *a = malloc(n);
     if (!a) { free(was); return; }
     for (uint32_t i = 0; i < n; i++) { a[i] = (uint8_t)(px[i] >> 24); px[i] &= 0xFFFFFF; }
@@ -158,13 +196,17 @@ static uint32_t demon_drawn(const uint32_t *c, int which, float x, float y) {
     return drawn(c, which, x, y);
 }
 static uint32_t pack_drawn(int pack, const uint32_t *c, int which, float x, float y);
+static uint32_t cy_painted(const uint32_t *c, float x, float y);
+static int ep_drawn(int look);
+static uint32_t ep_painted(int look, const uint32_t *c, float x, float y);
 static void demon_palette(int look, int form, uint32_t *px, uint32_t w, uint32_t h) {
     const uint32_t *c = demon_colours(look, form);
     for (uint32_t y = 0; y < h; y++)
         for (uint32_t x = 0; x < w; x++) {
             const float u = ((float)x + .5f) / (float)w, v = ((float)y + .5f) / (float)h;
             const uint32_t k = (uint32_t)(u * 8) + 8 * (uint32_t)(v * 8);
-            const uint32_t o = v < .25f ? c[k < SK_SOLIDS ? k : 0] : pack_drawn(look / DEMONS, c, P_FIRST + (int)(u * 4) + 4 * (int)((v - .25f) * 4), fr(u * 4), fr((v - .25f) * 4));
+            const int own = s_supreme && (v >= .25f || (v >= .125f && u >= .375f));
+            const uint32_t o = own && look == CYCLOPS ? cy_painted(c, u, v) : own && ep_drawn(look) ? ep_painted(look, c, u, v) : v < .25f ? c[k < SK_SOLIDS ? k : 0] : pack_drawn(pack_row(look / DEMONS), c, P_FIRST + (int)(u * 4) + 4 * (int)((v - .25f) * 4), fr(u * 4), fr((v - .25f) * 4));
             px[y * w + x] = (o >> 16 & 255) | (o & 0xFF00) | (o & 255) << 16;
         }
 }

@@ -83,7 +83,7 @@ WORN(w_cell, edges(SK_LIGHT1, .13f, 0); cut(SK_MAIN, SK_ACCENT, BRIEF, .42f); br
 /* ---- of the wood: the prince of the fairies; the oak's guardian; the imp of the flowers */
 WORN(w_teen, edges(SK_TRIM, .12f, 0); cut(SK_MAIN, SK_ACCENT, BRIEF, .42f); mantle(2, 1.5f * m, SK_ACCENT); belted(SK_METAL, 1); sleeved(SK_TRIM); vines(SK_METAL, 0, 0, .8f * m); wreath(9 + 2 * k, SK_ACCENT, SK_LIGHT1); BOTH { side_(J_SHIN, d); for (int i = 0; i < 4; i++) { const float a = -1.2f + .8f * (float)i; frond((V3){sinf(a) * 1.1f, 2.6f, cosf(a) * 1.15f}, (V3){sinf(a) * .7f, .8f, cosf(a) * .7f}, BACK, 1.5f, .38f, .8f, i & 1 ? SK_ACCENT : SK_MAIN); } }
      chest_(); flower((V3){0, .75f, 1.85f}, AHEAD, .62f, 7, SK_LIGHT1, SK_LIGHT2); booted(SK_TRIM, SK_METAL, BRIEF, 1);)
-WORN(w_a16, edges(SK_TRIM, .15f, 0); s_slim = .76f, bodice(.8f, -.16f, SK_MAIN), edge(neck_line, 1, body_hang, 1.15f); s_slim = .80f, skirt_of(k_brief, 3, .30f, SK_MAIN, SK_METAL, long_hang); barkmail(); mantle(1, 1.5f, SK_ACCENT); belted(SK_METAL, 0); buckled(P_SCREEN, .70f); s_slim = .66f; sleeved(SK_MAIN); s_slim = .94f; vines(SK_METAL, SK_LIGHT1, 0, 1.0f); barkshin(SK_METAL, SK_LIGHT1, .9f); wreath(11, SK_ACCENT, SK_LIGHT1); booted(SK_DARK, SK_METAL, BRIEF, 0);)
+WORN(w_a16, edges(SK_TRIM, .15f, 0); s_slim = .91f, bodice(.8f, -.16f, SK_MAIN), edge(neck_line, 1, body_hang, 1.15f); s_slim = .93f, skirt_of(k_brief, 3, .30f, SK_MAIN, SK_METAL, long_hang); barkmail(); mantle(1, 1.5f, SK_ACCENT); belted(SK_METAL, 0); buckled(P_SCREEN, .70f); s_slim = .66f; sleeved(SK_MAIN); s_slim = .94f; vines(SK_METAL, SK_LIGHT1, 0, 1.0f); barkshin(SK_METAL, SK_LIGHT1, .9f); wreath(11, SK_ACCENT, SK_LIGHT1); booted(SK_DARK, SK_METAL, BRIEF, 0);)
 WORN(w_kbuu, edges(SK_TRIM, .13f, 0); cut(SK_MAIN, SK_ACCENT, BELL, .48f); jagged(SK_ACCENT, SK_TRIM); belted(SK_ACCENT, 1); sleeved(SK_TRIM); vines(SK_ACCENT, 0, 0, .7f); chest_(); flower((V3){0, .75f, 1.95f}, AHEAD, .70f, 8, SK_LIGHT1, SK_LIGHT2); BOTH { side_(J_SHOULDER_HALF, d); flower(vx(d, .55f, .85f, 0), unit(vx(d, .7f, 1, 0)), .95f, 7, SK_MAIN, SK_LIGHT1); } studs(2, SK_TRIM); booted(SK_ACCENT, SK_MAIN, BRIEF, 1);)
 /* ---- of the north: the prince of the frost; its emperor; the king of sweets */
 WORN(w_ggt, edges(SK_SILVER, .24f, 10); cut(SK_MAIN, SK_ACCENT, BRIEF, 0); edge(front_line, 1, body_hang, .85f); studs(4, SK_TRIM); belted(SK_ACCENT, 1); sleeved(SK_MAIN); capelet(SK_ACCENT, SK_SILVER); crown(7, .9f + .25f * (float)k, SK_SILVER, SK_LIGHT1); s_bone = SKULL; disc((V3){0, 1.52f, 1.24f}, AHEAD, .28f, .2f, .2f, SK_SILVER, SK_LIGHT1);
@@ -109,11 +109,18 @@ WORN(w_gold, const int brief = k == 1 || k == 3; edges(SK_TRIM, .15f, 0); cut(SK
      if (k == 5) ribs(3);
      booted(SK_DARK, SK_TRIM, brief ? BRIEF : COAT, k > 3);)
 #undef WORN
+#include "olimpo.h"
+#include "ciclope.h"
+#include "epicas_kit.h"
+#include "epicas.h"
 static void (*const k_wear_make[DEMONS])(int) = {[0] = w_goku, [1] = w_ggt, [3] = w_teen, [4] = w_gohan, [7] = w_vegeta, [8] = w_vgt, [9] = w_trunks, [12] = w_piccolo, [23] = w_frieza, [24] = w_a16, [25] = w_a17, [26] = w_a18, [28] = w_cell, [29] = w_buu, [31] = w_kbuu, [34] = w_bardock, [35] = w_broly, [40] = w_janemba};
-static uint8_t s_hats_l[DEMONS][6];
+typedef void (*Wear)(int);
+static Wear wear_of(int pack, int who) { return pack != PACK_TOP ? k_wear_make[who] : olimpo_epic(who) ? epic_wear(who) : who == 15 ? w_minotaur : who == 20 ? w_polyphemus : who == 34 ? w_ares : NULL; }
+static uint8_t s_hats_l[2 * DEMONS][6];                     /* (the second half: Olympus's) */
+#define HATS(pack, who) ((who) + DEMONS * ((pack) == PACK_TOP))
 /* what a higher form adds, whoever he is: caps with spires on his shoulders, fins on his arms, a circlet over his head */
 static void ascended(int pack, int who, int k) {
-    if (k < 1) return;
+    if (k < 1 || who == 15) return;                        /* (the Minotaur's has a body of its own: asterio.h) */
     const float s = .55f + .28f * (float)(k > 4 ? 4 : k);
     const int cap_ = !(who == 28 || who == 8 || who == 24 || who == CHR_BROLY || who == CHR_GOKU);      /* (these have theirs) */
     BOTH {

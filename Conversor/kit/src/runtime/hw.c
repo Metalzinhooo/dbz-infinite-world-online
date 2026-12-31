@@ -1,4 +1,4 @@
-/*
+﻿/*
  * Everything the recompiled code reaches through an address that is not plain main memory: memory mirrors,
  * the scratchpad, VU memory, the EE's hardware registers (timers, DMA controller, interrupt controller,
  * VIF / GIF / IPU) and the GS's privileged registers. DMA transfers run to completion when started.

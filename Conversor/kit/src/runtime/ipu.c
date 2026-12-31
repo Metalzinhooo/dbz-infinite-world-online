@@ -1051,6 +1051,18 @@ void ipu_write32(uint32_t a, uint32_t v) {
         if ((v >> 28) == 3 || (v >> 28) == 4)
             s_data = 0;
         if (!was_busy && s_inline_ok) {
+            /* the short reads (three commands in four, a hundred thousand a second): with this much there they cannot
+               have to wait, so there is nothing to keep for undoing them */
+            if (((v >> 28) == 3 || (v >> 28) == 4) && avail() >= 128) {
+                run_command(v);
+                s_busy = 0;
+                s_starved = 0;
+                s_n_inline++;
+                wake_guest();
+                unlock_flush();
+                kernel_raise_intc(8);   /* IPU */
+                return;
+            }
             Snap sn;
             uint64_t t0 = (s_n_inline & 15) == 0 ? rt_now_us() : 0;   /* (one in 16 timed) */
             snap_take(&sn);
@@ -1100,10 +1112,11 @@ void ipu_fifo_write(const Q *q) {
 
 void ipu_fifo_read(Q *q) {
     plat_mutex_lock(M);
-    for (int tries = 0; !s_out_n && s_busy && tries < 50; tries++)
+    for (int tries = 0; !s_out_n && s_busy && tries < 50; tries++) {
         s_guest_waiting++;
         plat_cond_timedwait_us(C_guest, M, 200);
         s_guest_waiting--;
+    }
     if (s_out_n) {
         memcpy(q, s_out[s_out_head], 16);
         s_out_head = (s_out_head + 1) % OUTQ;

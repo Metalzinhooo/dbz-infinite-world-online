@@ -203,7 +203,8 @@ class Shop:
 
     def any_key(self):
         """Uma das raras, ao acaso."""
-        ids = [k['id'] for k in self.b.cfg['loja'].get('chaves', []) if not k.get('evento') and not k.get('esferas')]
+        off = self.unborn()
+        ids = [k['id'] for k in self.b.cfg['loja'].get('chaves', []) if not k.get('evento') and not k.get('esferas') and k['id'] not in off]
         return secrets.choice(ids) if ids else None
 
     def season_event(self):
@@ -243,7 +244,8 @@ class Shop:
         now = self.b.now()
         out = [i for i in self.b.cfg['loja']['itens'] if i.get('de', 0) <= now < i.get('ate', 1 << 40)]
         c = self.control
-        return [{**i, 'preco': c.price(i), 'so_codigo': c.hidden(i)} for i in out] if c else out
+        shut = {p for b in self.b.cfg['loja'].get('baus', []) if (c.hidden(b) if c else b.get('so_codigo')) for p in b.get('pacotes', [])}
+        return [{**i, 'preco': c.price(i) if c else i['preco'], 'so_codigo': (c.hidden(i) if c else i.get('so_codigo')) or i['id'] in shut} for i in out]      # (os trajes de um bau escondido tambem estao)
 
     def has(self, pid, item):
         return bool(self.b.one('SELECT 1 FROM owned WHERE player=? AND item=?', pid, item))
@@ -269,7 +271,35 @@ class Shop:
     # baus, ou os 42 juntados) tem a linha "PACOTE" e nada muda para ele.
     def chests(self):
         c = self.control
-        return [{**i, 'preco': c.price(i), 'so_codigo': c.hidden(i)} if c else i for i in self.b.cfg['loja'].get('baus', [])]
+        out = [{**i, 'preco': c.price(i), 'so_codigo': c.hidden(i)} if c else i for i in self.b.cfg['loja'].get('baus', [])]
+        out.sort(key=self.place)
+        off = self.unborn()                                        # (a chave de um bau escondido nao sai de nenhum outro)
+        return [{**i, 'itens': {k: r for k, r in i['itens'].items() if k not in off}} if off & set(i.get('itens', ())) else i for i in out]
+
+    def born(self, chest):
+        """Quando o dono mostrou esta colecao pela primeira vez (0: sempre esteve aqui)."""
+        return self.control.get('items', {}).get(chest['id'], {}).get('born', 0) if self.control else 0
+
+    def fresh(self, chest):
+        """Em destaque: o recem-chegado, e o do evento enquanto ele dura."""
+        e, at = self.season_event(), self.born(chest)
+        if e and e['chave'] == chest.get('chave'):
+            return True
+        return bool(at) and self.b.now() - at < self.b.cfg['loja']['sorteio'].get('destaque_dias', 14) * DAY
+
+    def place(self, chest):
+        """A fila: o gratis, os em destaque (o do evento, depois o ultimo que chegou), os de sempre, e no fim os que sairam do destaque."""
+        at, event = self.born(chest), (self.key(chest.get('chave', '')) or {}).get('evento')
+        if chest.get('gratis'):
+            return 0, 0
+        if self.fresh(chest):
+            return 1, -1e12 if event else -at
+        return (4, 0) if event else (3, at) if at else (2, 0)
+
+    def unborn(self):
+        """As chaves dos baus de colecao que o dono ainda nao mostrou: ninguem as ganha antes da colecao."""
+        c = self.control
+        return {i['chave'] for i in self.b.cfg['loja'].get('baus', []) if 'chave' in i and (c.hidden(i) if c else i.get('so_codigo'))}
 
     def who(self, pack):
         """Os lutadores de um pacote: os 42, ou so os que o item diz (os lendarios: tres de cada colecao)."""

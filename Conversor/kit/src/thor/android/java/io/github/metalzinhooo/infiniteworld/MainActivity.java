@@ -378,6 +378,8 @@ public class MainActivity extends Activity {
             case KeyEvent.KEYCODE_BUTTON_R1: return Pad.R1;
             case KeyEvent.KEYCODE_BUTTON_L2: return Pad.L2;
             case KeyEvent.KEYCODE_BUTTON_R2: return Pad.R2;
+            case KeyEvent.KEYCODE_BUTTON_THUMBL: return 0x200;     // (L3 e R3: so o convite de um amigo os usa)
+            case KeyEvent.KEYCODE_BUTTON_THUMBR: return 0x400;
             case KeyEvent.KEYCODE_BUTTON_START: return Pad.START;
             case KeyEvent.KEYCODE_BUTTON_SELECT: return Pad.SELECT;
             default: return 0;

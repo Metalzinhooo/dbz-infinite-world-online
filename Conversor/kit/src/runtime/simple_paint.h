@@ -270,8 +270,10 @@ static int rare_ink(int pack, int who, int part, float x, float y) {
     if (who % 3 == 1) x = 128 - x;
     return design_at(pack, kind, x, y);
 }
+#include "olimpo_simple.h"
 static void simple_texture(int look, int rich, uint64_t hash, uint32_t *px, uint32_t w, uint32_t h) {
     const int who = look % DEMONS, pack = look / DEMONS;
+    if (pack == PACK_OLIMPO) { greek_texture(who, rich, hash, px, w, h); return; }
     const Dye *d = &k_dyes[pack][(who + who / 3 + (rich ? 1 : 0)) % 3];      /* (the common one: only this; the rare one: drawings on it) */
     const uint32_t n = w * h;
     if (hash == TAN_SHADE) return;

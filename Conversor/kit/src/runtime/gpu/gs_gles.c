@@ -1,4 +1,4 @@
-/*
+﻿/*
  * GS on the GPU (OpenGL ES 2: vitaGL on the Vita, Mesa on the PC for tests).
  *
  * The GS front end (gsref/gs_core.c) still reads the game's GIF data, keeps the GS registers and GS memory and
@@ -13,10 +13,13 @@
  * whose address is a render target's (or lies whole page rows inside one) is sampled from that target.
  * Colour as the GS has it: 0x80 = 1.0 for vertex colour and alpha (the shader rescales). Alpha is stored / 128.
  */
+#ifndef __SWITCH__
 #include <sys/mman.h>
+#endif
 #include <math.h>
 #include "pc_debug.h"
 #include "config.h"
+#include "../light_styles.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -541,6 +544,7 @@ void gpu_still_empty(void) { s_still_head = 0; }
 #define SLOTS 1024
 typedef struct Slot {
     uint64_t key_tex0, key_texa;
+    uint32_t signs;                    /* the game's own buttons, painted as the player's (thor/buttons.c): for which, 0 none */
     uint32_t gen;            /* sum of the page generations it was last checked at */
     unsigned upseq;          /* gGsUploadSeq when it was last checked: nothing written to GS memory since */
     uint64_t chash;          /* hash of the GS memory it was decoded from (texture and palette pages) */
@@ -551,6 +555,15 @@ typedef struct Slot {
     uint16_t pw, ph;         /* the picture uploaded into it whole, from its corner (0: not known): put_box's edges */
     uint8_t relief;          /* a line of text cut by the picture's edge: moved a texel right, soft edges added (text_relief) */
 } Slot;
+static uint32_t signs_now(void) {   /* changes with the device in use and its bindings */
+#ifdef IW_THOR
+    extern int input_kind(void);
+    extern volatile uint32_t g_cfg_serial;
+    return 1u + (uint32_t)input_kind() + g_cfg_serial * 8u;
+#else
+    return 0;
+#endif
+}
 static Slot s_slots[SLOTS];
 static uint32_t s_frame;
 static uint64_t s_tex_bytes;   /* the decoded textures' size in the slots (each RGBA, its full 2^n size) */
@@ -730,7 +743,7 @@ static int texture_slot(uint64_t t0, uint64_t texa) {
     if (nomemo < 0) nomemo = getenv("IW_NO_TMEMO") != NULL;
     if (!nomemo && !sv && memo[mh].gen == pgen && memo[mh].key == mkey && memo[mh].texa == ktexa) {
         Slot *s = &s_slots[memo[mh].slot];
-        if (s->used && s->key_tex0 == key && s->key_texa == ktexa && s->chash == memo[mh].ch) {   /* (not since taken by another) */
+        if (s->used && s->key_tex0 == key && s->key_texa == ktexa && s->chash == memo[mh].ch && (!s->signs || s->signs == signs_now())) {   /* (not since taken by another) */
             s->last_frame = s_frame;
             gGpuTexHits++;
             return memo[mh].slot;
@@ -768,7 +781,7 @@ static int texture_slot(uint64_t t0, uint64_t texa) {
     for (int k = 0; k < 8; k++) {
         int i = (int)((h + (uint32_t)k) % SLOTS);
         Slot *s = &s_slots[i];
-        if (s->used && s->key_tex0 == key && s->key_texa == ktexa && s->chash == ch) {
+        if (s->used && s->key_tex0 == key && s->key_texa == ktexa && s->chash == ch && (!s->signs || s->signs == signs_now())) {
             s->last_frame = s_frame;
             gGpuTexHits++;
             memo[mh].key = mkey; memo[mh].texa = ktexa; memo[mh].gen = pgen; memo[mh].ch = ch; memo[mh].slot = i;
@@ -789,6 +802,7 @@ static int texture_slot(uint64_t t0, uint64_t texa) {
     s->key_tex0 = key;
     s->key_texa = ktexa;
     s->chash = ch;
+    s->signs = 0;
     {
         uint32_t uw, uh;
         Gs_TextureUploadSize(t0, &uw, &uh);
@@ -836,6 +850,9 @@ static int texture_slot(uint64_t t0, uint64_t texa) {
         uint32_t k = (uint32_t)buttons_texture(Gs_TextureUploadHash(t0), &o->pixels, tw, th, s->pw, s->ph, s->relief);
         o->w *= k;
         o->h *= k;
+#ifdef IW_THOR
+        if (k > 1) s->signs = signs_now();
+#endif
     }
 #endif
     gGpuTexDecodes++;
@@ -880,14 +897,17 @@ static void tex_budget(void) {
         if (budget < (8u << 20)) budget = 8u << 20;
     }
     g_tex_mb = (uint32_t)(s_tex_bytes >> 20);
-    if (s_tex_bytes <= budget || (s_frame & 15))
+    static int kind = -1;                                /* (another quality chosen: all of them again) */
+    static uint32_t again;
+    if (kind != g_cfg[CF_TEX]) again = kind < 0 ? 0 : s_frame | 1, kind = g_cfg[CF_TEX];
+    if (!again && (s_tex_bytes <= budget || (s_frame & 15)))
         return;
     List *L = &s_lists[s_fill];
-    uint64_t goal = budget / 4 * 3;
+    uint64_t goal = again ? 0 : budget / 4 * 3;
     while (s_tex_bytes > goal) {
         int oldest = -1;
         for (int i = 0; i < SLOTS; i++)
-            if (s_slots[i].used && s_frame - s_slots[i].last_frame > 120 &&
+            if (s_slots[i].used && (again || s_frame - s_slots[i].last_frame > 120) &&
                 (oldest < 0 || s_slots[i].last_frame < s_slots[oldest].last_frame))
                 oldest = i;
         if (oldest < 0)
@@ -903,6 +923,7 @@ static void tex_budget(void) {
         o->slot = oldest;
         g_tex_freed++;
     }
+    again = 0;
     g_tex_mb = (uint32_t)(s_tex_bytes >> 20);
 }
 
@@ -1026,9 +1047,12 @@ static void state_for(int ctx, DState *d) {
             d->tsv = (float)th / (float)g_movie_h;
             d->tov = 0;
         }
-        /* a render target as texture: its base exactly, else whole page rows inside one */
+        /* a render target as texture: its base exactly, else whole page rows inside one. A texture wider (TBW) than
+           anything drawn there is not that target but GS memory used again: a fight leaves a 256-wide target at 2a00,
+           and the story's cutscenes then read a 512-wide picture there (their right half came out as stretched lines) */
+        uint32_t tbw = (uint32_t)((tex0 >> 14) & 0x3F);
         for (int i = 0; i < TARGETS && t < 0; i++) {
-            if (s_tgt[i].used && s_tgt[i].fbp * 32 == tbp && Gs_PsmBits((uint32_t)(tex0 >> 20) & 0x3F) >= 16) {
+            if (s_tgt[i].used && s_tgt[i].fbp * 32 == tbp && tbw <= s_tgt[i].fbw && Gs_PsmBits((uint32_t)(tex0 >> 20) & 0x3F) >= 16) {
                 t = i;
                 uint32_t tw = 1u << ((tex0 >> 26) & 15), th = 1u << ((tex0 >> 30) & 15);
                 d->tex = -2 - (int)s_tgt[i].fbp;
@@ -1038,7 +1062,7 @@ static void state_for(int ctx, DState *d) {
             }
         }
         for (int i = 0; i < TARGETS && t < 0; i++) {
-            if (!s_tgt[i].used)
+            if (!s_tgt[i].used || tbw > s_tgt[i].fbw)
                 continue;
             uint32_t base = s_tgt[i].fbp * 32, rowblocks = 32 * (s_tgt[i].fbw ? s_tgt[i].fbw : 10);
             if (tbp >= base && tbp < base + rowblocks * (TGT_H / 32) && (tbp - base) % rowblocks == 0 &&
@@ -3245,7 +3269,8 @@ static const char *k_fs =
     "    else keep = a != u_aref;\n"
     "    if (!keep) discard;\n"
     "  }\n"
-    "  if (u_fix >= 0.0) c.a = u_fix;\n"
+    "  if (u_fix >= 2.0) c = vec4(u_fix - 2.0);\n"
+    "  else if (u_fix >= 0.0) c.a = u_fix;\n"
     "  gl_FragColor = clamp(c, 0.0, 1.0);\n"
     "}\n";
 
@@ -3352,7 +3377,8 @@ static const char *k_fs_var =
     "  if (u_atv.z * (ax - u_atv.x) * (u_atv.y - ax) < 0.0) discard;\n"
     "#endif\n"
     "#if FIX\n"
-    "  c.a = CF(u_fix);\n"
+    "  if (u_fix >= 2.0) c = CV4(vec4(u_fix - 2.0));\n"
+    "  else c.a = CF(u_fix);\n"
     "#endif\n"
     "#if MAGIC\n"   /* an energy attack in a colour of ours: as bright; what was coloured in the edge's, what was white in the heart's */
     "  CV3 me = min(c.rgb, CV3(1.0)); CF mh = max(me.r, max(me.g, me.b)); CF ml = min(me.r, min(me.g, me.b));\n"
@@ -3433,7 +3459,31 @@ static const char *k_defl_fs =
     "void main() {\n"
     "  gl_FragColor = vec4(0.5 * (texture2D(u_tex, v_uv).rgb + texture2D(u_tex, v_uv + vec2(0.0, u_dv)).rgb), u_a);\n"
     "}\n";
+/* (a computer's "Maximum", res_init: the picture twice the screen each way) every pixel of the screen from sixteen of the
+   picture's around it, the near ones the most: edges without steps */
+static const char *k_fine_fs =
+    "precision highp float;\n"
+    "varying vec2 v_uv;\n"
+    "uniform sampler2D u_tex;\n"
+    "uniform vec4 u_r0;\n"
+    "uniform vec4 u_r1;\n"
+    "uniform vec4 u_r2;\n"
+    "uniform vec2 u_px;\n"
+    "void main() {\n"
+    "  vec2 o = vec2(u_px.x, -u_px.y);\n"
+    "  vec4 t = vec4(0.25 * (texture2D(u_tex, v_uv + u_px).rgb + texture2D(u_tex, v_uv - u_px).rgb + texture2D(u_tex, v_uv + o).rgb + texture2D(u_tex, v_uv - o).rgb), 1.0);\n"
+    "  gl_FragColor = vec4(clamp(vec3(dot(t, u_r0), dot(t, u_r1), dot(t, u_r2)), 0.0, 1.0), 1.0);\n"
+    "}\n";
+static GLuint s_fine_prog;
+static int s_twice;
 static GLuint s_defl_grade_prog, s_defl_prog;
+/* what puts a target's picture on the screen */
+static GLuint show_prog(float tw, float th) {
+    if (!s_twice || !s_fine_prog || !s_grade_prog) return s_grade_prog ? s_grade_prog : s_blit_prog;
+    glUseProgram(s_fine_prog);
+    glUniform2f(glGetUniformLocation(s_fine_prog, "u_px"), .75f / (tw * s_rsx), .75f / (th * s_rsy));
+    return s_fine_prog;
+}
 /* the colours as the player has them now (config.h), over the port's own: the environment's numbers win (tests) */
 static void grade_set(void) {
     static uint32_t seen;
@@ -3450,8 +3500,8 @@ static void grade_set(void) {
     static const float w[3] = {0.299f, 0.587f, 0.114f};
     static const char *rn[3] = {"u_r0", "u_r1", "u_r2"};
     float sc = g[1] / (1 - g[3]), of = (.5f - .5f * g[1] + g[2] - g[3]) / (1 - g[3]);
-    for (int p = 0; p < 2; p++) {
-        GLuint pg = p ? s_defl_grade_prog : s_grade_prog;
+    for (int p = 0; p < 3; p++) {
+        GLuint pg = p == 2 ? s_fine_prog : p ? s_defl_grade_prog : s_grade_prog;
         if (!pg) continue;
         glUseProgram(pg);
         glUniform1i(glGetUniformLocation(pg, "u_tex"), 0);
@@ -3564,6 +3614,10 @@ static void res_init(void) {
         return;
     const char *e = getenv("IW_RES");
     float f = e ? (float)atof(e) : 0.0f;
+    int twice = 0;
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
+    if (f == 4.0f) f = 0.0f, twice = s_twice = 1;      /* (a computer's "Maximum": twice the screen each way, every pixel of it the mean of four: no jagged edges) */
+#endif
     if (f > 0.25f && f <= 4.0f) {
         s_rsx = s_rsy = f;
     } else {   /* (build 258: Vita Settings > Resolution, 100 / 90 / 80 / 70% of the screen's, read here once) */
@@ -3573,6 +3627,8 @@ static void res_init(void) {
 #ifdef IW_THOR
         plat_gl_screen(&sw, &sh);   /* (the Thor's top screen) */
 #endif
+        if (twice) p = sh > 1440 ? 2880.0f / (float)sh : 2.0f;      /* (a 4K screen: less, for the memory) */
+        if (p < 1.0f && twice) p = 1.0f;
         s_rsx = (float)sw / 512.0f * p;
         s_rsy = (float)sh / 448.0f * p;
     }
@@ -3846,6 +3902,7 @@ static void use_prog(Prog *P) {
     }
 }
 static uint32_t s_slot_param[SLOTS];   /* texture parameters set on each slot's texture (0: unknown) */
+static uint8_t s_slot_big[SLOTS];        /* (render thread) made bigger as it was uploaded: 1 twice, 2 four times (tex_bigger) */
 static uint16_t s_slot_wh[SLOTS][2];    /* (render thread: each slot's texture's size, as last uploaded) */
 static uint8_t s_slot_mip[SLOTS];       /* (render thread: its texture has mipmaps, mip_3d) */
 volatile uint32_t g_rt_mips;
@@ -3986,6 +4043,80 @@ static void zofs(const Op *o, const DState *d, float *zsc, float *zof) {
         *zof = 1.0f - eb;
     }
 }
+/* The textures made bigger (CF_TEX; IW_TEXUP wins, tests), once, by the GPU, as each is uploaded: twice or four times, a pass
+   for each doubling (thor/upscale.h). The small ones are left alone: ramps the cel shading reads its steps from, single
+   colours. Only what is seen changes. At a pass's edges the other side counts when the texture goes round (its two edges
+   alike). Returns how many doublings, the texture's own pixels in `out`. */
+#include "../../thor/upscale.h"
+static int tex_goes_round(const uint32_t *px, uint32_t w, uint32_t h, int down) {
+    uint32_t far_ = 0, n = down ? w : h;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t a = down ? px[i] : px[i * w], b = down ? px[(h - 1) * w + i] : px[i * w + w - 1];
+        for (int k = 0; k < 32; k += 8) { const int d = (int)(a >> k & 255) - (int)(b >> k & 255); far_ += (uint32_t)(d < 0 ? -d : d); }
+    }
+    return far_ < n * 4u * 14u;
+}
+static int tex_want(void) {
+    static int forced = -2;
+    if (forced == -2) forced = getenv("IW_TEXUP") ? atoi(getenv("IW_TEXUP")) : -1;
+    return forced >= 0 ? forced : g_cfg[CF_TEX];
+}
+static int tex_bigger(GLuint out, const uint32_t *px, uint32_t w, uint32_t h) {
+    static GLuint prog, fbo;
+    static GLint u_size;
+    static int bad;
+    int n = tex_want();
+    if (n <= 0 || bad || w < 32 || h < 32 || (w & (w - 1)) || (h & (h - 1))) return 0;
+    while (n && (w << n > 2048 || h << n > 2048)) n--;
+    if (!n) return 0;
+    if (!prog) {
+        prog = program(k_blit_vs, k_upscale_fs, 1);
+        if (!prog) { bad = 1; return 0; }
+        u_size = glGetUniformLocation(prog, "u_size");
+        glUseProgram(prog);
+        glUniform1i(glGetUniformLocation(prog, "u_tex"), 0);
+        glGenFramebuffers(1, &fbo);
+    }
+    const GLint ws = tex_goes_round(px, w, h, 0) ? GL_REPEAT : GL_CLAMP_TO_EDGE, wt = tex_goes_round(px, w, h, 1) ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+    static const float q[] = {-1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1, 1};
+    GLuint t[2];
+    glGenTextures(2, t);
+    glDisable(GL_SCISSOR_TEST), glDisable(GL_BLEND), glDisable(GL_DEPTH_TEST), glDisable(GL_CULL_FACE), glDisable(GL_STENCIL_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_FALSE);
+    int ok = 1;
+    for (int i = 0; i < n && ok; i++) {
+        const GLuint from = t[i & 1], to = i == n - 1 ? out : t[!(i & 1)];
+        glBindTexture(GL_TEXTURE_2D, to);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)(w << (i + 1)), (GLsizei)(h << (i + 1)), 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glBindTexture(GL_TEXTURE_2D, from);
+        if (!i) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, ws);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wt);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, to, 0);
+        ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        if (!ok) break;
+        glViewport(0, 0, (GLsizei)(w << (i + 1)), (GLsizei)(h << (i + 1)));
+        glUseProgram(prog);
+        glUniform2f(u_size, (float)(w << i), (float)(h << i));
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glDisableVertexAttribArray(2), glDisableVertexAttribArray(3), glDisableVertexAttribArray(4);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 16, q);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 16, q + 2);
+        glEnableVertexAttribArray(0), glEnableVertexAttribArray(1);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    glEnableVertexAttribArray(2), glEnableVertexAttribArray(3), glEnableVertexAttribArray(4);
+    glDeleteTextures(2, t);
+    glBindTexture(GL_TEXTURE_2D, out);
+    if (!ok) bad = 1, rt_log("GPU: no bigger textures here");
+    return ok ? n : 0;
+}
 static int mip_3d(void) {
     static int m = -1;
     if (m < 0) {
@@ -4047,7 +4178,7 @@ static void gc_u4(int k, float x, float y, float z, float w) {
 }
 /* an energy attack's colours; the rainbow's go round, its edge a third of a turn ahead of its heart */
 static void magic_uniforms(int magic) {
-    const MagicLook *l = &k_magic[magic > MAGICS ? 0 : magic];
+    const MagicLook *l = &k_magic[magic > MAGIC_STORM ? 0 : magic];
     if (magic > 16) {                                /* the game's own aura on one who wears one of the shop's (skins.h) */
         const AuraLook *a = &k_aura[magic - 16];
         if (a->hue <= 0) {
@@ -4057,7 +4188,7 @@ static void magic_uniforms(int magic) {
         }
     } else if (magic != MAGIC_RAINBOW) {
         gc_u3(U_MAGIC, l->edge[0], l->edge[1], l->edge[2]);
-        gc_u4(U_HEART, l->heart[0], l->heart[1], l->heart[2], 1.0f);
+        gc_u4(U_HEART, l->heart[0], l->heart[1], l->heart[2], magic == MAGIC_ZEUS ? .48f : magic == MAGIC_STORM ? .92f : magic >= MAGIC_ARES ? .55f : 1.0f);
         return;
     }
     float c[2][3];
@@ -4128,6 +4259,10 @@ static void blend_factors(const DState *d, GLenum *peq, GLenum *psf, GLenum *pdf
         df = x;
         sf = dd == 0 ? GL_ONE : GL_ZERO;
         if (dd == 1) { sf = GL_ZERO; df = GL_ONE; }
+        /* Cd * FIX + Cd (the shader writes FIX as the colour too, u_fix + 2): the way back of the shadows under the
+           story fields' coins (a volume darkens the frame by half, then doubles it where nothing is inside it); left
+           undone, each coin had a dark block hanging under it */
+        if (dd == 1 && d->bc == 2) { sf = GL_DST_COLOR; df = GL_ONE; }
     } else if (a == 2 && b == 0) {
         if (dd == 1) { eq = GL_FUNC_REVERSE_SUBTRACT; sf = x; df = GL_ONE; }
         else { sf = GL_ZERO; df = GL_ZERO; }
@@ -5217,6 +5352,11 @@ static void flip_resolve(const List *L) {
         flip_make();
     s_flip_pend.on = 0;
 }
+static int soft_shadows(void);   /* (below, with the lighting styles) */
+static void shadow_soften(RTgt *t);
+static int s_frame_lit;   /* the picture in the game's frame (070) was lit before its HUD: not again on the screen */
+static int light_mode(void);
+static void light_post(GLuint dst, int x, int w, int h, int flip);
 static void draw_list(List *L) {
     s_rframe++;
     flip_resolve(L);   /* (before anything of this list touches GL)*/
@@ -5490,6 +5630,7 @@ static void draw_list(List *L) {
     RTgt *cur = NULL;
     uint32_t cur_state = ~0u;
     int cur_box = -1, cur_nk = 0, nat_bad = 0;
+    int drew_frame = 0, saw3d = 0;
     int ate_eff = 0, atst_eff = 0, two_pass = 0, date3 = 0, sharp = 0;
     GLboolean d3m[4] = {0};   /* (date3: the colour pass's masks, RGB and depth) */
     static uint8_t mid_read[SLOTS];
@@ -5524,7 +5665,9 @@ static void draw_list(List *L) {
             }
             gc_tex((GLuint)s_slot_tex[o->slot]);
             glGetError();
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)o->w, (GLsizei)o->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, o->pixels);
+            const int big = tex_bigger((GLuint)s_slot_tex[o->slot], o->pixels, o->w, o->h);
+            if (!big) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)o->w, (GLsizei)o->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, o->pixels);
+            s_slot_big[o->slot] = (uint8_t)big;
             {   /* (build 259: a texture the GPU's memory had no room for, logged: the planet scene's black screen and
                    crash, players' reports) */
                 GLenum ge = glGetError();
@@ -5535,13 +5678,19 @@ static void draw_list(List *L) {
                     rt_log("GPU: texture %ux%u (slot %d) not made: GL error %x%s", o->w, o->h, o->slot, ge, mi);
                 }
             }
-            s_slot_wh[o->slot][0] = (uint16_t)o->w;
-            s_slot_wh[o->slot][1] = (uint16_t)o->h;
+            s_slot_wh[o->slot][0] = (uint16_t)(o->w << big);
+            s_slot_wh[o->slot][1] = (uint16_t)(o->h << big);
             s_slot_mip[o->slot] = 0;
-            if (o->hv && mip_3d()) {
+            if ((o->hv && mip_3d()) || big) {
                 glGenerateMipmap(GL_TEXTURE_2D);
-                s_slot_mip[o->slot] = 1;
+                s_slot_mip[o->slot] = o->hv && mip_3d();
                 g_rt_mips++;
+            }
+            if (big) {                                    /* (it drew: the list goes on as after a copy) */
+                s_slot_param[o->slot] = 0;
+                gc_reset();
+                cur = NULL;
+                cur_fmt = -1;
             }
 #ifdef IW_PC_DEBUG
             if (area_every() > 0 && s_area_vhi && s_area_in) {
@@ -5771,6 +5920,52 @@ static void draw_list(List *L) {
             }
         }
         if (o->state != cur_state) {
+            {   /* (soft shadows: a shadow map softened at its first read after it is drawn; the map is target 150, or
+                   its copy drawn at the list's start: 0x10000 | 150 << 4 | k, hoist_segments) */
+                static uint32_t soft_at[2];   /* (the list each was last softened in) */
+                const uint32_t read = d->tex <= -2 ? (uint32_t)(-2 - d->tex) : 0;
+                const int k = read != 0x150;
+                if (d->fbp == 0x150)
+                    soft_at[0] = 0;
+                else if (d->date && (read == 0x150 || (read & ~15u) == (0x10000u | 0x150u << 4)) && soft_at[k] != s_rframe && soft_shadows()) {
+                    RTgt *m = rtarget(read, 0, 0);
+                    soft_at[k] = s_rframe;
+                    if (m) {
+                        shadow_soften(m);
+                        gc_reset();
+                        cur = NULL;
+                        cur_fmt = -1;
+                    }
+                }
+            }
+            /* (lighting: the HUD's draws are those whose alpha test never passes and writes the colour anyway; before the
+               first of them, after the list's 3D, the frame is lit, so the HUD is drawn over it in its own colours) */
+            if (d->fbp == 0x70) {
+                if (!drew_frame)
+                    drew_frame = 1, s_frame_lit = 0;
+                if (o->hv)
+                    saw3d = 1;
+                else if (saw3d && !s_frame_lit && d->ate && d->atst == 0 && d->afail != 0 && light_mode() > 0) {
+                    RTgt *f = rtarget(d->fbp, d->fbw, 1);
+                    int w = rsx((int)L->disp_w), h = rsy((int)L->disp_h);
+                    if (w > f->pw) w = f->pw;
+                    if (h > f->ph) h = f->ph;
+                    glDisable(GL_SCISSOR_TEST);
+                    glDisable(GL_BLEND);
+                    glDisable(GL_DEPTH_TEST);
+                    glDisable(GL_CULL_FACE);
+                    glDepthMask(GL_FALSE);
+                    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                    light_post(f->fbo, 0, w, h, 1);
+                    glEnableVertexAttribArray(2);
+                    glEnableVertexAttribArray(3);
+                    glEnableVertexAttribArray(4);
+                    s_frame_lit = 1;
+                    gc_reset();
+                    cur = NULL;
+                    cur_fmt = -1;
+                }
+            }
             cur_state = o->state;
             RTgt *t = rtarget(d->fbp, d->fbw, 1);
             if (t != cur)
@@ -5802,7 +5997,7 @@ static void draw_list(List *L) {
                     key |= PV_FIX;
                 if (date_mode(d) == 2)
                     key |= PV_PREMUL;
-                if (d->magic && (d->magic <= MAGICS || (d->magic > 16 && d->magic <= 16 + AURAS)))
+                if (d->magic && (d->magic <= MAGIC_STORM || (d->magic > 16 && d->magic <= 16 + AURAS)))
                     key |= PV_MAGIC;
                 sharp = 0;
                 if ((key & PV_BOX3) == PV_BOX1 && d->tex >= 0 && !d->linear && sharp_2d() && prog_for(key | PV_SHARP) == &s_var[key | PV_SHARP]) {
@@ -5878,6 +6073,8 @@ static void draw_list(List *L) {
                     want = 1u << 31 | (d->linear | sharp) | (uint32_t)d->wrap_s << 1 | (uint32_t)d->wrap_t << 3;
                     if (o->hv && hv_mip_sampled(d))
                         want |= 1u << 6;   /* (mip_3d: read from its mipmaps; IW_AB=mip: by turns not) */
+                    else if (s_slot_big[d->tex] && (want & 1u))
+                        want |= 1u << 7;   /* (bigger than the game's: far off, down to the game's own size, no smaller) */
                     if (sharp)
                         gc_u2(U_TSZ, (float)s_slot_wh[d->tex][0], (float)s_slot_wh[d->tex][1]);
                 } else if (d->tex == TEX_MOVIE) {
@@ -5920,7 +6117,8 @@ static void draw_list(List *L) {
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                 } else if (!param || *param != want) {
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, want & 64 ? (mip_3d() == 2 ? GL_LINEAR_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR) :
+                    if (d->tex >= 0 && s_slot_big[d->tex]) glTexParameteri(GL_TEXTURE_2D, 0x813D /* GL_TEXTURE_MAX_LEVEL */, want & 128 ? s_slot_big[d->tex] : 1000);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, want & 128 ? GL_LINEAR_MIPMAP_LINEAR : want & 64 ? (mip_3d() == 2 ? GL_LINEAR_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR) :
                                     want & 1 ? GL_LINEAR : GL_NEAREST);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, want & 1 ? GL_LINEAR : GL_NEAREST);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, d->tex >= 0 ? wrap_mode(d->wrap_s) : GL_CLAMP_TO_EDGE);
@@ -5934,7 +6132,7 @@ static void draw_list(List *L) {
             gc_u1(U_TCC, (float)d->tcc);
             gc_u1(U_ATE, (float)ate_eff);
             gc_atest(atst_eff, d->aref);
-            gc_u1(U_FIX, (d->abe && d->bc == 2) ? (float)d->fix / 128.0f : -1.0f);
+            gc_u1(U_FIX, (d->abe && d->bc == 2) ? (float)d->fix / 128.0f + (d->ba == 1 && d->bb == 2 && d->bd == 1 ? 2.0f : 0.0f) : -1.0f);
             gc_u4(U_FOG, (float)d->fog_r / 255.0f, (float)d->fog_g / 255.0f, (float)d->fog_b / 255.0f, (float)d->fge);
             {   /* the vertex colour's factors for the texture function (k_fs's comment) */
                 const float k = 255.0f / 128.0f;
@@ -6121,6 +6319,180 @@ static void blit(GLuint tex, float x0, float x1, float y0, float y1, float u0, f
     blit_with(s_blit_prog, tex, x0, x1, y0, y1, u0, u1, v0, v1);
 }
 
+/* ---- the lighting styles (CF_LIGHT: 1 soft glow, 2 sunset, 3 anime; IW_LIGHT wins, tests), on the finished picture
+   on the screen and only there: nothing of the game's state is touched, so online fights are not affected. The screen is
+   copied to a texture, its bright parts blurred at a quarter of the size, and both put back through k_light_fs. ---- */
+static const char *k_bright_fs =
+    "precision mediump float;\n"
+    "varying vec2 v_uv;\n"
+    "uniform sampler2D u_tex;\n"
+    "void main() {\n"
+    "  vec3 c = texture2D(u_tex, v_uv).rgb;\n"
+    "  gl_FragColor = vec4(c * clamp((dot(c, vec3(0.299, 0.587, 0.114)) - 0.55) / 0.35, 0.0, 1.0), 1.0);\n"
+    "}\n";
+static const char *k_blur_fs =
+    "precision mediump float;\n"
+    "varying vec2 v_uv;\n"
+    "uniform sampler2D u_tex;\n"
+    "uniform vec2 u_step;\n"
+    "void main() {\n"
+    "  vec3 c = texture2D(u_tex, v_uv).rgb * 0.227;\n"
+    "  c += (texture2D(u_tex, v_uv + u_step * 1.385).rgb + texture2D(u_tex, v_uv - u_step * 1.385).rgb) * 0.316;\n"
+    "  c += (texture2D(u_tex, v_uv + u_step * 3.231).rgb + texture2D(u_tex, v_uv - u_step * 3.231).rgb) * 0.070;\n"
+    "  gl_FragColor = vec4(c, 1.0);\n"
+    "}\n";
+/* u_k: the glow's strength, saturation, the S curve's share; the rest is a style's own numbers (light_styles.h) */
+static const char *k_light_fs =
+    "precision mediump float;\n"
+    "varying vec2 v_uv;\n"
+    "uniform sampler2D u_tex;\n"
+    "uniform sampler2D u_glow;\n"
+    "uniform vec3 u_k;\n"
+    "uniform vec3 u_top;\n"
+    "uniform vec3 u_bot;\n"
+    "uniform vec3 u_lift;\n"
+    "uniform vec3 u_sun;\n"
+    "uniform float u_flip;\n"   /* (1: the game's frame, its first row the top of the screen) */
+    "void main() {\n"
+    "  vec3 c = 1.0 - (1.0 - texture2D(u_tex, v_uv).rgb) * (1.0 - texture2D(u_glow, v_uv).rgb * u_k.x);\n"
+    "  c = clamp(c * mix(u_bot, u_top, mix(v_uv.y, 1.0 - v_uv.y, u_flip)) + u_lift, 0.0, 1.0);\n"
+    "  float up = mix(v_uv.y, 1.0 - v_uv.y, u_flip);\n"
+    "  vec2 d = vec2(v_uv.x, up) - vec2(0.85, 0.95);\n"
+    "  c = 1.0 - (1.0 - c) * (1.0 - u_sun * exp(-dot(d, d) * 5.0));\n"
+    "  c = clamp(mix(vec3(dot(c, vec3(0.299, 0.587, 0.114))), c, u_k.y), 0.0, 1.0);\n"
+    "  gl_FragColor = vec4(mix(c, c * c * (3.0 - 2.0 * c), u_k.z), 1.0);\n"
+    "}\n";
+/* ---- soft shadows (CF_SOFTSHADOW; IW_SOFTSHADOW wins, tests): the fighter's shadow map (target 150, his silhouette)
+   blurred once after it is drawn and before the ground reads it: the shadow's edges smooth. The GPU's picture only. ---- */
+static const char *k_soft_fs =
+    "precision mediump float;\n"
+    "varying vec2 v_uv;\n"
+    "uniform sampler2D u_tex;\n"
+    "uniform vec2 u_step;\n"
+    "void main() {\n"
+    "  vec4 c = texture2D(u_tex, v_uv) * 0.227;\n"
+    "  c += (texture2D(u_tex, v_uv + u_step * 1.385) + texture2D(u_tex, v_uv - u_step * 1.385)) * 0.316;\n"
+    "  c += (texture2D(u_tex, v_uv + u_step * 3.231) + texture2D(u_tex, v_uv - u_step * 3.231)) * 0.070;\n"
+    "  gl_FragColor = c;\n"
+    "}\n";
+static int soft_shadows(void) {
+    static int forced = -2;
+    if (forced == -2) forced = getenv("IW_SOFTSHADOW") ? atoi(getenv("IW_SOFTSHADOW")) : -1;
+    return forced >= 0 ? forced : g_cfg[CF_SOFTSHADOW];
+}
+static void light_target(GLuint *tex, GLuint *fbo, int w, int h, GLenum fmt);
+/* (the render thread) the caller resets the state cache after */
+static void shadow_soften(RTgt *t) {
+    static GLuint prog, tex, fbo;
+    static int tried, tw, th;
+    if (!tried) {
+        tried = 1;
+        prog = program(k_blit_vs, k_soft_fs, 1);
+        rt_log("GPU: soft shadows %s (their map %dx%d)", prog ? "ready" : "not available", t->pw, t->ph);
+    }
+    if (!prog) return;
+    if (t->pw != tw || t->ph != th) {
+        tw = t->pw, th = t->ph;
+        light_target(&tex, &fbo, tw, th, GL_RGBA);
+    }
+    glActiveTexture(GL_TEXTURE0);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_FALSE);
+    glViewport(0, 0, tw, th);
+    glUseProgram(prog);
+    const float k = 1.2f * s_rsx;
+    const GLint at = glGetUniformLocation(prog, "u_step");
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glUniform2f(at, k / (float)tw, 0.0f);
+    blit_with(prog, t->tex, -1, 1, -1, 1, 0, 1, 0, 1);
+    glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+    glUniform2f(at, 0.0f, k / (float)th);
+    blit_with(prog, tex, -1, 1, -1, 1, 0, 1, 0, 1);
+    t->param = 0;   /* (blit set its filtering: set again at its next read) */
+    glEnableVertexAttribArray(2);   /* (the draws' own, which blit_with leaves off: as copy_quad does) */
+    glEnableVertexAttribArray(3);
+    glEnableVertexAttribArray(4);
+}
+static void light_target(GLuint *tex, GLuint *fbo, int w, int h, GLenum fmt) {
+    if (!*tex) glGenTextures(1, tex);
+    glBindTexture(GL_TEXTURE_2D, *tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, (GLint)fmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    if (!fbo) return;
+    if (!*fbo) glGenFramebuffers(1, fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, *fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *tex, 0);
+}
+/* (the render thread) an area (x, 0, w, h) of a framebuffer lit: the screen before the swap, or, in a fight, the game's
+   frame just before its HUD is drawn (draw_list), so that the bars, the clock and the counters keep their colours */
+static int light_mode(void) {
+    static int forced = -2;
+    if (forced == -2) forced = getenv("IW_LIGHT") ? atoi(getenv("IW_LIGHT")) : -1;
+    return forced >= 0 ? forced : g_cfg[CF_LIGHT];
+}
+static void light_post(GLuint dst, int x, int w, int h, int flip) {
+    static GLuint bright, blur, lit, tex[3], fbo[3];
+    static int tried, tw, th;
+    const int mode = light_mode();
+    if (mode < 1 || mode >= LIGHT_N || w < 4 || h < 4) return;
+    if (!tried) {
+        tried = 1;
+        bright = program(k_blit_vs, k_bright_fs, 1);
+        blur = program(k_blit_vs, k_blur_fs, 1);
+        lit = program(k_blit_vs, k_light_fs, 1);
+        if (lit) {
+            glUseProgram(lit);
+            glUniform1i(glGetUniformLocation(lit, "u_tex"), 0);
+            glUniform1i(glGetUniformLocation(lit, "u_glow"), 1);
+        }
+        rt_log("GPU: lighting styles %s", bright && blur && lit ? "ready" : "not available (their programs)");
+    }
+    if (!bright || !blur || !lit) return;
+    const int qw = w / 4, qh = h / 4;
+    if (w != tw || h != th) {
+        tw = w, th = h;
+        light_target(&tex[0], NULL, w, h, GL_RGB);
+        light_target(&tex[1], &fbo[1], qw, qh, GL_RGBA);
+        light_target(&tex[2], &fbo[2], qw, qh, GL_RGBA);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, dst);
+    glBindTexture(GL_TEXTURE_2D, tex[0]);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, x, 0, w, h);
+    glViewport(0, 0, qw, qh);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo[1]);
+    blit_with(bright, tex[0], -1, 1, -1, 1, 0, 1, 0, 1);
+    for (int i = 0; i < 4; i++) {   /* (across, down, across, down) */
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo[2 - (i & 1)]);
+        glUseProgram(blur);
+        glUniform2f(glGetUniformLocation(blur, "u_step"), i & 1 ? 0.0f : 1.0f / (float)qw, i & 1 ? 1.0f / (float)qh : 0.0f);
+        blit_with(blur, tex[1 + (i & 1)], -1, 1, -1, 1, 0, 1, 0, 1);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, dst);
+    glViewport(x, 0, w, h);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, tex[1]);
+    glActiveTexture(GL_TEXTURE0);
+    glUseProgram(lit);
+    const LightStyle *st = &k_light_styles[mode];
+    glUniform3f(glGetUniformLocation(lit, "u_k"), st->glow, st->sat, st->curve);
+    glUniform3fv(glGetUniformLocation(lit, "u_top"), 1, st->top);
+    glUniform3fv(glGetUniformLocation(lit, "u_bot"), 1, st->bot);
+    glUniform3fv(glGetUniformLocation(lit, "u_lift"), 1, st->lift);
+    glUniform3fv(glGetUniformLocation(lit, "u_sun"), 1, st->sun);
+    glUniform1f(glGetUniformLocation(lit, "u_flip"), (float)flip);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    blit_with(lit, tex[0], -1, 1, -1, 1, 0, 1, 0, 1);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glViewport(0, 0, s_screen_w, s_screen_h);
+}
+
 volatile uint32_t g_present_frame;   /* the list frame of the picture being shown (plat_gl_present's screen log) */
 /* ---- the pace of a decimated fight's pictures (IW_PACE=1, or IW_AB=pace every other period). The decimation draws
    one step in two to five (20 a second), whenever the draw thread is ready: each picture went up at the first
@@ -6280,8 +6652,8 @@ static void present(List *L) {
     }
     RTgt *t = L->has_display && L->present ? rtarget(L->disp_fbp, 0, 0) : NULL;
     /* (tasks.c: Cross or START at the start, the steps to the title fast: the screen black meanwhile) */
-    extern volatile int g_start_fast;
-    int black = g_start_fast == 2;
+    extern volatile int g_start_fast, g_unseen;
+    int black = g_start_fast == 2 || g_unseen;
     if (black)
         t = NULL;
     static int direct = -1;   /* IW_SHOWN_COPY=1: the picture copied into s_shown first, as before build 66 */
@@ -6320,7 +6692,7 @@ static void present(List *L) {
         grade_set();
         if (tf) {   /* (build 209: the game's flip left out: its source shown, the deflicker here) */
             float dw = full ? 1.0f : (float)s_screen_h * 4.0f / 3.0f / (float)s_screen_w;
-            GLuint pg = s_grade_prog ? s_grade_prog : s_blit_prog;   /* (the deflicker left out, as its pass is by default) */
+            GLuint pg = show_prog((float)tf->w, (float)tf->h);   /* (the deflicker left out, as its pass is by default) */
             if (deflicker_kept()) {
                 pg = s_grade_prog ? s_defl_grade_prog : s_defl_prog;
                 glUseProgram(pg);
@@ -6335,11 +6707,16 @@ static void present(List *L) {
         } else if (t) {
             float dw = full ? 1.0f : (float)s_screen_h * 4.0f / 3.0f / (float)s_screen_w;
             /* (the target is the same way up as s_shown was: its first row at the bottom of the screen's -1..1) */
-            blit_with(s_grade_prog ? s_grade_prog : s_blit_prog, t->tex, -dw, dw, 1, -1, lu0, lu1, lv0, lv1);
+            blit_with(show_prog((float)t->w, (float)t->h), t->tex, -dw, dw, 1, -1, lu0, lu1, lv0, lv1);
             t->param = 0;
             boot_gone();
         } else {
             boot_draw();
+        }
+        if (t) {
+            const int pw = full ? s_screen_w : s_screen_h * 4 / 3;
+            if (!s_frame_lit)
+                light_post(0, (s_screen_w - pw) / 2, pw, s_screen_h, 0);
         }
         pace_before_swap(s_present_nominal);
         plat_gl_present(s_screen_w, s_screen_h);
@@ -6374,6 +6751,9 @@ static void present(List *L) {
         grade_set();
         blit_with(s_grade_prog ? s_grade_prog : s_blit_prog, s_shown_tex, -dw, dw, 1, -1, 0, s_shown_u, 0, s_shown_v);
         boot_gone();
+        const int pw = full ? s_screen_w : s_screen_h * 4 / 3;
+        if (!s_frame_lit)
+            light_post(0, (s_screen_w - pw) / 2, pw, s_screen_h, 0);
     } else {
         boot_draw();
     }
@@ -6822,6 +7202,9 @@ static void render_thread(void *arg) {
            point down, nothing brighter (build 55's 1.3 saturation and 0.95 gamma: too much) */
         s_grade_prog = program(k_blit_vs, k_grade_lin_fs, 1);
         s_defl_grade_prog = program(k_blit_vs, k_defl_grade_fs, 1);
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
+        s_fine_prog = program(k_blit_vs, k_fine_fs, 1);
+#endif
         grade_set();
     }
     {   /* (build 209) IW_FLIP_ELIDE (on by default; =0 off; IW_AB=flip: by turns): the game's flip left out (flip_detect) */
@@ -6886,6 +7269,7 @@ static void render_thread(void *arg) {
         s_still0 = s_raw0 + s_raw_v;
         s_ska0 = s_still0 + s_still_v;
         HV *a = NULL;
+#ifndef __SWITCH__
         if (getenv("IW_ARENA_AT")) {   /* (the ARM model, build 208: at a known place, which tools/prof/armbench.sh UNC=1 has its
                                           cache plugin take as the Vita's uncached memory) */
             void *want = (void *)(uintptr_t)strtoul(getenv("IW_ARENA_AT"), NULL, 16);
@@ -6897,10 +7281,12 @@ static void render_thread(void *arg) {
             a = got == MAP_FAILED ? NULL : (HV *)got;
             rt_log("GPU: the arena at %p (IW_ARENA_AT, %u KB)%s", got, asz >> 10, a ? "" : ": not mapped");
         }
+#endif
         if (!a)
             a = (HV *)calloc(1, asz);
         if (ixr_size()) {   /* (the index ring: after the arena at IW_ARENA_AT, uncached in the ARM model as on the Vita) */
             uint32_t *r = NULL;
+#ifndef __SWITCH__
             if (getenv("IW_ARENA_AT")) {
                 void *want = (void *)(uintptr_t)(strtoul(getenv("IW_ARENA_AT"), NULL, 16) + ((asz + 0xFFFFu) & ~0xFFFFu));
                 void *got = mmap(want, s_ixr_n * 4u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -6910,6 +7296,7 @@ static void render_thread(void *arg) {
                 }
                 r = got == MAP_FAILED ? NULL : (uint32_t *)got;
             }
+#endif
             if (!r)
                 r = (uint32_t *)calloc(s_ixr_n, 4);
             glGenBuffers(1, &s_ixrbo);
@@ -7100,7 +7487,11 @@ static void render_thread(void *arg) {
            makes several lists per picture (one per PS2 vertical blank); waiting a refresh for each of those held
            every stage behind it, down to the game's thread, for most of each refresh (the game nearly stopped) */
         static int unswapped;
-        if (!no_shaders && ((shown.present && shown.has_display) || ++unswapped >= 6)) {
+        extern volatile int g_unseen, g_start_fast;      /* (select.c: nothing of the game's to show, the port's screen over it at its own pace) */
+        static uint64_t swapped_at;
+        const int due = g_unseen ? !g_start_fast || t0 - swapped_at >= 14000 : (shown.present && shown.has_display) || ++unswapped >= 6;
+        if (!no_shaders && due) {
+            swapped_at = t0;
             uint64_t p0 = rt_now_us();
             g_render_where = 3;
             if (sm_n)
@@ -7440,3 +7831,4 @@ void GsGpu_Aura(uint32_t n) {
         return;
     }
 }
+

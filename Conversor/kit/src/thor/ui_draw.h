@@ -16,13 +16,67 @@ enum { LEFT, MID, RIGHT };
 
 static uint32_t s_buf[2][UI_W * UI_H], *U = s_buf[0];
 
+/* rows of the picture made by three at once: this thread and two of its own. In pieces, each to whoever is free: one of
+   the two kept waiting by the game on its core holds nothing up */
+typedef void (*SlRows)(int y0, int y1, const void *a);
+enum { SL_HANDS = 2, SL_PIECES = 12 };
+static struct { pthread_mutex_t mx; pthread_cond_t go, done; SlRows fn; const void *a; int h, next, left, turn, up; } s_par = {.mx = PTHREAD_MUTEX_INITIALIZER, .go = PTHREAD_COND_INITIALIZER, .done = PTHREAD_COND_INITIALIZER};
+static void sl_pieces(void) {                             /* (s_par.mx is held) */
+    while (s_par.next < SL_PIECES) {
+        const int k = s_par.next++, h = s_par.h;
+        const SlRows fn = s_par.fn; const void *a = s_par.a;
+        pthread_mutex_unlock(&s_par.mx);
+        if (h * k / SL_PIECES < h * (k + 1) / SL_PIECES) fn(h * k / SL_PIECES, h * (k + 1) / SL_PIECES, a);
+        pthread_mutex_lock(&s_par.mx);
+        if (!--s_par.left) pthread_cond_signal(&s_par.done);
+    }
+}
+static void *sl_hand(void *arg) {
+    int turn = 0;
+    plat_thread_pin(arg ? "hand1" : "hand0");
+    pthread_mutex_lock(&s_par.mx);
+    for (;;) {
+        while (s_par.turn == turn) pthread_cond_wait(&s_par.go, &s_par.mx);
+        turn = s_par.turn;
+        sl_pieces();
+    }
+    return NULL;
+}
+static void sl_rows(SlRows fn, const void *a, int h) {
+    if (!s_par.up) {
+        s_par.up = 1, s_par.next = SL_PIECES;
+        for (int i = 0; i < SL_HANDS; i++) { pthread_t th; if (pthread_create(&th, NULL, sl_hand, (void *)(intptr_t)i)) { s_par.up = -1; break; } pthread_detach(th); }
+    }
+    if (s_par.up < 0) { fn(0, h, a); return; }
+    pthread_mutex_lock(&s_par.mx);
+    s_par.fn = fn, s_par.a = a, s_par.h = h, s_par.next = 0, s_par.left = SL_PIECES, s_par.turn++;
+    pthread_cond_broadcast(&s_par.go);
+    sl_pieces();
+    while (s_par.left) pthread_cond_wait(&s_par.done, &s_par.mx);
+    pthread_mutex_unlock(&s_par.mx);
+}
+/* the same, by this thread alone when there is little of it */
+static void sl_share(SlRows fn, const void *a, int h, int dots) { if (dots < 16000) fn(0, h, a); else sl_rows(fn, a, h); }
+
 static inline uint32_t mix(uint32_t d, uint32_t s, uint32_t a) {
     uint32_t rb = ((s & 0xFF00FFu) * a + (d & 0xFF00FFu) * (255 - a) + 0x800080u) >> 8 & 0xFF00FFu;
     uint32_t g = ((s & 0xFF00u) * a + (d & 0xFF00u) * (255 - a) + 0x8000u) >> 8 & 0xFF00u;
     return 0xFF000000u | rb | g;
 }
 static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-static void dot(int x, int y, uint32_t c, uint32_t a) { if (x >= 0 && y >= 0 && x < UI_W && y < UI_H && a) U[y * UI_W + x] = a >= 255 ? c | 0xFF000000u : mix(U[y * UI_W + x], c, a); }
+static int s_over, s_plain;                              /* what is drawn goes over a picture still to be seen through it; letters without their edge */
+static inline void put(uint32_t *p, uint32_t s, uint32_t a) {   /* (a buffer with nothing in it is 0: its own alpha counts) */
+    const uint32_t da = *p >> 24, back = da * (255 - a) / 255, oa = a + back;
+    if (a >= 255 || !da) { *p = (s & 0xFFFFFFu) | a << 24; return; }
+    uint32_t o = oa << 24;
+    for (int i = 0; i < 24; i += 8) o |= ((s >> i & 255) * a + (*p >> i & 255) * back) / oa << i;
+    *p = o;
+}
+static void dot(int x, int y, uint32_t c, uint32_t a) {
+    if (x < 0 || y < 0 || x >= UI_W || y >= UI_H || !a) return;
+    if (s_over) put(U + y * UI_W + x, c, a > 255 ? 255 : a);
+    else U[y * UI_W + x] = a >= 255 ? c | 0xFF000000u : mix(U[y * UI_W + x], c, a);
+}
 /* round corners, one colour to another down it, and an edge of lw */
 static void box(int x, int y, int w, int h, float r, uint32_t top, uint32_t low, uint32_t a, uint32_t line, float lw) {
     if (a == 255 && lw <= 0) line = 0;
@@ -30,17 +84,28 @@ static void box(int x, int y, int w, int h, float r, uint32_t top, uint32_t low,
         if (y + j < 0 || y + j >= UI_H) continue;
         uint32_t c = top == low ? top : mix(top, low, (uint32_t)(255 * j / (h > 1 ? h - 1 : 1))), *row = U + (y + j) * UI_W;
         int in = (float)j >= r + lw + 1 && (float)j < (float)h - r - lw - 1, e = (int)(in ? lw + 1 : r + lw + 1);
+        const int mid = (float)j >= lw + 1 && (float)j < (float)h - lw - 1;
         for (int i = 0; i < w; i++) {
-            if (x + i < 0 || x + i >= UI_W) continue;
-            uint32_t *p = row + x + i;
-            if (i >= e && i < w - e && (float)j >= lw + 1 && (float)j < (float)h - lw - 1) {
-                if (!a) { i = w - e - 1; continue; }
-                *p = a == 255 ? c : mix(*p, c, a);
+            if (mid && i == e && i < w - e) {              /* (the middle of the row, all of it one thing) */
+                const int i0 = x + i < 0 ? -x : i, i1 = x + w - e > UI_W ? UI_W - x : w - e;
+                uint32_t *q = row + x;
+                if (!a) ;
+                else if (s_over) for (int k = i0; k < i1; k++) put(q + k, c, a);
+                else if (a == 255) for (int k = i0; k < i1; k++) q[k] = c;
+                else for (int k = i0; k < i1; k++) q[k] = mix(q[k], c, a);
+                i = w - e - 1;
                 continue;
             }
+            if (x + i < 0 || x + i >= UI_W) continue;
+            uint32_t *p = row + x + i;
             float qx = fabsf((float)i + .5f - (float)w / 2) - (float)w / 2 + r, qy = fabsf((float)j + .5f - (float)h / 2) - (float)h / 2 + r;
             float ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0, d = sqrtf(ox * ox + oy * oy) + fminf(fmaxf(qx, qy), 0) - r, k = clamp01(.5f - d);
             if (k <= 0) continue;
+            if (s_over) {
+                const float e_ = lw > 0 ? clamp01(d + lw + .5f) : 0;
+                put(p, mix(c, line, (uint32_t)(255 * e_)), (uint32_t)(((float)a + (float)(255 - a) * e_) * k));
+                continue;
+            }
             uint32_t q = mix(*p, c, a);
             if (lw > 0) q = mix(q, line, (uint32_t)(255 * clamp01(d + lw + .5f)));
             *p = mix(*p, q, (uint32_t)(255 * k));
@@ -161,6 +226,12 @@ static const Glyph *glyph(int size, int code) {           /* size: the capitals'
     for (int l = 0; l < 2 && g->px; l++)
         for (int y = 0; y < g->h; y++)
             for (int x = 0; x < g->w; x++) {
+                if (k > 1.2f) {                           /* larger than it was drawn: smooth, and its edge still sharp */
+                    const float u = ((float)x + .5f) / k - .5f, v = ((float)y + .5f) / k - .5f; const int i = (int)floorf(u), j = (int)floorf(v); float f = 0;
+                    for (int q = 0; q < 4; q++) { const int p = i + (q & 1), r = j + (q >> 1); if (p >= 0 && r >= 0 && p < FW && r < FH) f += o[l * FW * FH + r * FW + p] * (q & 1 ? u - (float)i : 1 - u + (float)i) * (q >> 1 ? v - (float)j : 1 - v + (float)j); }
+                    g->px[(l * g->h + y) * g->w + x] = (uint8_t)(255 * clamp01(l ? f : (f - .5f) * fminf(k, 3) + .5f) + .5f);
+                    continue;
+                }
                 float a = (float)x / k, b = (float)(x + 1) / k, c = (float)y / k, d = (float)(y + 1) / k, sum = 0, all = (b - a) * (d - c);
                 for (int j = (int)c; j < d && j < FH; j++)
                     for (int i = (int)a; i < b && i < FW; i++)
@@ -169,11 +240,27 @@ static const Glyph *glyph(int size, int code) {           /* size: the capitals'
             }
     return g;
 }
+/* an emoji of runtime/emoji.h: a letter as wide as its picture, a little over the capitals' height */
+static int emoji_of(char c) { int i = (uint8_t)c - EMOJI_FIRST; return i >= 0 && i < EMOJI_COUNT ? i : -1; }
+static int emoji_size(int size) { return size < 14 ? EMOJI_N : size * 5 / 4; }
 static int code_of(char c) { uint8_t u = (uint8_t)c; return u < 32 || u == 127 ? 32 : u; }
 static float text_w(const char *s, int size) {
     float w = 0;
-    for (; *s; s++) w += glyph(size, code_of(*s))->adv;
+    for (; *s; s++) w += emoji_of(*s) >= 0 ? (float)(emoji_size(size) + 2) : glyph(size, code_of(*s))->adv;
     return w;
+}
+/* how far what is seen of a letter lies from the middle of the room it takes, at the size it was drawn */
+static void ink_of(int code, float *left, float *right) {
+    static struct { float l, r; int8_t known; } kept[224];
+    const int n = code - 32;
+    if (!kept[n].known) {
+        static float o[2 * FW * FH]; float adv; int x0 = FW, x1 = -1;
+        cell(code, o, &adv);
+        for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) if (o[y * FW + x] > .5f) { if (x < x0) x0 = x; if (x > x1) x1 = x; }
+        kept[n].known = 1;
+        if (x1 >= x0) kept[n].l = (float)x0 - 8, kept[n].r = adv - ((float)x1 + 1 - 8);
+    }
+    *left = kept[n].l, *right = kept[n].r;
 }
 /* y: the middle of the capitals; max: closed up to this, 0 as it is */
 static void text(float x, float y, const char *s, int size, uint32_t c, int at, int max) {
@@ -181,10 +268,30 @@ static void text(float x, float y, const char *s, int size, uint32_t c, int at, 
     while (max && size > 9 && text_w(s, size) > (float)max) size--;
     float k = (float)size / 29.0f, w = text_w(s, size);
     x -= at == MID ? w / 2 : at == RIGHT ? w : 0;
+    if (at == MID && *s && emoji_of(*s) < 0 && emoji_of(s[strlen(s) - 1]) < 0) {      /* (the middle of what is seen) */
+        float l, r, no;
+        ink_of(code_of(*s), &l, &no), ink_of(code_of(s[strlen(s) - 1]), &no, &r);
+        x -= (l - r) * k / 2 + 1;
+    }
     int top = (int)(y - (float)size / 2 - 17 * k + .5f);
-    for (int l = 1; l >= 0; l--) {
+    for (int l = !s_plain; l >= 0; l--) {
         float cx = x - 8 * k + 1;
         for (const char *p = s; *p; p++) {
+            const int e = emoji_of(*p);
+            if (e >= 0) {                                /* (in its own colours, over the letters' shadows) */
+                const int n = emoji_size(size), ex = (int)floorf(cx + 8 * k + .5f), ey = (int)(y - (float)n / 2 + .5f);
+                for (int j = 0; j < n && !l; j++)
+                    for (int i = 0; i < n; i++) {
+                        uint32_t v[4] = {0};                     /* (4 x 4 looks at the picture for each dot) */
+                        for (int a = 0; a < 16; a++) {
+                            const uint8_t *q = k_emoji_pal[k_emoji[e][(8 * j + 2 * (a / 4) + 1) * EMOJI_N / (8 * n) * EMOJI_N + (8 * i + 2 * (a % 4) + 1) * EMOJI_N / (8 * n)]];
+                            for (int b = 0; b < 4; b++) v[b] += b < 3 ? q[b] * (uint32_t)(q[3] > 0) : (uint32_t)(q[3] > 0);
+                        }
+                        if (v[3]) dot(ex + i, ey + j, RGB(v[0] / v[3], v[1] / v[3], v[2] / v[3]), v[3] * 255 / 16);
+                    }
+                cx += (float)(n + 2);
+                continue;
+            }
             const Glyph *g = glyph(size, code_of(*p));
             int gx = (int)floorf(cx + .5f);
             for (int j = 0; j < g->h && g->px; j++)

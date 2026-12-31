@@ -28,6 +28,9 @@
 #include "ui.h"
 #include "rt.h"
 #include "target.h"
+#include <pthread.h>
+#include "sfhud.h"
+int np_look(int side);   /* (netplay.c: the skin and magic a side wears) */
 
 /* ------------------------------------------------------------------ the settings */
 /* (cheats.c) the extras and cheats */
@@ -44,17 +47,21 @@ void cheats_describe(char *out, size_t n);
 void cheats_step(uint8_t *m, int fight);
 static int s_loaded;
 static int s_menus;       /* 0 stretched, 1 4:3 with a border, 2 4:3 with black bars */
-static int s_hud;         /* 0 edges, 1 middle, 2 stretched */
+static int s_hud;         /* 0 edges, 1 middle, 2 stretched, 3 the port's modern ones, 4 its classic ones */
 static int s_unlock;      /* 0 / 1 */
 static int s_pace;        /* (build 254) fights: 0 as fast as the threads keep up (up to 60), 1 an even pace (tasks.c IW_DEC_EVEN) */
 static const char *const k_menus[3] = {"stretched", "border", "black"};
 static const char *const k_pace[2] = {"fast", "even"};
 static int s_perf_off;    /* (the automatic performance mode online, netplay.c: on unless turned off) */
-static int s_res;         /* (build 258, players' feedback) the resolution pictures are drawn at: 100, 90, 80 or 70% of the
-                             screen's (gs_gles.c res_init, read once at the start: a change takes effect at the next start) */
+static int s_res =
+#ifdef __SWITCH__
+    3; /* 70%: default on Switch (Tegra X1). User can change in settings (takes effect on next start). */
+#else
+    0; /* (build 258, players' feedback) 100/90/80/70% (read once at start; change takes effect on next start) */
+#endif
 static const char *const k_res[4] = {"100", "90", "80", "70"};
 static const int k_res_pct[4] = {100, 90, 80, 70};
-static const char *const k_hud[3] = {"edges", "middle", "stretched"};
+static const char *const k_hud[5] = {"edges", "middle", "stretched", "modern", "classic"};
 
 static int word_of(const char *v, const char *const *w, int n, int def) {
     while (*v == ' ' || *v == '\t') v++;
@@ -88,7 +95,7 @@ static void settings_load(void) {
             *eq = 0;
             const char *k = line, *v = eq + 1;
             if (!strcmp(k, "menus")) s_menus = word_of(v, k_menus, 3, 0);
-            else if (!strcmp(k, "hud")) s_hud = word_of(v, k_hud, 3, 0);
+            else if (!strcmp(k, "hud")) s_hud = word_of(v, k_hud, 5, 0);
             else if (!strcmp(k, "unlock_all")) s_unlock = atoi(v) != 0;
             else if (!strcmp(k, "fight_pace")) s_pace = word_of(v, k_pace, 2, 0);
             else if (!strcmp(k, "resolution")) s_res = word_of(v, k_res, 4, 0);
@@ -99,7 +106,7 @@ static void settings_load(void) {
     }
     const char *e;
     if ((e = getenv("IW_MENUS"))) s_menus = word_of(e, k_menus, 3, s_menus);
-    if ((e = getenv("IW_HUD"))) s_hud = word_of(e, k_hud, 3, s_hud);
+    if ((e = getenv("IW_HUD"))) s_hud = word_of(e, k_hud, 5, s_hud);
     if ((e = getenv("IW_UNLOCK_ALL"))) s_unlock = atoi(e) != 0;
     if ((e = getenv("IW_RESOLUTION"))) s_res = word_of(e, k_res, 4, s_res);   /* (tests: 100, 90, 80, 70) */
     if ((e = getenv("IW_AUTOPERF"))) s_perf_off = atoi(e) == 0;
@@ -161,9 +168,9 @@ int ux_fight_even(void) {
     return s_pace;
 }
 void ux_set_menus(int v) { settings_load(); s_menus = v < 0 || v > 2 ? 0 : v; }
-void ux_set_hud(int v) { settings_load(); s_hud = v < 0 || v > 2 ? 0 : v; }
+void ux_set_hud(int v) { settings_load(); s_hud = v < 0 || v > 4 ? 0 : v; }
 const char *ux_menus_word(int v) { return k_menus[v < 0 || v > 2 ? 0 : v]; }
-const char *ux_hud_word(int v) { return k_hud[v < 0 || v > 2 ? 0 : v]; }
+const char *ux_hud_word(int v) { return k_hud[v < 0 || v > 4 ? 0 : v]; }
 
 /* ------------------------------------------------------------------ the fight's HUD */
 void F_00132310(CPU *restrict c, uint8_t *restrict m);
@@ -177,6 +184,9 @@ void F_002428b0(CPU *restrict c, uint8_t *restrict m);
 #define SCREEN_W GPA(0x75bcu)    /* gp-0x75bc: the screen's width (0x133a30's full-screen fill) */
 
 static int s_hud_ctx;            /* 0 not the HUD, 1 the players' panels, 2 the timer */
+static int s_task_ctx;
+static uint32_t s_task_now;
+static int s_hud_hide;           /* (the modern bars) the panels and the timer being drawn go off the screen */
 static uint32_t s_foreign;       /* a batch open before the HUD's draw began (not the HUD's) */
 volatile uint32_t g_ux_hud_batches, g_ux_hud_wide;   /* (the log) batches narrowed; left as they were (wide) */
 
@@ -211,9 +221,22 @@ static void hud_narrow(uint8_t *m) {
         g_ux_hud_wide++;
         return;
     }
+    const int old = s_hud >= 3 && s_task_ctx && (s_task_now == 0x246410u || s_task_now == 0x246500u || s_task_now == 0x2465f0u);   /* (the disc's own combo counter, coming, there and going: the modern bars have theirs) */
+    if (s_hud_hide || old) {   /* (far to the left of the screen; what is across the middle, "READY?" and the like, stays) */
+        if (s_hud_ctx != 1 || !((float)x0 < mid && (float)x1 > mid)) {
+            for (uint32_t a = head + 0x20u; a + 16u <= put; a += 16u) {
+                uint32_t r0 = rw(m, a + 8u), r1 = rw(m, a + 12u);
+                if (r1 || (r0 != 4u && r0 != 5u && r0 != 0xcu && r0 != 0xdu)) continue;
+                memset(m + a, 0, 2);
+            }
+            return;
+        }
+    }
+    const float in = s_task_ctx && s_hud >= 3 && !((float)x0 < mid && (float)x1 > mid) ? half * (.5f * (float)(x0 + x1) < mid ? .19f : -.19f) : 0;   /* (the modern bars: the fight's words, beside the training's inputs) */
+    if (!iw_wide() && !in) return;
     float pivot = mid;
     /* (one across the middle, "READY?", "WINNER!", "RING OUT!" and the like, stays there) */
-    if (s_hud_ctx == 1 && s_hud == 0 && !((float)x0 < mid && (float)x1 > mid))
+    if (s_hud_ctx == 1 && s_hud != 1 && !((float)x0 < mid && (float)x1 > mid))
         pivot = 0.5f * (float)(x0 + x1) < mid ? mid - half : mid + half;
     for (uint32_t a = head + 0x20u; a + 16u <= put; a += 16u) {
         uint32_t r0 = rw(m, a + 8u), r1 = rw(m, a + 12u);
@@ -221,7 +244,7 @@ static void hud_narrow(uint8_t *m) {
         uint8_t *p = m + a;
         uint16_t x;
         memcpy(&x, p, 2);
-        float nx = pivot + ((float)x - pivot) * HUD_K;
+        float nx = pivot + ((float)x - pivot) * (iw_wide() ? HUD_K : 1) + in;
         x = (uint16_t)(nx < 0.0f ? 0 : nx > 65535.0f ? 65535 : (int)(nx + 0.5f));
         memcpy(p, &x, 2);
     }
@@ -294,8 +317,9 @@ void ux_batch_stats_log(void) {
    Menu_UpdateBackgroundPopup_Task, Menu_SkipPopupOnButton, Menu_UpdatePopupTask, Menu_PopupFlushOnButton,
    Battle_HitCounterFlushOnButton_A / B / C, Battle_DamageCounterFlushOnButton_A / B): each batch narrowed as the
    players' panels are, at the side of the screen it is on. Only in a fight. */
-static int s_task_ctx;
 void ux_task_start(uint8_t *m, uint32_t target) {
+    if (s_task_ctx && target != s_task_now) s_task_ctx = 0, hud_end(m);      /* (what the last one left open is its own) */
+    s_task_now = target;
     switch (target) {
     case 0x244e80u: case 0x245220u: case 0x2454a0u: case 0x2455c0u: case 0x245790u: case 0x246410u:
     case 0x246500u: case 0x2465f0u: case 0x246c20u: case 0x246d00u: case 0x246de0u:
@@ -308,7 +332,7 @@ void ux_task_start(uint8_t *m, uint32_t target) {
         return;
     }
     extern int g_in_fight;
-    if (!g_in_fight || !hud_on() || s_hud_ctx) return;
+    if (!g_in_fight || (!hud_on() && s_hud < 3) || s_hud_ctx) return;
     if (!s_task_ctx) hud_begin(m, 1);
     s_task_ctx = 1;
 }
@@ -320,26 +344,105 @@ void hle_prim2d_end(CPU *restrict c, uint8_t *restrict m) {
     F_00132310(c, m);
 }
 
+/* (the modern bars) what they show, taken as the game draws its own: the fighters' words (cheats.c) */
+static SfHud s_sf;
+static float s_hurt[2];                  /* what the combo he is in took from him */
+static int s_hurt_new[2] = {1, 1};
+void sfhud_hurt(int side, float lost) {
+    side &= 1;
+    if (s_hurt_new[side]) s_hurt[side] = 0, s_hurt_new[side] = 0;
+    if (lost > 0) s_hurt[side] += lost;
+}
+static pthread_mutex_t s_sf_mx = PTHREAD_MUTEX_INITIALIZER;
+static void sf_take(const uint8_t *m) {
+    SfHud h;
+    memset(&h, 0, sizeof h);
+    for (int p = 0; p < 2; p++) {
+        const uint8_t *f = m + 0x5306e0u + 0x20d0u * (unsigned)p;
+        SfSide *s = &h.s[p];
+        memcpy(&s->hp, f, 4), memcpy(&s->max, f + 4, 4), memcpy(&s->ki, f + 0xc, 4), memcpy(&s->kimax, f + 0x10, 4), memcpy(&s->tired, f + 0x18, 4);
+        s->chr = (int)rw(m, (rw(m, GPA(0x7380u)) & (IW_RAM_SIZE - 1u)) + 0x800u + 0x20d0u * (unsigned)p + 0xb8cu), s->look = np_look(p);   /* (the fighter in the fight: story battles leave the choosing screen's bytes alone) */
+        {   /* the fight has numbers of its own: the game's table (0x497570) gives the choosing screen's, that of the faces.
+               None for the story's extra enemies, and for a fusion: that one keeps the face he had */
+            static int had[2] = {-1, -1};
+            static uint64_t seen[2];
+            const uint64_t now = rt_now_us();
+            const int id = s->chr >= 0 && s->chr < 57 ? (int16_t)(m[0x497570u + 2 * (unsigned)s->chr] | m[0x497571u + 2 * (unsigned)s->chr] << 8) : -1;
+            if (now - seen[p] > 2000000u) had[p] = -1;
+            if (id >= 0 && id < 42) had[p] = id;
+            s->chr = had[p] < 0 ? 42 : had[p], seen[p] = now;      /* (42: the drawings have a dark figure for nobody) */
+        }
+        snprintf(h.name[p], sizeof h.name[p], "%s", np_hud_name(p));
+        {   /* (HealthBar_KiBarsVisualScript 0x2247f0) */
+            const uint32_t b = 0x5306e0u - 0x1850u + 0x20d0u * (unsigned)p, R = IW_RAM_SIZE - 4u;
+            const uint32_t f1 = rw(m, (rw(m, b + 0x1d78u) + 4 * (rw(m, b + 0xb94u) & 15u) + 0xf8u) & R) & R;
+            s->big = (int16_t)(rw(m, f1) >> 16);
+            const int n = (int)rw(m, b + 0x1aacu);        /* (the blows of the combo he is in) */
+            h.blows[p] = n > 0 && n < 1000 ? n : 0, h.hurt[p] = s_hurt[p];
+            if (!h.blows[p]) s_hurt_new[p] = 1;
+        }
+    }
+    const uint32_t t = rw(m, GPA(0x7e30u)) & (IW_RAM_SIZE - 1u);
+    h.time = -1;
+    if (t && t < IW_RAM_SIZE - 0x1100u) {   /* (Battle_TimerDigitsUpdate 0x242be0: the limit, below 0 none; the steps left) */
+        float limit, left;
+        memcpy(&limit, m + t + 0x1074u, 4), memcpy(&left, m + t + 0x780u, 4);
+        if (limit != -1.f && limit != -2.f) h.time = left > 0 ? left / 60.f : 0;
+    }
+    { static int n; if (getenv("IW_SF_LOG") && n++ % 600 == 30) { const uint32_t b = (rw(m, GPA(0x7380u)) & (IW_RAM_SIZE - 1u)) + 0x800u;
+        rt_log("sf: ids %u %u %u %u %u %u time %.1f", m[0x5d7f84], m[0x5d7f85], m[0x5d7f86], m[0x5d7f87], m[0x5d7f88], m[0x5d7f89], h.time);
+        for (uint32_t o = 0; o < 0x20d0u; o += 4) { const uint32_t a = rw(m, b + o), c = rw(m, b + 0x20d0u + o); if (a != c && a < 64 && c < 64) rt_log("sf: +%x %u %u", o, a, c); } } }
+    h.at = rt_now_us();
+    pthread_mutex_lock(&s_sf_mx);
+    s_sf = h;
+    pthread_mutex_unlock(&s_sf_mx);
+}
+int sfhud_last(SfHud *out) {                             /* (a pause: the game draws none of its own then, its picture stands still) */
+    if (s_hud < 3) return 0;
+    pthread_mutex_lock(&s_sf_mx);
+    *out = s_sf;
+    pthread_mutex_unlock(&s_sf_mx);
+    return out->at != 0;
+}
+int sfhud_get(SfHud *out) {
+    if (s_hud < 3) return 0;
+    pthread_mutex_lock(&s_sf_mx);
+    *out = s_sf;
+    pthread_mutex_unlock(&s_sf_mx);
+    return out->at && rt_now_us() - out->at < 250000u;
+}
+
 /* Battle_HudDrawAll 0x2562a0: the players' panels (faces, health, Ki, the gauges' segments, the fusion icons) */
 void hle_hud_draw(CPU *restrict c, uint8_t *restrict m) {
-    if (!hud_on()) {
+    settings_load();
+    if (s_hud < 3 && !hud_on()) {
         F_002562a0(c, m);
         return;
     }
+    if (s_hud >= 3) {   /* (the fight's stage: 0 the place and the fighters are shown, 5 on the winner's scene. The game's own bars are not seen in either) */
+        const uint32_t stage = rw(m, (rw(m, GPA(0x7380u)) & (IW_RAM_SIZE - 1u)) + 0x8b8cu);
+        if (stage && stage < 5) sf_take(m);
+        else { pthread_mutex_lock(&s_sf_mx); s_sf.at = 0; pthread_mutex_unlock(&s_sf_mx); }
+    }
+    s_hud_hide = s_hud >= 3;
     hud_begin(m, 1);
     F_002562a0(c, m);
     hud_end(m);
+    s_hud_hide = 0;
 }
 
 /* Battle_TimerDrawSprites 0x2428b0: the timer, in the middle */
 void hle_timer_draw(CPU *restrict c, uint8_t *restrict m) {
-    if (!hud_on()) {
+    settings_load();
+    if (s_hud < 3 && !hud_on()) {
         F_002428b0(c, m);
         return;
     }
+    s_hud_hide = s_hud >= 3;
     hud_begin(m, 2);
     F_002428b0(c, m);
     hud_end(m);
+    s_hud_hide = 0;
 }
 
 /* ------------------------------------------------------------------ Unlock All
@@ -582,6 +685,7 @@ void ux_step(uint8_t *m, int fight) {
     }
     refresh_step(m, fight);
     training_step(m);
+    { extern void om_train_step(uint8_t *m, int fight); om_train_step(m, fight); }
     { extern void trainhud_step(uint8_t *m, int fight); trainhud_step(m, fight); }
     if (!ux_unlock_all() || fight || (n_step & 31u)) return;
     uint32_t n = CAPS_ALL;   /* (not read from the game's table: it is there only in some menus) */
@@ -708,6 +812,17 @@ void hle_costume_next(CPU *restrict c, uint8_t *restrict m) {
         s_wardrobe.suit[chr] = (uint8_t)skin, s_wardrobe.held |= 1ull << chr, s_wardrobe.wait = 45;
         np_own_suits(s_wardrobe.suit);
     }
+}
+/* (select.c) the skins this account has for a fighter: how many; the one he wears; to wear another. Away from a match only */
+int wardrobe_in(int side, int chr, int own[SKINS], int *skin) {
+    uint64_t has;
+    return np_skins(side, chr, &has, skin) ? skins_of(has, chr, own) : 0;
+}
+int wardrobe_of(int chr, int own[SKINS], int *skin) { return wardrobe_in(0, chr, own, skin); }
+void wardrobe_wear(int chr, int skin) {
+    if (chr < 0 || chr >= SUITS || s_wardrobe.suit[chr] == skin || !np_skin_pick(0, chr, skin)) return;
+    s_wardrobe.suit[chr] = (uint8_t)skin, s_wardrobe.held |= 1ull << chr, s_wardrobe.wait = 45;
+    np_own_suits(s_wardrobe.suit);
 }
 static void wear_step(void) {
     static int loaded;

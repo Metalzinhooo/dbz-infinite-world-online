@@ -3,7 +3,8 @@
    sleeves and a neck, jeans, the cap put on backwards. */
 #include "garment.h"
 static void suit_driver(void) {
-    s_hem = 0, s_open = 3.20f, s_ease = 0, s_neck = 0, s_collar_v = .670f;
+    s_box = 1;
+    s_hem = .25f, s_open = 3.20f, s_ease = 0, s_neck = 0, s_collar_v = .670f;
     s_body_v[0] = .252f, s_body_v[1] = .655f;
     sheets(shirt_body, 2, 24, P_WHOLE, 1, body_hang);
     sheets(shirt_inside, 2, 2, SK_DARK, -1, body_hang);
@@ -13,9 +14,10 @@ static void suit_driver(void) {
     sheets(neck_skin, 1, 3, SK_GLOW, 1, body_hang);
     sheets(under_shirt, 1, 6, SK_LIGHT2, 1, body_hang);
     sheets(under_neck, 1, 1, SK_SILVER, 1, body_hang);
-    for (int i = 0; i < 5; i++) button_at(.70f + 1.25f * (float)i, SK_SILVER);
+    for (int i = 0; i < 5; i++) button_at(1.30f + 1.12f * (float)i, SK_SILVER);
     sleeves_of(k_short, 7, 10, P_WHOLE, SK_DARK, 0, 1, .665f, .755f);
-    jeans_of(.765f, .995f);
+    s_jeans_hem = -1.3f, jeans_of(.765f, .995f), s_jeans_hem = 0;
+    s_box = 0;
 }
 static const V3 k_cap = {0, .98f, -.22f};
 /* how far his skull goes from there: up from level by .2 (-.1 to 1.5), around from ahead (0) to behind (8) */
@@ -72,7 +74,7 @@ static void suit_postboy(void) {
     sheets(high_neck, 2, 3, SK_TRIM, 1, body_hang);
     sleeves_of(k_short, 7, 10, P_WHOLE, SK_DARK, .003f, .497f, .532f, .620f);
     sleeves_of(k_long, 11, 20, P_WHOLE, SK_TRIM, .503f, .997f, .532f, .620f);
-    jeans_of(.8155f, .996f);
+    s_jeans_hem = -1.2f, jeans_of(.8155f, .996f), s_jeans_hem = 0;
     s_bone = HEAD;
     sheet(cap_front, 7, P_WHOLE, 1);
     sheet(cap_rest, 7, P_WHOLE, 1);

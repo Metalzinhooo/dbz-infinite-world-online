@@ -1,4 +1,4 @@
-/*
+﻿/*
  * GS: the privileged registers (display set-up, CSR) and the GIF packets (drawing).
  * First version: registers are kept and the GIF stream is parsed and counted, nothing is drawn yet. The
  * renderer (from the Tenkaichi 3 port's GS layer, then its Vita GPU back end) plugs in at gs_gif_packet.
@@ -3541,13 +3541,14 @@ static void stage_raw(const uint8_t *p, uint32_t qwc) {
 extern void nv_frame_reset(void);   /* (gs_vu1.c, gs_gles.c: the native strips' ids from 0 again, each picture) */
 extern void nv_gs_frame(void);
 extern void gpu_arena_frame(void);
+extern volatile int g_unseen;           /* (select.c: the game's selection is not drawn, the port's over it is still shown) */
 static void gs_stage_frame(int skipped) {
     if (!g_gs_split) {
         if (__builtin_expect(g_hv_co_open, 0))
             hv_co_close();
         nv_frame_reset();
         nv_gs_frame();
-        if (!skipped)
+        if (!skipped || g_unseen)
             GsRef_FrameEndGs();
         return;
     }
@@ -3634,7 +3635,7 @@ static void gs_thread(void *arg) {
             tr_ev('G', (uint8_t)h->pad, 0);
             nv_gs_frame();
             memcpy(s_disp_gs, h + 1, sizeof s_disp_gs);
-            if (!h->pad)
+            if (!h->pad || g_unseen)
                 GsRef_FrameEndGs();
             plat_pmon_tick(1);
         }
@@ -3889,7 +3890,11 @@ static void frame_skip_decide(void) {
        ms for it while keeping up (skipping then makes a smooth fade or scroll judder) */
     static int behind_run;
     behind_run = waited - waited0 > (uint64_t)wait_limit ? behind_run + 1 : 0;
+#ifdef __SWITCH__
+    int behind = behind_run >= 1;   /* Switch: react faster to avoid visible stutter */
+#else
     int behind = behind_run >= 2;
+#endif
     waited0 = waited;
     if (max <= 0)
         return;   /* (off: the picture skip, below, may be at work) */
@@ -3923,7 +3928,11 @@ static void pic_start(void) {
         const char *e = getenv("IW_PICSKIP");
         s_pic_on = e ? atoi(e) != 0 : 1;
         e = getenv("IW_PICSKIP_MAX");
+#ifdef __SWITCH__
+        s_pic_max = e ? atoi(e) : 4;   /* Switch: allow one more skipped frame to keep game speed */
+#else
         s_pic_max = e ? atoi(e) : 3;
+#endif
         e = getenv("IW_PICSKIP_FORCE");
         s_pic_force = e ? atoi(e) : -1;
         e = getenv("IW_PICSKIP_UNPACK");
@@ -3936,7 +3945,7 @@ static void pic_start(void) {
     if (!g_gs_threaded)
         return;
     static int black_shown;
-    if (g_start_fast == 2 && !black_shown) {   /* (the skip's fast steps: one picture drawn, the screen black) */
+    if ((g_start_fast == 2 || g_unseen) && !black_shown) {   /* (the skip's fast steps: one picture drawn, the screen black) */
         black_shown = 1;
         if (s_pic_skipping) {
             gs_stage_skip(0);
@@ -3947,7 +3956,7 @@ static void pic_start(void) {
         g_pic_drawn++;
         return;
     }
-    if (g_start_fast) {   /* (tasks.c: the dark start's steps fast, their pictures, black, not drawn) */
+    if (g_start_fast || g_unseen) {   /* (tasks.c: the dark start's steps fast, their pictures, black, not drawn) */
         if (!s_pic_skipping) {
             gs_stage_skip(1);
             gVuSkipFrame = 1;

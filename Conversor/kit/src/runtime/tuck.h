@@ -161,7 +161,8 @@ static int tuck(uint32_t *v, uint32_t n, uint32_t per, int body) {
             const V3 e = sub(p, q[J_SHOULDER_HALF].o);
             const float out = dot(e, j[J_CHEST].x) * (s ? 1.f : -1.f) / pad, r = sqrtf(dot(e, e)) / pad;
             const float off = fminf(tuck_far(p, q[J_ARM].o, q[J_ELBOW].o), tuck_far(p, q[J_ELBOW].o, q[J_CUFF].o)) / arm.y;
-            const float k = smooth(-.7f, .1f, out) * smooth(.85f, 1.05f, off) * (1 - smooth(4.2f, 4.8f, r));
+            const float k = smooth(-.7f, .1f, out) * smooth(.85f, 1.05f, off) * (1 - smooth(4.2f, 4.8f, r))
+                          * smooth(-2.6f, -1.6f, dot(e, j[J_CHEST].y) / pad);      /* (shoulder plates only: lower, it drew his thighs up in a flap) */
             const float to = 1.12f;
             if (r <= to || k <= 0) continue;
             p = add(q[J_SHOULDER_HALF].o, mul(e, 1 + (to / r - 1) * k)), moved = 1;

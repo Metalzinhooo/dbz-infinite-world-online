@@ -29,7 +29,7 @@ typedef struct {         /* a queued sprite */
 } Spr;
 _Static_assert(sizeof(Spr) == 0x60, "a sprite of the game's");
 
-enum { N_BIG = 6, N_ROW = 22, N_TINY = 44, SLOTS = N_BIG + N_ROW + N_TINY, PX_BIG = 0x5c00, PX_ROW = 0x2c00, PX_TINY = 0x1a00,
+enum { N_BIG = 6, N_ROW = 22, N_TINY = 44, SLOTS = N_BIG + N_ROW + N_TINY, PX_BIG = 0x5c00, PX_ROW = 0x5000, PX_TINY = 0x1a00,
        PACK_HEAD = 0x20 + 4 * SLOTS + 0x30 * SLOTS, LIST_MAX = 560, SPR_MAX = 220, KEY_BASE = 0x4000 };
 #define SLOT_EXTRA (0x20u + 0x20u + 0x400u)
 #define A16(v) (((v) + 15u) & ~15u)

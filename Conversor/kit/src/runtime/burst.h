@@ -43,7 +43,9 @@ static void pay(CPU *restrict c, uint8_t *restrict m, uint32_t who, uint32_t foe
 
 /* a step that is an ultimate (a super of the sides has 0x10000 or 0x20000 as well); with the competitive rules, one a match */
 static int ultimate(const uint8_t *m, uint32_t step) { return step && (word(m, step + 8u) & 0x38000u) == 0x8000u; }
+static void dearer(uint8_t *m, uint32_t step);              /* comp.h */
 void hle_step_may(CPU *restrict c, uint8_t *restrict m) {      /* (the step, the fighter) */
+    dearer(m, c->r[4].w[0]);
     if ((word(m, c->r[4].w[0] + 8u) & STEP_BURST) && (s_burst == BU_OFF || (s_burst == BU_NEW && s_used[side_of(m, c->r[5].w[0])])))
         c->r[2].d[0] = 0;
     else if (s_comp && s_ult_used[side_of(m, c->r[5].w[0])] && ultimate(m, c->r[4].w[0]) && !ultimate(m, word(m, c->r[5].w[0] + 0x1830u))) c->r[2].d[0] = 0;
@@ -77,7 +79,15 @@ static void tp_may(CPU *restrict c, uint8_t *restrict m) {
     const uint32_t who = c->r[4].w[0], foe = c->r[5].w[0];
     const uint8_t on = m[at(who + F_BURST)];
     s_tp.who = 0;
-    if (s_burst != BU_NEW) { F_0022e090(c, m); return; }
+    if (s_burst != BU_NEW) {
+        /* (the disc has no teleport for Hercule, Videl, Great Saiyaman 2 and Pan while they are thrown: a tournament's rules do) */
+        const uint32_t id = word(m, who + 0xb8cu), any = 0;
+        const int late = s_champ && (id == 14u || id == 15u || id == 55u || id == 56u);
+        if (late) memcpy(m + at(who + 0xb8cu), &any, 4);
+        F_0022e090(c, m);
+        if (late) memcpy(m + at(who + 0xb8cu), &id, 4);
+        return;
+    }
     if (foe && (c->r[6].w[0] & 0x80u)) {
         const uint32_t step = word(m, foe + 0x1830u);
         if (step && (word(m, step + 8u) & STEP_BURST)) c->r[6].w[0] &= ~0x80u;

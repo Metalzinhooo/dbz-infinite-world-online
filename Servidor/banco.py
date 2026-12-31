@@ -223,12 +223,13 @@ class Bank:
     def ranked(self, mid, fight, pids, chars, winner, reason, secs, steps, left=-1):
         """Uma ranqueada valida: rating, RP e patente dos dois, uma vez so. left: quem abandonou.
         mid e o confronto; fight, a luta dele (0 a primeira, 1 a revanche), cada uma com o seu registro.
-        Devolve None se ja estava registrada, senao [(rp antes, rp depois, colocacoes feitas), ...]"""
+        Devolve None se ja estava registrada, senao [(rp antes, rp depois, colocacoes feitas, bonus), ...]"""
         c, g = self.cfg['rating'], self.cfg['integridade']
         with self:
             if self.one('SELECT 1 FROM matches WHERE id=? AND fight=?', mid, fight):
                 return None
             repeat, r, out, deltas = self.pair_today(*pids), [self.rating(p) for p in pids], [], []
+            more = [0, 0]
             # (os mesmos dois o dia todo: cada vez vale menos, depois nada)
             worth = 1 if repeat < g['par_dia_cheio'] else .5 if repeat < g['par_dia_max'] else 0
             for i, p in enumerate(pids):
@@ -245,7 +246,10 @@ class Bank:
                     rp = min(c['colocacao_rp_max'], round(ranque.target(c, mmr))) if first else round((rp + min(ranque.target(c, mmr), rp + 600)) / 2)
                 elif placed:
                     d = ranque.rp_change(c, rp, me['mmr'], me['rd'], it['mmr'], it['rd'], score)
-                    rp += round(d * worth) if d > 0 else d
+                    more[i] = ranque.bonus(c, d, rp, score, fight, me['streak'] + 1)
+                    if score == 1:
+                        more[i] = round(more[i] * worth)
+                    rp += (round(d * worth) if d > 0 else d) + more[i]
                 if i == left and placed:
                     rp -= g['abandono_rp']
                 rp = max(0, rp)
@@ -256,7 +260,7 @@ class Bank:
                 if placed:
                     self.run('UPDATE players SET peak=MAX(peak,?) WHERE id=?', rp, p)
                 deltas.append(rp - me['rp'] if placed and me['placed'] else 0)
-                out.append((me['rp'] if me['placed'] else -1, rp if placed else -1, games))
+                out.append((me['rp'] if me['placed'] else -1, rp if placed else -1, games, more[i] if score == 1 else 0))
             self.run('INSERT INTO matches VALUES(?,?,\'R\',?,?,?,?,?,?,?,?,?,?,?,?,?,?)', mid, fight, self.season, *pids, *chars, winner, reason, self.now(),
                      secs, steps, *deltas, out[0][1], out[1][1])
             if repeat >= g['par_dia_max']:
@@ -348,6 +352,11 @@ class Bank:
     def find(self, name, n=8):
         like = name.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
         return self.all("SELECT id, name FROM players WHERE banned=0 AND pass<>'' AND name LIKE ? ESCAPE '\\' ORDER BY name=? DESC, LENGTH(name), name LIMIT ?", like, name, n)
+
+    def last_fighter(self, pid):
+        """O lutador da ultima luta, -1 nenhum: o rosto de quem espera numa mesa."""
+        r = self.one('SELECT CASE WHEN p0=? THEN c0 ELSE c1 END FROM matches WHERE p0=? OR p1=? ORDER BY at DESC LIMIT 1', pid, pid, pid)
+        return r[0] if r else -1
 
     def throne(self, lobby, station, pid, streak):
         k = self.cfg['koth']

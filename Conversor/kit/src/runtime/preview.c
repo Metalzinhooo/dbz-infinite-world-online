@@ -30,6 +30,7 @@ static int s_wears;
 int preview_worn(int side) { return side ? 0 : s_wears; }
 int preview_aura(int side) { (void)side; return 0; }
 void preview_wear(int side, int skin, int aura) { (void)side, (void)skin, (void)aura; }
+#define skin_thrown pv_skin_thrown
 #include "skins3d.c"
 #undef OUT
 #include "art.h"
@@ -105,6 +106,9 @@ static void put(const float *v, int n, int per, int list) {
 }
 static int add_tex(Model *m, uint32_t *px, int w, int h) { /* (half its size: he is small here) */
     if (m->ntex == 40) { free(px); return -1; }
+#ifdef PREVIEW_TEST
+    if (!getenv("IW_HALF")) goto whole;
+#endif
     while (w > 64 && h > 32) {
         for (int y = 0; y < h / 2; y++)
             for (int x = 0; x < w / 2; x++) {
@@ -115,11 +119,17 @@ static int add_tex(Model *m, uint32_t *px, int w, int h) { /* (half its size: he
         w /= 2, h /= 2;
         if (w <= 128) break;
     }
+#ifdef PREVIEW_TEST
+whole:
+#endif
     m->tex[m->ntex] = (Tex){px, w, h};
     return m->ntex++;
 }
 static int s_palette;
 static uint32_t s_skin_look;
+#ifdef PREVIEW_TEST
+static uint64_t s_tex_hash[40]; static uint64_t s_toon_of[40], s_toon_now; static int s_toon_n; static int s_tex_w[40], s_tex_h[40], s_tpose, s_whole;      /* (the tool that places the Greek drawings: arms out, pictures whole) */
+#endif
 /* what skins3d.c sends: a register (the pieces' picture, or the clothes' again), a material (glass or not), a strip */
 static void took(const uint32_t *w, uint32_t n) {
     static int was;
@@ -129,7 +139,7 @@ static void took(const uint32_t *w, uint32_t n) {
         if (w[10] != 0x7D) return;
         if (w[8] & SK_PALETTE) {
             if (s_palette < 0) {
-                enum { FINE = 512 };
+                enum { FINE = 1024 };
                 uint32_t *px = s_m->ntex < 40 ? calloc(FINE * FINE, 4) : NULL;
                 if (px) {
                     skin_texture(0, w[8], px, FINE, FINE);
@@ -176,6 +186,10 @@ static void meshes(uint8_t *d, uint32_t o, const Bone *b, const int *pic, const 
         uint32_t c = 0xFF000000u;
         for (int k = 0; k < 3; k++) { const float f = f32(d + p + 0x30 + 4 * (uint32_t)k); c |= (uint32_t)(f < 0 ? 0 : f > 1 ? 255 : f * 255) << (8 * k); }
         s_tex = base >= 0 && base < npic ? pic[base] : -1, s_glassy = 0, s_tint = c;
+#ifdef PREVIEW_TEST
+        s_toon_now = toon >= 0 && toon < npic && pic[toon] >= 0 ? s_tex_hash[pic[toon]] : 0;
+        if (s_tex >= 0 && s_tex < 40 && s_toon_now) s_toon_of[s_tex] = s_toon_now;
+#endif
         if (toon >= 0 && toon < npic) memcpy(s_dim, ramp[toon], sizeof s_dim);
         else memset(s_dim, 0, sizeof s_dim);
         s_mesh = 0 /* OUT */;
@@ -231,6 +245,21 @@ static void rig_free(Rig *r) { if (r) free(r->d), free(r->raw), free(r->move), f
    +32: ?, flags, frames, where two tracks for each channel are, turns and places. A track: 0, 1, how many keys; a key: its
    frame, and x y z, for a turn 16 bits each, 180 degrees 32768, about x first, then y, then z. Of the ?, bit 16: a third track for each, of sizes (kept as they are) */
 static const uint16_t k_stance[DEMONS] = {477, 363, 336, 327, 310, 204, 510, 742, 699, 663, 643, 204, 582, 670, 204, 628, 677, 492, 572, 597, 565, 204, 605, 260, 80, 87, 96, 114, 203, 166, 176, 183, 227, 220, 128, 159, 107, 619, 684, 612, 547, 589};
+/* whose channel each bone is: XGOK_BODY and XGKG_BODY are one (what is after the first _) */
+static void rig_chans(const Rig *r, const uint8_t *a, uint32_t na, uint32_t nc, int *chan) {
+    const uint32_t names = w32(r->raw + 0x24), nb = w32(r->raw + 0x10);
+    for (uint32_t i = 0; i < nb && i < NODES; i++) {
+        char u[33] = {0}, v[33] = {0};
+        memcpy(u, r->raw + names + 32 * i, 32);
+        const char *x = strchr(u, '_');
+        chan[i] = -1;
+        for (uint32_t c = 0; x && c < nc && chan[i] < 0; c++) {
+            memcpy(v, a + na + 32 * c, 32);
+            const char *y = strchr(v, '_');
+            if (y && !strcmp(x, y)) chan[i] = (int)c;
+        }
+    }
+}
 static void rig_stance(Rig *r) {
     uint32_t n;                                            /* (those with none of their own stand as the game's own moves have it, file 204; Frieza's is his fourth) */
     const int all = r->chr < DEMONS && k_stance[r->chr] == 204;
@@ -247,17 +276,7 @@ static void rig_stance(Rig *r) {
         r->tracks = w32(a + 32 + 16 * mv + 12), r->each = w32(a + 32 + 16 * mv) & 16 ? 12 : 8, r->frames = (int)w32(a + 32 + 16 * mv + 8);
         if ((uint64_t)na + 32 * nc <= size && end <= size && r->tracks + r->each * nc <= end && r->frames > 1 && (r->move = malloc(end))) {
             memcpy(r->move, a, end), r->nmove = end;
-            for (uint32_t i = 0; i < nb; i++) {            /* (XGOK_BODY and XGKG_BODY are one: what is after the first _) */
-                char u[33] = {0}, v[33] = {0};
-                memcpy(u, r->raw + names + 32 * i, 32);
-                const char *x = strchr(u, '_');
-                r->chan[i] = -1;
-                for (uint32_t c = 0; x && c < nc && r->chan[i] < 0; c++) {
-                    memcpy(v, a + na + 32 * c, 32);
-                    const char *y = strchr(v, '_');
-                    if (y && !strcmp(x, y)) r->chan[i] = (int)c;
-                }
-            }
+            rig_chans(r, a, na, nc, r->chan);
         }
     }
     free(b);
@@ -293,14 +312,18 @@ static int moved(const Rig *r, int bone, float frame, Quat *q, V3 *t) {
     }
     return did;
 }
+static int s_file_as;                                        /* (the pair's: this file in place of his first costume's) */
 static int rig_load(Rig *r, int skin, int form, int moves) {
+#ifdef PREVIEW_TEST
+    if (getenv("PV_FILE")) s_file_as = atoi(getenv("PV_FILE"));
+#endif
     static const uint16_t goku[6] = {373, 375, 377, 379, 381, 383};        /* USR/DATA_CMN.AFS: his first costume, each of his forms */
     static const uint16_t trunks[2] = {644, 646}, vegeta[4] = {701, 703, 707, 705};      /* (and as Super Saiyans) */
     /* (a pack's: the fighter * 16 + his form) */
     const int who = moves || pack_of(skin) >= 0 || skin_all(skin) ? form >> 4 : -1;
     if (who >= DEMONS) return 0;
     form &= 15;
-    const int chr = who >= 0 ? who : skin ? skin_chr(skin) : CHR_GOKU, pic = chr == CHR_PICCOLO, other = chr != CHR_GOKU && !pic, file = who >= 0 ? k_fit[k_fit_of[who][form < 6 ? form : 5]].file : pic ? 573 : chr == CHR_TRUNKS ? trunks[form & 1] : chr == CHR_VEGETA ? vegeta[form & 3] : chr == CHR_KRILLIN ? 548 : goku[form];
+    const int chr = who >= 0 ? who : skin ? skin_chr(skin) : CHR_GOKU, pic = chr == CHR_PICCOLO, other = chr != CHR_GOKU && !pic, file = s_file_as && who >= 0 ? s_file_as : who >= 0 ? k_fit[k_fit_of[who][form < 6 ? form : 5]].file : pic ? 573 : chr == CHR_TRUNKS ? trunks[form & 1] : chr == CHR_VEGETA ? vegeta[form & 3] : chr == CHR_KRILLIN ? 548 : goku[form];
     uint32_t n, tn;
     uint8_t *d = art_file(ART_CMN, file, &n), *t = art_file(ART_CMN, file + 1, &tn);
     Model *m = calloc(1, sizeof *m);
@@ -323,11 +346,14 @@ static int rig_load(Rig *r, int skin, int form, int moves) {
         uint32_t seen = 0;                                 /* (his black hair's says 0 all over: the game does not look at it) */
         for (int k = 0; k < q->w * q->h; k++) seen |= q->px[k];
         for (int k = 0; !(seen >> 24) && k < q->w * q->h; k++) q->px[k] |= 0xFF000000u;
-        if (q->w == 64 && q->h == 64)                      /* (a toon ramp, it may be: from the shade on the left to the light) */
-            for (int k = 0; k < TONES; k++) for (int j = 0; j < 3; j++) ramp[i][k][j] = (uint8_t)(q->px[32 * 64 + 2 * k] >> (8 * j));
         const uint64_t hash = (uint64_t)at + bytes <= tn ? Gs_BytesHash(t + at, bytes) : 0;
         if (skin && skin_variant(hash, s_skin_look)) skin_texture(hash, s_skin_look, q->px, (uint32_t)q->w, (uint32_t)q->h);
+        if (q->w == 64 && (q->h == 64 || q->h == 8))       /* (a toon ramp, it may be: from the shade on the left to the light) */
+            for (int k = 0; k < TONES; k++) for (int j = 0; j < 3; j++) ramp[i][k][j] = (uint8_t)(q->px[(q->h == 8 ? 2 : 32) * 64 + 2 * k] >> (8 * j));
         tex[i] = add_tex(m, q->px, q->w, q->h);
+#ifdef PREVIEW_TEST
+        if (tex[i] >= 0) s_tex_hash[tex[i]] = hash, s_tex_w[tex[i]] = q->w, s_tex_h[tex[i]] = q->h;
+#endif
         q->px = NULL;
         art_free(q);
     }
@@ -360,6 +386,8 @@ static int rig_load(Rig *r, int skin, int form, int moves) {
     }
     return 1;
 }
+/* (portrait.h's: bones of his face held another way, and where each bone came to be) */
+static V3 s_bone_o[NODES], s_face_t[NODES]; static uint8_t s_face_on[NODES]; static Quat s_face_q[NODES];
 /* frame: of his stance; below 0 as the shop shows him */
 static int rig_pose(Rig *r, float frame) {
     uint8_t *d = r->d;
@@ -404,15 +432,19 @@ static int rig_pose(Rig *r, float frame) {
     } else {
         const int la = kid(up, (int)nb, 9, 17), x = la > 0 ? kid(up, (int)nb, 1, la) : -1, ll = x > 0 && up[x + 1] != x ? kid(up, (int)nb, 1, x) : x;
         const int e = la > 0 ? (pic ? kid(up, (int)nb, la + 2, la + 3) : la + 3) : -1;
-        if (la < 0 || ll < 0 || e < 0 || ll + 3 >= (int)nb) goto out;
+        const int known = la >= 0 && ll >= 0 && e >= 0 && ll + 3 < (int)nb;      /* (his other costumes' bones are in another order: they need a move, that finds them by name) */
+        if (!known && (!r->move || frame < 0)) goto out;
         const V3 X = {1, 0, 0}, Y = {0, 1, 0}, Z = {0, 0, 1};
         const Turn k[] = {{10, Z, 7, 0}, {la, Z, -7, 0}, {11, Z, 58, 0}, {la + 1, Z, -58, 0}, {12, X, 14, 1}, {la + 2, X, -14, 1}, {13, Z, 30, 1}, {e, Z, 30, 1},
                           {2, Z, -7, 0}, {ll, Z, 7, 0}, {3, Y, -14, 0}, {ll + 1, Y, 14, 0}, {5, Z, 7, 0}, {ll + 3, Z, -7, 0}, {9, X, -3, 0}, {17, X, 3, 0}};
-        for (unsigned i = 0; i < sizeof k / sizeof *k; i++) {
+        for (unsigned i = 0; known && i < sizeof k / sizeof *k; i++) {
             const Quat r = rest[k[i].bone].q, back = {-r.x, -r.y, -r.z, r.w};
             turn[k[i].bone] = about(k[i].own ? k[i].axis : qrot(back, k[i].axis), k[i].deg);
         }
     }
+#ifdef PREVIEW_TEST
+    if (s_tpose) for (uint32_t i = 0; i < nb; i++) turn[i] = (Quat){0, 0, 0, 1};
+#endif
     int live = 0;
     Quat turned[NODES];
     for (uint32_t i = 0; frame >= 0 && i < nb; i++) live |= moved(r, (int)i, frame, &turned[i], &t0[i]) & 1;
@@ -439,10 +471,12 @@ static int rig_pose(Rig *r, float frame) {
     for (uint32_t i = 0; i < nb; i++) {                    /* (from here on the way each bone is turned, whole) */
         V3 same;
         turn[i] = !live || !(moved(r, (int)i, frame, &turned[i], &same) & 1) ? qmul(q0[i], turn[i]) : turned[i];
+        if (s_face_on[i]) turn[i] = qmul(q0[i], s_face_q[i]), t0[i] = add(t0[i], s_face_t[i]);
     }
     s_now.n = s_now.nout = 0;
     for (uint32_t i = 0; i < nb; i++) {
         now[i] = up[i] < 0 ? (Bone){turn[i], t0[i]} : on(now[up[i]], turn[i], t0[i]);
+        s_bone_o[i] = now[i].o;
         const V3 a = qrot(now[i].q, (V3){1, 0, 0}), b = qrot(now[i].q, (V3){0, 1, 0}), c = qrot(now[i].q, (V3){0, 0, 1}), o = now[i].o;
         const float M[16] = {a.x, a.y, a.z, 0, b.x, b.y, b.z, 0, c.x, c.y, c.z, 0, o.x, o.y, o.z, 1};
         pose_node((int)i, up[i], M);
@@ -479,8 +513,10 @@ static int rig_pose(Rig *r, float frame) {
     for (uint32_t i = 0; i < nb; i++) {
         const uint32_t ms = w32(d + g + bt + 80 * i + 52), st = ms && in(g + ms, 16) ? w32(d + g + ms + 4) : 0;
         if (chr == 15 && (i == 47 || i == 48)) continue;   /* (what Hercule flies with: only then) */
+        { const V3 to = sub(now[i].o, now[18].o); s_on_head = i >= 18 && dot(to, to) < .4f * .4f; }                         /* (what is fixed to his head, for skins3d.c) */
         if (st) meshes(d, g + st, i ? &now[i] : NULL, tex, (const uint8_t (*)[TONES][3])r->ramp, nt);
     }
+    s_on_head = 0;
     if (r->hair) {
         uint8_t *h = malloc(r->nhair);
         if (h) {
@@ -509,15 +545,35 @@ static Model *model(int skin, int form) {
 }
 
 /* ---- the picture: twice as large, then averaged */
-enum { MOST = 4 * (PREVIEW_W * PREVIEW_H > FIGHTER_W * FIGHTER_H ? PREVIEW_W * PREVIEW_H : FIGHTER_W * FIGHTER_H) };
 static int s_wide = PREVIEW_W * 2, s_high = PREVIEW_H * 2;
-static uint32_t s_px[MOST];
-static float s_z[MOST];
-static uint8_t s_a[MOST];                           /* how much of what is behind him glass alone hides */
-typedef struct { float x, y, z, l, r, u, v; } Seen;
+static int s_bust;                              /* (preview_face: the head and shoulders, close) */
+static uint32_t *s_px;
+static float *s_z;
+static uint8_t *s_a;                                /* how much of what is behind him glass alone hides */
+static int s_most;                                  /* how many points those hold: as many as the largest picture asked for */
+static int room(int n) {
+    if (n <= s_most) return 1;
+    free(s_px), free(s_z), free(s_a);
+    s_px = malloc((size_t)n * 4), s_z = malloc((size_t)n * 4), s_a = malloc((size_t)n);
+    s_most = s_px && s_z && s_a ? n : 0;
+    return s_most > 0;
+}
+typedef struct { float x, y, z, l, r, u, v, e, h; } Seen;
+static uint32_t s_rim = 0xFFB4DCFFu;                             /* (the colour of the light from behind) */
+static int s_edge_w = 3;                                   /* (how thick the line around him, then) */
+static int s_fine;                                       /* drawn with more care: the selection's large pictures */
+/* the texture made smooth, its lines kept: a Catmull-Rom curve over 4 x 4 points; the colour of a hole does not count */
+static uint32_t fine(const Tex *t, float u, float v, int face) {
+    u = u * t->w - .5f, v = v * t->h - .5f; const int iu = (int)floorf(u), iv = (int)floorf(v); float wx[4], wy[4], s[4] = {0}, all = 0;
+    for (int q = 0; q < 2; q++) { const float f = q ? v - iv : u - iu; float *w = q ? wy : wx; w[0] = ((-.5f * f + 1) * f - .5f) * f, w[1] = (1.5f * f - 2.5f) * f * f + 1, w[2] = ((-1.5f * f + 2) * f + .5f) * f, w[3] = (.5f * f - .5f) * f * f; }
+    for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) { const uint32_t c = t->px[((iv + j - 1) & (t->h - 1)) * t->w + ((iu + i - 1) & (t->w - 1))]; const float w = wx[i] * wy[j], a = face || c >> 24 >= 90 ? w : 0; s[3] += w * (c >> 24), all += a; for (int k = 0; k < 3; k++) s[k] += a * (c >> 8 * k & 255); }
+    uint32_t o = 0; if (all < .05f) return 0; for (int k = 0; k < 4; k++) { float x = k < 3 ? s[k] / all : s[3]; x = x < 0 ? 0 : x > 255 ? 255 : x; o |= (uint32_t)x << 8 * k; } return o;
+}
 static Seen *s_seen; static int s_nseen;
-static void tri(const Seen *a, const Seen *b, const Seen *c, const Run *r, const Tex *t) {
+static int mix_of(const Tex *t);                    /* (portrait.h) a face's picture: its alpha says what keeps its own colour, the eyes' white and iris, and is no hole */
+static void tri(const Seen *a, const Seen *b, const Seen *c, const Run *r, const Tex *t, int face) {
     const int WIDE = s_wide, HIGH = s_high;
+    if (!room(WIDE * HIGH)) return;
     const float A = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
     if (fabsf(A) < 1e-4f) return;
     int x0 = (int)ceilf(fminf(a->x, fminf(b->x, c->x))), x1 = (int)floorf(fmaxf(a->x, fmaxf(b->x, c->x))), y0 = (int)ceilf(fminf(a->y, fminf(b->y, c->y))), y1 = (int)floorf(fmaxf(a->y, fmaxf(b->y, c->y)));
@@ -539,17 +595,27 @@ static void tri(const Seen *a, const Seen *b, const Seen *c, const Run *r, const
             if (z <= s_z[at]) continue;
             uint32_t q = 0xFFFFFFFFu;
             if (t) {
+                if (s_fine) q = fine(t, wa * a->u + wb * b->u + wc * c->u, wa * a->v + wb * b->v + wc * c->v, face || !r->both); else {      /* (only those have holes) */
                 const int tx = (int)floorf((wa * a->u + wb * b->u + wc * c->u) * (float)t->w) & (t->w - 1), ty = (int)floorf((wa * a->v + wb * b->v + wc * c->v) * (float)t->h) & (t->h - 1);
-                q = t->px[ty * t->w + tx];
-                if (r->both && q >> 24 < 90) continue;
+                q = t->px[ty * t->w + tx]; }
+                if (r->both && !face && q >> 24 < 90) continue;
             }
+            const float lit = face ? 1 - (float)(q >> 24) / 255 : 1;
             const float l = wa * a->l + wb * b->l + wc * c->l, rim = wa * a->r + wb * b->r + wc * c->r;
             const int tone = l <= -1 ? 0 : l >= 1 ? TONES - 1 : (int)((l * .5f + .5f) * (TONES - .01f));
-            const float add_ = r->both || rim < .74f ? 0 : (rim - .74f) * 110;
+            const float add_ = r->both || rim < .74f ? 0 : (rim - .74f) * 110 * lit;
             uint32_t o = 0xFF000000u;
+            float back = 0, sheen = 0, deep = 1;
+            if (s_fine && !r->glass) {                     /* the light from behind, the shine of what is dark (hair), and the feet in more shade */
+                const float e = wa * a->e + wb * b->e + wc * c->e, h = wa * a->h + wb * b->h + wc * c->h, lum = (float)((q & 255) * 3 + (q >> 8 & 255) * 6 + (q >> 16 & 255)) / 2550;
+                back = (rim - .60f) / .16f; back = back < 0 ? 0 : back > 1 ? 1 : back; back = back * back * (3 - 2 * back) * (e < -.15f ? 1 : e > .15f ? 0 : (.15f - e) / .3f) * lit * .62f;
+                if (lum < .16f) back *= rim > .86f ? .30f : .06f;
+                if (lum < .16f) { sheen = (l - .74f) / .16f; sheen = (sheen < 0 ? 0 : sheen > 1 ? 1 : sheen) * 24 * lit; }
+                deep = .80f + .26f * (h < 0 ? 0 : h > 1 ? 1 : h);
+            }
             for (int i = 0; i < 3; i++) {
-                float v = (float)(q >> (8 * i) & 255) * (float)(r->tint >> (8 * i) & 255) / 255 - (float)r->dim[tone][i];
-                v = (v < 0 ? 0 : v) + add_;
+                float v = (float)(q >> (8 * i) & 255) * (float)(r->tint >> (8 * i) & 255) / 255 - (float)r->dim[tone][i] * lit;
+                v = (v < 0 ? 0 : v) + (s_fine ? sheen * (i == 2 ? 1.5f : i ? 1.1f : .9f) : add_), v *= deep, v += ((float)(s_rim >> 8 * i & 255) - v) * back;
                 if (r->glass) v = v * (float)r->glass / 128 + (float)(s_px[at] >> (8 * i) & 255) * (1 - (float)r->glass / 128);
                 o |= (uint32_t)(v > 255 ? 255 : v) << (8 * i);
             }
@@ -560,29 +626,53 @@ static void tri(const Seen *a, const Seen *b, const Seen *c, const Run *r, const
     }
 }
 /* turn: once around is 1; near: 0 all of him, 1 from the belt up; flash: 0 to 1 */
+static float s_grown;                                    /* (the selection's: how large among the others, 0 all alike) */
+static int s_close_who; static float s_close;                             /* (the VS screen: his face alone, very near) */
 static void draw(const Model *m, float turn, float near_, float flash, uint32_t *out) {
     const int WIDE = s_wide, HIGH = s_high;
+    if (!room(WIDE * HIGH)) return;
     const float a = turn * 6.2831853f, ca = cosf(a), sa = sinf(a), tall = m->top - m->foot;
-    const float most = m->wide > 0 ? (float)WIDE * .485f / m->wide : 1e9f, k = fminf((float)HIGH * ((m->wide > 0 ? .84f : .93f) / tall) * (1 + near_ * .72f), most), mid = m->foot + tall * (m->wide > 0 ? .47f : .5f + .22f * near_), tilt = .10f;
+    float most = m->wide > 0 ? (float)WIDE * .485f / m->wide : 1e9f, k = s_bust ? (float)HIGH * 2.9f / tall : fminf((float)HIGH * ((m->wide > 0 ? .84f : .93f) / tall) * (1 + near_ * .72f), most), mid = s_bust ? m->top - tall * .17f : m->foot + tall * (m->wide > 0 ? .47f : .5f + .22f * near_), tilt = .10f;
+    if (s_grown > 0 && s_fine) k *= s_grown, mid = m->foot + (float)HIGH * (.3948f - .294f * fmaxf(0, .92f - s_grown)) / k;      /* (his feet where all have them, a small one a little higher) */
+    V3 mid3 = {0, 0, 0};
+    if (s_close > 0 && s_fine) {                           /* (the middle of his face: that of the points its picture is on) */
+        float best = -1e9f; V3 c = {0, 0, 0}; mix_of(NULL);      /* (the highest of those parts: the lower ones are his neck and body) */
+        for (int i = 0; i < m->nr; i++) {
+            const Run *r = &m->r[i]; if (r->tex < 0 || r->glass || !mix_of(&m->tex[r->tex])) continue;
+            V3 s = {0, 0, 0}; for (int j = 0; j < r->n; j++) { const float *p = m->v[r->first + j].p; s.x += p[0], s.y += p[1], s.z += p[2]; }
+            s.x /= r->n, s.y /= r->n, s.z /= r->n;
+            if (r->n >= 12 && s.y > best) best = s.y, c = s; }
+        if (best < -1e8f) {                                /* (some have no such picture: so far below the top of his head, in the middle of what is there) */
+            static const struct { uint8_t who; float down; } k_low[] = {{12, 1.3f}, {18, 1.3f}, {28, 3.6f}, {29, 1.9f}, {30, 2.0f}, {37, 2.1f}, {38, 2.1f}};
+            float down = 1.6f; for (size_t i = 0; i < sizeof k_low / sizeof *k_low; i++) if (k_low[i].who == s_close_who) down = k_low[i].down;
+            float high = -1e9f, w = 0; for (int i = 0; i < m->nv; i++) if (!m->v[i].loose) high = fmaxf(high, m->v[i].p[1]);
+            const float at = high - down;
+            for (int i = 0; i < m->nv; i++) { const float *p = m->v[i].p, d = 1 - fabsf(p[1] - at) / .9f; if (d > 0 && !m->v[i].loose) c.x += p[0] * d, c.z += p[2] * d, w += d; }
+            if (w > 0) c = (V3){c.x / w, at, c.z / w}, best = at;
+        }
+        if (best > -1e8f) mid3 = (V3){c.x, 0, c.z}, mid = c.y, k = s_close * (float)HIGH / 5, tilt = 0;
+    }
     if (m->nv > s_nseen) { free(s_seen); s_seen = malloc((size_t)m->nv * sizeof *s_seen); s_nseen = s_seen ? m->nv : 0; if (!s_seen) return; }
     const V3 L = unit((V3){-.55f, .62f, .75f});
     for (int i = 0; i < m->nv; i++) {
         const Vtx *v = &m->v[i];
-        const float x = v->p[0] * ca + v->p[2] * sa, z = v->p[2] * ca - v->p[0] * sa, y = v->p[1] - mid, s = k * 60 / (60 - z);
+        const float px = v->p[0] - mid3.x, pz = v->p[2] - mid3.z, x = px * ca + pz * sa, z = pz * ca - px * sa, y = v->p[1] - mid, s = k * 60 / (60 - z);
         const float nx = v->n[0] * ca + v->n[2] * sa, nz = v->n[2] * ca - v->n[0] * sa;
-        s_seen[i] = (Seen){WIDE / 2 + x * s, HIGH / 2 - (y - z * tilt) * s, z + y * tilt, nx * L.x + v->n[1] * L.y + nz * L.z, 1 - fabsf(nz), v->u, v->v};
+        s_seen[i] = (Seen){WIDE / 2 + x * s, HIGH / 2 - (y - z * tilt) * s, z + y * tilt, nx * L.x + v->n[1] * L.y + nz * L.z, 1 - fabsf(nz), v->u, v->v, nx, (v->p[1] - m->foot) / tall * 1.6f};
     }
-    memset(s_px, 0, sizeof s_px), memset(s_a, 0, sizeof s_a);
+    mix_of(NULL);
+    memset(s_px, 0, (size_t)(WIDE * HIGH) * 4), memset(s_a, 0, (size_t)(WIDE * HIGH));
     for (int i = 0; i < WIDE * HIGH; i++) s_z[i] = -1e9f;
     for (int i = 0; i < 2 * m->nr; i++) {                  /* (glass after all that is not) */
         const Run *r = &m->r[i % m->nr];
         if (!r->glass != (i < m->nr)) continue;
         const Tex *t = r->tex >= 0 ? &m->tex[r->tex] : NULL;
+        const int face = t && mix_of(t);
         for (int j = 0; j + 2 < r->n; j += r->list ? 3 : 1) {
             const Seen *v = &s_seen[r->first + j];
             const float A = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y);
             if (!r->both && (!r->list && j & 1 ? A < 0 : A > 0)) continue;                             /* its back */
-            tri(v, v + 1, v + 2, r, t);
+            tri(v, v + 1, v + 2, r, t, face);
         }
     }
     const float gx = WIDE / 2, gy = HIGH / 2 - (m->foot + .15f - mid) * k, rx = 3.4f * k, ry = rx * .24f;      /* the shadow he stands on */
@@ -593,10 +683,11 @@ static void draw(const Model *m, float turn, float near_, float flash, uint32_t 
                 const int X = 2 * x + (q & 1), Y = 2 * y + (q >> 1), at = Y * WIDE + X;
                 const float z = s_z[at];
                 float far = z;                             /* the line around him, and between what is near and what is far */
-                if (X) far = fminf(far, s_z[at - 1]);
-                if (X < WIDE - 1) far = fminf(far, s_z[at + 1]);
-                if (Y) far = fminf(far, s_z[at - WIDE]);
-                if (Y < HIGH - 1) far = fminf(far, s_z[at + WIDE]);
+                const int d = s_fine ? s_edge_w : 1;
+                if (X >= d) far = fminf(far, s_z[at - d]);
+                if (X < WIDE - d) far = fminf(far, s_z[at + d]);
+                if (Y >= d) far = fminf(far, s_z[at - d * WIDE]);
+                if (Y < HIGH - d) far = fminf(far, s_z[at + d * WIDE]);
                 if (z < -1e8f) {
                     n += s_a[at];
                     for (int i = 0; s_a[at] && i < 3; i++) sum[i] += s_px[at] >> (8 * i) & 255;
@@ -623,21 +714,27 @@ static void draw(const Model *m, float turn, float near_, float flash, uint32_t 
 }
 
 /* ---- the thread */
+#include "portrait.h"
+
 #define ITEMS (SKINS + 1)
 static struct { uint32_t px[PREVIEW_W * PREVIEW_H]; uint32_t asked; int ready, focus; float near_; } s_item[ITEMS];
 /* a pack's turns when nobody is asked for: some of them all */
 static const uint16_t k_turns[12] = {CHR_VEGETA << 4 | 3, 23 << 4 | 5, CHR_PICCOLO << 4 | 2, 26 << 4, CHR_BROLY << 4 | 1, 14 << 4, CHR_GOHAN << 4 | 3, 40 << 4, CHR_TRUNKS << 4 | 2, 29 << 4, CHR_CELL << 4 | 3, 18 << 4};
+static const uint8_t k_olympus_turns[2][12] = {{15, 34, 20, 35}, {26, 9, 25, 12, 24, 17, 23, 18, 39, 37, 31}};
+static const uint16_t k_greek_turns[12] = {0 << 4, CHR_VEGETA << 4, 16 << 4, 32 << 4, CHR_GOHAN << 4, 28 << 4 | 3, 36 << 4, 6 << 4, 22 << 4, 14 << 4, 29 << 4, 8 << 4};      /* (the 27 of Olympus: greek_fits) */
 static volatile int s_of = -1;                          /* the demon shown: one fighter's number and his forms, or each of them */
 void preview_of(int chr) { s_of = chr < 0 ? -1 : demon_of(chr); }
 /* the chests': one picture of each, made when first asked for */
 enum { THUMBS = 64 };
 static struct { uint32_t px[PREVIEW_W * PREVIEW_H]; uint32_t asked; int what, ready; } s_thumb[THUMBS];     /* what: the skin and the fighter, + 1; ready -1: it cannot be read */
+enum { SHARPS = 40 };
+static struct { uint32_t *px, asked; int what, w, h, ready; } s_sharp[SHARPS];     /* (preview_sharp's: as s_thumb, each of its own size) */
 static Model *s_models[ITEMS][12]; static uint8_t s_bad[ITEMS][12];
 static pthread_mutex_t s_pv_mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_pv_cv = PTHREAD_COND_INITIALIZER;
 static int s_sleeps;
 static uint32_t ms_now(void) { return (uint32_t)(rt_now_us() / 1000u) | 1; }
-static int forms(int skin) { return skin == SKIN_BASALT ? 4 : tier_of(skin) == 3 && s_of < 0 ? 3 : skin_all(skin) ? (s_of < 0 ? 12 : k_demon_forms[s_of]) : k_demon_forms[skin_chr(skin)]; }
+static int forms(int skin) { return skin == SKIN_BASALT ? 4 : is_olympus(skin) && s_of < 0 ? (skin == SKIN_OLYMPUS ? 4 : 11) : tier_of(skin) == 3 && s_of < 0 ? 3 : skin_all(skin) ? (s_of < 0 ? 12 : k_demon_forms[s_of]) : k_demon_forms[skin_chr(skin)]; }
 #define TURN_MS 5200u
 /* the profile's: one fighter, large, in his stance, going round. want: the fighter + 1, and his skin from bit 8 on */
 static struct { uint32_t px[FIGHTER_W * FIGHTER_H]; uint32_t asked; int want, have, bad; } s_shown;
@@ -681,17 +778,259 @@ static void big_draw(uint32_t t) {
     s_shown.have = want;
     pthread_mutex_unlock(&s_pv_mx);
 }
+/* the training menu's: the two who fight, each in a move of the game's own (preview.h). The moves every fighter has are file 204's */
+static struct { uint32_t px[2][PAIR_W * PAIR_H]; PvActor a[2]; uint32_t asked, serial; int have; } s_pair;
+static struct { Rig r; uint8_t *own, *blows; uint32_t nblows, blows_at; uint32_t otracks, oeach, onmove; int oframes, ochan[NODES], gchan[NODES], bchan[NODES], who, bad; float foot, top; } s_duel[2];
+static uint8_t *s_moves; static uint32_t s_moves_n, s_moves_at;
+static void pair_free(void) {
+    for (int i = 0; i < 2; i++) { s_duel[i].r.move = s_duel[i].own; rig_free(&s_duel[i].r); free(s_duel[i].blows); memset(&s_duel[i], 0, sizeof s_duel[i]); }
+    free(s_moves), s_moves = NULL;
+}
+/* the model's file of a costume and form: the game's own list (0x46f7d8, 0x54 a fighter: +4 how many costumes, +5 forms, +8 where:
+   16 bytes each, the forms of a costume together), whose order is not the fighters': found by his first */
+static int costume_file(int chr, int costume, int form) {
+#ifndef PREVIEW_TEST
+    extern uint8_t *g_ram;
+    const uint32_t first = k_fit[k_fit_of[chr][0]].file;
+    for (uint32_t i = 0; g_ram && i < 64; i++) {
+        const uint8_t *r = g_ram + 0x46f7d8u + 0x54u * i;
+        const uint32_t t = w32(r + 8);
+        if (t < 0x46e000u || t >= 0x46f7d8u || w32(g_ram + t) != first) continue;
+        if (costume < 0 || costume >= r[4]) costume = 0;
+        if (form < 0 || form >= r[5]) form = 0;
+        const uint32_t f = w32(g_ram + t + 16u * (uint32_t)(costume * r[5] + form));
+        return f > 0 && f < 1200 ? (int)f : 0;
+    }
+#endif
+    (void)chr, (void)costume, (void)form;
+    return costume >= 100 ? costume : 0;              /* (a test's: the file itself) */
+}
+static int pair_load(int i, const PvActor *a) {
+    const int file = a->skin ? 0 : costume_file(a->chr, a->costume, a->form), who = (a->chr | (a->form & 15) << 8 | a->skin << 12 | file << 18) + 1;
+    if (s_duel[i].who == who) return !s_duel[i].bad;
+    s_duel[i].r.move = s_duel[i].own, rig_free(&s_duel[i].r), free(s_duel[i].blows), memset(&s_duel[i], 0, sizeof s_duel[i]);
+    s_duel[i].who = who, s_duel[i].bad = 1;
+    if (!s_moves) {
+        s_moves = art_file(ART_CMN, 204, &s_moves_n);
+        if (!s_moves || s_moves_n < 64 || memcmp(s_moves, "#AMB", 4)) { free(s_moves), s_moves = NULL; return 0; }
+        s_moves_at = w32(s_moves + w32(s_moves + 20));
+        if (s_moves_at > s_moves_n - 64 || memcmp(s_moves + s_moves_at, "#AMM", 4)) { free(s_moves), s_moves = NULL; return 0; }
+    }
+    Rig *r = &s_duel[i].r;
+    for (int again = 0;; again++) {
+        s_file_as = again ? 0 : file;
+        const int ok = rig_load(r, a->skin, a->chr << 4 | (again ? 0 : a->form & 15), 1) && r->move && rig_pose(r, 0);
+        s_file_as = 0;
+        if (ok) break;
+        rt_log("preview: the outfit of file %d does not load", file);
+        rig_free(r);
+        if (again) return 0;
+    }
+    s_duel[i].own = r->move, s_duel[i].otracks = r->tracks, s_duel[i].oeach = r->each, s_duel[i].onmove = r->nmove, s_duel[i].oframes = r->frames;
+    memcpy(s_duel[i].ochan, r->chan, sizeof r->chan);
+    for (int k = 0; k < NODES; k++) s_duel[i].gchan[k] = -1;
+    const uint8_t *m = s_moves + s_moves_at;
+    rig_chans(r, m, w32(m + 28), w32(m + 24), s_duel[i].gchan);
+    if (k_stance[a->chr] != 204) {                         /* his own blows: the file his stance is from */
+        uint32_t n = 0;
+        uint8_t *b = art_file(ART_CMN, k_stance[a->chr], &n);
+        const uint32_t at = b && n > 64 && !memcmp(b, "#AMB", 4) && w32(b + 16) > 1 && w32(b + 20) < n - 32 ? w32(b + w32(b + 20) + 16) : 0;
+        if (at && at < n - 64 && !memcmp(b + at, "#AMM", 4)) s_duel[i].blows = b, s_duel[i].nblows = n, s_duel[i].blows_at = at, rig_chans(r, b + at, w32(b + at + 28), w32(b + at + 24), s_duel[i].bchan);
+        else free(b);
+    }
+    s_duel[i].foot = r->m->foot, s_duel[i].top = r->m->top, s_duel[i].bad = 0;
+    return 1;
+}
+/* his own punch and kick, that land where he looks (their number in his file, the frame they reach the furthest); none: the one all have */
+static const uint8_t k_blow[DEMONS][2][2] = {
+    {{43, 10}, {37, 14}}, {{22, 12}, {22, 12}}, {{25, 10}, {25, 10}}, {{128, 8}, {21, 14}}, {{115, 10}, {22, 14}}, {{0}}, {{11, 8}, {23, 14}},
+    {{14, 8}, {21, 14}}, {{6, 8}, {13, 14}}, {{10, 10}, {13, 14}}, {{17, 14}, {17, 14}}, {{0}}, {{26, 14}, {33, 14}}, {{7, 8}, {17, 14}},
+    {{0}}, {{18, 8}, {24, 14}}, {{19, 14}, {45, 14}}, {{18, 8}, {26, 14}}, {{35, 16}, {35, 16}}, {{7, 8}, {15, 14}}, {{18, 8}, {26, 14}},
+    {{0}}, {{32, 10}, {24, 14}}, {{28, 10}, {35, 14}}, {{33, 10}, {25, 14}}, {{21, 12}, {23, 14}}, {{16, 8}, {21, 14}}, {{21, 10}, {34, 14}},
+    {{54, 10}, {43, 12}}, {{15, 8}, {25, 14}}, {{24, 14}, {24, 14}}, {{18, 14}, {35, 14}}, {{95, 14}, {42, 14}}, {{26, 10}, {28, 14}}, {{5, 8}, {12, 14}},
+    {{46, 14}, {46, 14}}, {{35, 10}, {27, 16}}, {{19, 14}, {19, 14}}, {{5, 10}, {16, 14}}, {{32, 10}, {23, 16}}, {{47, 10}, {36, 12}}, {{5, 8}, {12, 14}}};
+/* how low he reaches as he is now: what a hanging tail does is not counted (the lowest of his points, but a few) */
+/* where his feet are on the picture: what is nearer is seen lower */
+static float pair_low(const Model *m) {
+    int many[128] = {0}, n = 0, sum = 0;
+    for (int i = 0; i < m->nv; i++) if (!m->v[i].loose) { const int k = (int)((m->v[i].p[1] - fmaxf(m->v[i].p[2], 0) * .2f + 16) * 2); many[k < 0 ? 0 : k > 127 ? 127 : k]++, n++; }
+    for (int i = 0; i < 128; i++) if ((sum += many[i]) * 20 > n) return (float)i * .5f - 16.2f;
+    return m->foot;
+}
+static void pair_draw(void) {
+    int peak[2] = {0, 0};
+    static uint32_t out[PAIR_W * PAIR_H];
+    PvActor a[2];
+    pthread_mutex_lock(&s_pv_mx);
+    memcpy(a, s_pair.a, sizeof a);
+    pthread_mutex_unlock(&s_pv_mx);
+    int ok[2];
+    for (int i = 0; i < 2; i++) ok[i] = pair_load(i, &a[i]);
+    const float tall = fmaxf(ok[0] ? s_duel[0].top - s_duel[0].foot : 0, ok[1] ? s_duel[1].top - s_duel[1].foot : 0);
+    for (int i = 0; i < 2; i++) {
+        if (!ok[i]) continue;
+        Rig *r = &s_duel[i].r;
+        int own = a[i].move < 0;
+        if (!own) {
+            int mine = 0;
+            if (a[i].move >= PAIR_OWN) {                   /* (without one of his own, the one all have, whose blow is out at its 8th frame) */
+                const uint8_t *b = k_blow[a[i].chr][(a[i].move - PAIR_OWN) & 1];
+                mine = b[0] && s_duel[i].blows && b[0] < w32(s_duel[i].blows + s_duel[i].blows_at + 16);
+                a[i].move = mine ? b[0] : PAIR_BLOW, peak[i] = mine ? b[1] : 8;
+            }
+            const uint8_t *m = mine ? s_duel[i].blows + s_duel[i].blows_at : s_moves + s_moves_at, *h = m + 32 + 16 * (uint32_t)a[i].move;
+            const uint32_t left = mine ? s_duel[i].nblows - s_duel[i].blows_at : s_moves_n - s_moves_at, nc = w32(m + 24);
+            r->each = (uint32_t)a[i].move < w32(m + 16) && w32(h) & 16 ? 12 : 8;
+            own = (uint32_t)a[i].move >= w32(m + 16) || w32(h + 12) + r->each * nc > left || w32(h + 8) < 2;
+            if (!own) r->move = (uint8_t *)m, r->nmove = left, r->tracks = w32(h + 12), r->frames = (int)w32(h + 8), memcpy(r->chan, mine ? s_duel[i].bchan : s_duel[i].gchan, sizeof r->chan);
+        }
+        if (own) r->move = s_duel[i].own, r->nmove = s_duel[i].onmove, r->tracks = s_duel[i].otracks, r->each = s_duel[i].oeach, r->frames = s_duel[i].oframes, memcpy(r->chan, s_duel[i].ochan, sizeof r->chan);
+        const float at = a[i].at < 0 ? 0 : a[i].at > 1 ? 1 : a[i].at, end = (float)(r->frames - 1), far = own ? 0 : (float)peak[i];
+        if (!rig_pose(r, far > 0 && far < end ? at < PAIR_HIT ? at / PAIR_HIT * far : far + (at - PAIR_HIT) / (1 - PAIR_HIT) * (end - far) : at * end)) continue;
+        r->m->foot = peak[i] ? pair_low(r->m) - .5f : fminf(s_duel[i].foot, pair_low(r->m)), r->m->top = r->m->foot + tall * 1.12f, r->m->wide = .01f;
+        s_wide = PAIR_W * 2, s_high = PAIR_H * 2;
+        draw(r->m, i ? -.2f : .2f, 0, 0, out);
+        s_wide = PREVIEW_W * 2, s_high = PREVIEW_H * 2;
+        pthread_mutex_lock(&s_pv_mx);
+        memcpy(s_pair.px[i], out, sizeof out);
+        s_pair.have |= 1 << i;
+        pthread_mutex_unlock(&s_pv_mx);
+    }
+    pthread_mutex_lock(&s_pv_mx);
+    s_pair.serial++;
+    pthread_mutex_unlock(&s_pv_mx);
+}
+/* the selection's: one fighter in a picture as large as asked for (preview.h) */
+static struct { PvLarge l; uint32_t *px, asked; int size, serial, fresh; } s_large[LARGE_N];
+/* how much of the picture he is given for his height in the game: between them they are as they are there, only the small not as small
+   and the tall not as tall, for all to be seen well */
+#define SIZE_MID .92f
+static float size_of(float tall) { return tall > 15.8f ? fminf(SIZE_MID + (tall - 15.8f) * .016f, 1.03f) : SIZE_MID * powf(fmaxf(tall, 6) / 15.8f, .72f); }
+static float s_size_at[LARGE_N];
+float preview_low(int slot) { const float g = s_size_at[slot], d = .84f * (1.03f - g) - .294f * fmaxf(0, SIZE_MID - g); return g > 0 && d > 0 ? d : 0; }
+static int large_draw(uint32_t t) {                    /* how many were asked for */
+    static uint32_t *out; static int most;
+    int any = 0, stills = 0;                               /* (one a turn of those that stand still: the others go on moving) */
+    for (int i = 0; i < LARGE_N; i++) {
+        pthread_mutex_lock(&s_pv_mx);
+        const PvLarge l = s_large[i].l;
+        const int on = s_large[i].asked && (int)(t - s_large[i].asked) < 500, still_ = l.a.at >= 0 && s_large[i].fresh;
+        pthread_mutex_unlock(&s_pv_mx);
+        if (!on) continue;
+        any++;
+        const int n = l.w * l.h;
+        if (still_ || (l.a.at >= 0 && stills) || !pair_load(i & 1, &l.a)) continue;
+        stills += l.a.at >= 0;
+        if (n > most) free(out), out = malloc((size_t)n * 4), most = out ? n : 0;
+        if (!out) continue;
+        Rig *r = &s_duel[i & 1].r;
+        r->move = s_duel[i & 1].own, r->nmove = s_duel[i & 1].onmove, r->tracks = s_duel[i & 1].otracks, r->each = s_duel[i & 1].oeach, r->frames = s_duel[i & 1].oframes, memcpy(r->chan, s_duel[i & 1].ochan, sizeof r->chan);
+        const float end = (float)(r->frames - 1);
+        if (l.a.move >= 0) {                               /* (one of those every fighter has) */
+            const uint8_t *m = s_moves + s_moves_at, *h = m + 32 + 16 * (uint32_t)l.a.move;
+            const uint32_t left = s_moves_n - s_moves_at, nc = w32(m + 24), each = (uint32_t)l.a.move < w32(m + 16) && w32(h) & 16 ? 12 : 8;
+            if ((uint32_t)l.a.move < w32(m + 16) && w32(h + 12) + each * nc <= left && w32(h + 8) > 1) r->each = each, r->move = (uint8_t *)m, r->nmove = left, r->tracks = w32(h + 12), r->frames = (int)w32(h + 8), memcpy(r->chan, s_duel[i & 1].gchan, sizeof r->chan);
+        }
+        if (!rig_pose(r, l.a.at < 0 ? fmodf((float)(t % 3600000u) * .06f, end) : l.a.at * (float)(r->frames - 1))) continue;
+        r->m->foot = s_duel[i & 1].foot, r->m->top = s_duel[i & 1].top, r->m->wide = .01f;
+        s_wide = l.w * 2, s_high = l.h * 2, s_fine = 1, s_close_who = l.a.chr, s_close = l.close, s_rim = l.rim, s_grown = i < 2 && l.close <= 0 ? s_size_at[i] = size_of(r->m->top - r->m->foot) : 0;
+        draw(r->m, l.turn, 0, 0, out);
+        s_wide = PREVIEW_W * 2, s_high = PREVIEW_H * 2, s_fine = 0, s_close = 0, s_grown = 0;
+        pthread_mutex_lock(&s_pv_mx);
+        if (!memcmp(&s_large[i].l, &l, sizeof l) && s_large[i].px) {
+            for (int y = 0; y < l.h; y++) for (int x = 0; x < l.w; x++) s_large[i].px[y * l.w + x] = out[y * l.w + (i & 1 ? l.w - 1 - x : x)];
+            s_large[i].serial++, s_large[i].fresh = 1;
+        }
+        pthread_mutex_unlock(&s_pv_mx);
+    }
+    return any;
+}
+static void wake(void);
+int preview_pair(const PvActor a[2], uint32_t px[2][PAIR_W * PAIR_H]) {
+    PvActor b[2];
+    memcpy(b, a, sizeof b);
+    for (int i = 0; i < 2; i++) {
+        if (demon_of(b[i].chr) < 0) return 0;
+        if (b[i].skin < 0 || b[i].skin > SKINS || !skin_fits(b[i].skin, b[i].chr)) b[i].skin = 0;
+    }
+    wake();
+    pthread_mutex_lock(&s_pv_mx);
+    s_pair.asked = ms_now(), memcpy(s_pair.a, b, sizeof b);
+    const int have = s_pair.have;
+    if (have) memcpy(px, s_pair.px, sizeof s_pair.px);
+    if (s_sleeps) s_sleeps = 0, pthread_cond_signal(&s_pv_cv);
+    pthread_mutex_unlock(&s_pv_mx);
+    return have;
+}
+int preview_large(int slot, const PvLarge *ask, uint32_t *px, int have) {
+    PvLarge l;
+    memset(&l, 0, sizeof l);
+    l.a.chr = ask->a.chr, l.a.skin = ask->a.skin, l.a.costume = ask->a.costume, l.a.form = ask->a.form, l.a.move = ask->a.move, l.a.at = ask->a.at;
+    l.w = ask->w, l.h = ask->h, l.close = ask->close, l.turn = ask->turn, l.rim = ask->rim;
+    if (slot < 0 || slot >= LARGE_N || demon_of(l.a.chr) < 0) return 0;
+    if (l.a.skin < 0 || l.a.skin > SKINS || !skin_fits(l.a.skin, l.a.chr)) l.a.skin = 0;
+    wake();
+    pthread_mutex_lock(&s_pv_mx);
+    s_large[slot].asked = ms_now();
+    if (memcmp(&s_large[slot].l, &l, sizeof l)) {
+        s_large[slot].l = l, s_large[slot].fresh = 0;
+        if (l.w * l.h > s_large[slot].size) free(s_large[slot].px), s_large[slot].px = malloc((size_t)(l.w * l.h) * 4), s_large[slot].size = s_large[slot].px ? l.w * l.h : 0;
+    }
+    const int now = s_large[slot].fresh ? s_large[slot].serial : 0;
+    if (now && now != have && px) memcpy(px, s_large[slot].px, (size_t)(l.w * l.h) * 4);
+    if (s_sleeps) s_sleeps = 0, pthread_cond_signal(&s_pv_cv);
+    pthread_mutex_unlock(&s_pv_mx);
+    return now;
+}
+static int sharp_draw(uint32_t t) {                    /* the next one asked for; 0: none */
+    static uint32_t *out; static int most;
+    int at = -1, what = 0, w = 0, h = 0;
+    pthread_mutex_lock(&s_pv_mx);
+    for (int i = 0; i < SHARPS; i++) if (s_sharp[i].what && !s_sharp[i].ready && t - s_sharp[i].asked < 1500 && (at < 0 || (int)(s_sharp[i].asked - s_sharp[at].asked) > 0)) at = i;
+    if (at >= 0) what = s_sharp[at].what, w = s_sharp[at].w, h = s_sharp[at].h;
+    pthread_mutex_unlock(&s_pv_mx);
+    if (at < 0) return 0;
+    const int n = w * h, skin = (what - 1) >> 8, chr = (what - 1) & 255;
+    if (n > most) free(out), out = malloc((size_t)n * 4), most = out ? n : 0;
+    uint32_t *px = out ? malloc((size_t)n * 4) : NULL;
+    Model *m = NULL;
+    if (px && !skin) {
+        Rig r = {0};
+        if (rig_load(&r, 0, chr << 4, 1) && rig_pose(&r, -1)) m = r.m, r.m = NULL;
+        rig_free(&r);
+    } else if (px) m = model(skin, skin_all(skin) || skin == SKIN_BASALT ? chr << 4 : 0);
+    if (m) {
+        s_wide = w * 2, s_high = h * 2, s_fine = 1, s_edge_w = 1, s_rim = 0xFFB4DCFFu;
+        draw(m, .93f, h > w ? 0 : .22f, 0, out);         /* (in a tall one all of him) */
+        s_edge_w = 3;
+        s_wide = PREVIEW_W * 2, s_high = PREVIEW_H * 2, s_fine = 0;
+        memcpy(px, out, (size_t)n * 4);
+    }
+    pthread_mutex_lock(&s_pv_mx);
+    if (s_sharp[at].what == what && s_sharp[at].w == w && s_sharp[at].h == h) {
+        uint32_t *was = s_sharp[at].px;
+        s_sharp[at].px = m ? px : NULL, px = was, s_sharp[at].ready = m ? 1 : -1;
+    }
+    pthread_mutex_unlock(&s_pv_mx);
+    free(px), model_free(m);
+    return 1;
+}
 static void *drawer(void *arg) {
     static uint32_t out[PREVIEW_W * PREVIEW_H];
     uint32_t last = ms_now();
     (void)arg;
+    plat_thread_pin("preview");
     for (;;) {
         const uint32_t t = ms_now();
         pthread_mutex_lock(&s_pv_mx);
         const int big = s_shown.asked && t - s_shown.asked < 600;
+        const int pair = s_pair.asked && t - s_pair.asked < 400;
         pthread_mutex_unlock(&s_pv_mx);
-        int any = big;
+        int any = big | pair;
         if (big) big_draw(t);
+        if (pair) pair_draw();
+        const int large = large_draw(t);
+        any |= large > 0;
         static int was = -1;
         const int of = s_of;
         if (of != was) { was = of; for (int i = 0; i < ITEMS; i++) for (int f = 0; skin_all(i) && f < 12; f++) model_free(s_models[i][f]), s_models[i][f] = NULL, s_bad[i][f] = 0; }
@@ -703,7 +1042,7 @@ static void *drawer(void *arg) {
             any = 1;
             const uint32_t c = t % (TURN_MS * 12), form = c / TURN_MS % (uint32_t)forms(i) % 12, in_ = c % TURN_MS;
             if (!s_models[i][form] && !s_bad[i][form]) {
-                s_models[i][form] = model(i, i == SKIN_BASALT ? (int)(CHR_SBUU << 4 | form) : skin_all(i) ? (of < 0 ? tier_of(i) == 3 ? k_legend[i - SKIN_SUPREME][form] << 4 : k_turns[form] : (int)(of << 4 | form)) : (int)form);
+                s_models[i][form] = model(i, i == SKIN_BASALT ? (int)(CHR_SBUU << 4 | form) : skin_all(i) ? (of < 0 ? is_olympus(i) ? k_olympus_turns[i == SKIN_OLYMPUS_EPIC][form] << 4 : tier_of(i) == 3 ? k_legend[i - SKIN_SUPREME][form] << 4 : i == SKIN_GREEK || i == SKIN_GREEK_RICH ? k_greek_turns[form] : k_turns[form] : (int)(of << 4 | form)) : (int)form);
                 s_bad[i][form] = !s_models[i][form];
                 if (s_bad[i][form]) rt_log("preview: skin %d form %d: no model", i, (int)form);
             }
@@ -724,29 +1063,44 @@ static void *drawer(void *arg) {
             if (at >= 0) what = s_thumb[at].what;
             pthread_mutex_unlock(&s_pv_mx);
             if (at < 0) { left = 0; break; }
-            const int skin = (what - 1) >> 8, chr = (what - 1) & 255;
-            Model *m = model(skin, skin_all(skin) || skin == SKIN_BASALT ? chr << 4 : 0);
-            if (m) draw(m, .93f, .22f, 0, out);
+            const int face = what >> 24, skin = ((what & 0xffffff) - 1) >> 8, chr = ((what & 0xffffff) - 1) & 255;
+            Model *m = NULL;
+            int drawn = 0;
+            if (face == 2) drawn = portrait(chr, out);
+            else if (face && !skin) {                              /* (his own clothes: his own file, as the profile loads him) */
+                Rig r = {0};
+                if (rig_load(&r, 0, chr << 4, 1) && rig_pose(&r, -1)) m = r.m, r.m = NULL;
+                rig_free(&r);
+            } else m = model(skin, skin_all(skin) || skin == SKIN_BASALT ? chr << 4 : 0);
+            s_bust = face == 1;
+            if (m) draw(m, face ? .09f : .93f, face ? 0 : .22f, 0, out);
+            s_bust = 0;
             pthread_mutex_lock(&s_pv_mx);
             if (s_thumb[at].what == what) {
-                if (m) memcpy(s_thumb[at].px, out, sizeof out);
-                s_thumb[at].ready = m ? 1 : -1;
+                if (m || drawn) memcpy(s_thumb[at].px, out, sizeof out);
+                s_thumb[at].ready = m || drawn ? 1 : -1;
             }
             pthread_mutex_unlock(&s_pv_mx);
             model_free(m);
             any = 1;
         }
+        for (int i = 0; i < 2; i++) if (sharp_draw(t)) any = 1, left = 1;
         if (any) {
             last = ms_now();
             const uint32_t took_ = last - t;
             if (left) plat_sleep_us(4000);
-            else if (big && took_ < 28) plat_sleep_us((33 - took_) * 1000);
-            else plat_sleep_us(took_ < 55 && !big ? (60 - took_) * 1000 : 5000 + took_ * 300);     /* (a slow phone: never all of a core) */
+            else if (large && took_ < 28) plat_sleep_us(took_ < 12 ? (16 - took_) * 1000 : 3000);
+            else if ((big || pair) && took_ < 28) plat_sleep_us((33 - took_) * 1000);
+            else plat_sleep_us(took_ < 55 && !big && !pair ? (60 - took_) * 1000 : 5000 + took_ * 300);     /* (a slow phone: never all of a core) */
         } else if (ms_now() - last < 15000) plat_sleep_us(60000);
         else {                                             /* nobody looks any more: all of it given back */
             for (int i = 0; i < ITEMS; i++) for (int f = 0; f < 12; f++) model_free(s_models[i][f]), s_models[i][f] = NULL, s_bad[i][f] = 0;
             rig_free(&s_rig);
+            pair_free();
             pthread_mutex_lock(&s_pv_mx);
+            s_pair.have = 0;
+            for (int i = 0; i < LARGE_N; i++) free(s_large[i].px), s_large[i].px = NULL, s_large[i].size = s_large[i].fresh = 0, memset(&s_large[i].l, 0, sizeof s_large[i].l);
+            for (int i = 0; i < SHARPS; i++) free(s_sharp[i].px), memset(&s_sharp[i], 0, sizeof s_sharp[i]);
             s_shown.have = 0;
             for (int i = 0; i < ITEMS; i++) s_item[i].ready = 0;
             s_sleeps = 1;
@@ -764,9 +1118,37 @@ static void wake(void) {
     on = pthread_create(&th, NULL, drawer, NULL) ? -1 : 1;
     if (on > 0) pthread_detach(th);
 }
+static int still(int what, uint32_t *px);
 int preview_thumb(int skin, int chr, uint32_t *px) {
     if (skin < 0 || skin > SKINS || demon_of(chr) < 0) return -1;
+    return still((skin << 8 | chr) + 1, px);
+}
+int preview_sharp(int skin, int chr, int w, int h, uint32_t *px) {
+    if (skin < 0 || skin > SKINS || demon_of(chr) < 0 || w < 8 || h < 8 || w * h > SHARP_MOST) return -1;
     const int want = (skin << 8 | chr) + 1;
+    const uint32_t t = ms_now();
+    int at = -1, old = 0;
+    wake();
+    pthread_mutex_lock(&s_pv_mx);
+    for (int i = 0; i < SHARPS && at < 0; i++) {
+        if (s_sharp[i].what == want && s_sharp[i].w == w && s_sharp[i].h == h) at = i;
+        if (t - s_sharp[i].asked > t - s_sharp[old].asked) old = i;
+    }
+    if (at < 0) at = old, free(s_sharp[at].px), s_sharp[at].px = NULL, s_sharp[at].what = want, s_sharp[at].w = w, s_sharp[at].h = h, s_sharp[at].ready = 0;
+    s_sharp[at].asked = t;
+    const int ok = s_sharp[at].ready;
+    if (ok > 0) memcpy(px, s_sharp[at].px, (size_t)(w * h) * 4);
+    if (s_sleeps) s_sleeps = 0, pthread_cond_signal(&s_pv_cv);
+    pthread_mutex_unlock(&s_pv_mx);
+    return ok;
+}
+int preview_face(int skin, int chr, uint32_t *px) {
+    if (demon_of(chr) < 0) return -1;
+    if (skin < 0 || skin > SKINS || !skin_fits(skin, chr)) skin = 0;
+    return still(((skin << 8 | chr) + 1) | 1 << 24, px);
+}
+int preview_pixel(int chr, uint32_t *px) { return demon_of(chr) < 0 ? -1 : still((chr + 1) | 2 << 24, px); }
+static int still(int want, uint32_t *px) {
     const uint32_t t = ms_now();
     int at = -1, old = 0;
     wake();

@@ -17,6 +17,7 @@
 #include "game.h"
 #ifdef IW_ONLINE_MENU
 #include <stdarg.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <time.h>
 #include <math.h>
@@ -29,6 +30,8 @@
 #include "netses.h"
 #include "online_text.h"
 #include "online_gfx.h"
+#include "trainhud.h"
+#include "sfx.h"
 #include "lang.h"
 #include "ui.h"
 
@@ -51,7 +54,7 @@ FN(F_00134e50);          /* the game's heap: (size, 0, 0, 0); what a screen take
 /* the pads, as the menu reads them: pressed now, and pressed with the repeat of a held direction */
 #define PRESSED (rd16(0x4ad6ceu) | rd16(0x4ad78au))
 #define REPEAT (rd16(0x4ad6d2u) | rd16(0x4ad732u) | rd16(0x4ad78eu) | rd16(0x4ad7eeu))
-enum { B_HELP = 1, B_START = 8, B_UP = 0x10, B_RIGHT = 0x20, B_DOWN = 0x40, B_LEFT = 0x80, B_BACK = 0x1000, B_OK = 0x4000 };
+enum { B_HELP = 1, B_START = 8, B_UP = 0x10, B_RIGHT = 0x20, B_DOWN = 0x40, B_LEFT = 0x80, B_L1 = 0x400, B_R1 = 0x800, B_BACK = 0x1000, B_CIRCLE = 0x2000, B_OK = 0x4000 };
 
 /* ---- what the player set: online.txt in the data folder ---- */
 static struct { char name[NP_NAME]; char addr[16], server[64], title[16], region[4]; int port, delay, visible, matches, near_only, ping, direct, loaded; } s_set =
@@ -162,14 +165,13 @@ static const char *span(int s) {        /* a time, short */
 
 /* ---- the pages ---- */
 enum { ROWS = 7, ONLINE_ROW = 6, OPTIONS_ROW = 4, ALL_ROWS = 110, SIDE = 12 };
-enum { PG_NONE, PG_ONLINE, PG_FIND, PG_ROOM, PG_WAIT, PG_JOIN, PG_ADDR, PG_PASS, PG_PROFILE, PG_HISTORY, PG_SEASONS, PG_FRIENDS, PG_PLAYER,
-       PG_RESULT, PG_LOBBIES, PG_LMAKE, PG_LOBBY, PG_STATION, PG_PEOPLE, PG_CHALS, PG_CHAL, PG_CHAT, PG_WATCH,
-       PG_LOGIN, PG_SIGN, PG_NEWPASS, PG_REPLAYS, PG_REPLAY, PG_REPORT };
+enum { PG_NONE, PG_ONLINE, PG_FIND, PG_ROOM, PG_WAIT, PG_ADDR, PG_PROFILE, PG_HISTORY, PG_SEASONS, PG_FRIENDS, PG_PLAYER,
+       PG_RESULT, PG_LOBBY, PG_WATCH,      /* (these two are the rooms of ui.c: where to come back to) */
+       PG_LOGIN, PG_SIGN, PG_NEWPASS, PG_REPLAYS, PG_REPLAY, PG_REPORT, PG_RANKED };
 /* what a row does */
-enum { A_NO, A_BACK, A_PAGE, A_RANKED, A_QUICK, A_HOST, A_NET, A_LAN, A_EDIT, A_PUBLIC, A_DELAY, A_PORT, A_REGION, A_CODE, A_ADDR, A_PASS,
-       A_CANCEL, A_PLAYER, A_TITLE, A_SHOP, A_CARD, A_LOBBY, A_INVITED, A_LPRIVATE, A_LSIZE, A_LMAKE, A_LLEAVE, A_STATION,
-       A_MODE, A_SPRIVATE, A_WINS, A_SIT, A_STAND, A_WATCH, A_CHALLENGE, A_PRIVATE, A_PENDING, A_ACCEPT, A_REFUSE, A_WITHDRAW, A_INVITE, A_FRIEND, A_BLOCK,
-       A_SILENCE, A_KICK, A_SAY, A_SIGN, A_ENTER, A_OFFLINE, A_NEWPASS, A_LOGOUT, A_REPLAY, A_RSEE, A_RDEL, A_REPORT };
+enum { A_NO, A_BACK, A_PAGE, A_RANKED, A_QUICK, A_HOST, A_LAN, A_EDIT, A_PUBLIC, A_DELAY, A_PORT, A_REGION, A_ADDR,
+       A_CANCEL, A_PLAYER, A_TITLE, A_SHOP, A_CARD, A_CHALLENGE, A_PRIVATE, A_INVITE, A_FRIEND, A_BLOCK,
+       A_SILENCE, A_KICK, A_SIGN, A_ENTER, A_OFFLINE, A_NEWPASS, A_LOGOUT, A_ROOMS, A_HUNT, A_REPLAY, A_RSEE, A_RDEL, A_REPORT, A_BAG, A_MAIL, A_TOP };
 /* what can be written */
 enum { E_NAME, E_ROOM, E_PASS, E_CODE, E_ADDRESS, E_LOBBY, E_CHAT, E_USER, E_PW, E_PW2, E_OLD, E_N };
 typedef struct { char text[64]; int style, dim, act, arg; const char *help; } Row;
@@ -185,12 +187,13 @@ static struct {
     int sides, emblem, level;              /* the side panel's lines; the emblem above them, -1 none */
     float pulse;                           /* the emblem's size over its own */
     int bar;                               /* 0 to 40, -1 none */
+    OlResult res;                          /* PG_RESULT: what the fight changed */
 } s_ui;
 /* these outlive the menu's screen (a match comes between) */
 static struct { int page, row, top; } s_stack[12];
 static int s_depth, s_after;
 static char s_after_note[96];
-static char s_pass[12], s_code[12], s_room_pass[12], s_lname[16] = "MY LOBBY", s_player[8], s_room_id[12], s_inv_code[8], s_inv_from[12], s_inv_lobby[16];
+static char s_pass[12], s_code[12], s_lname[16] = "MY LOBBY", s_player[8], s_room_id[12];
 static char s_ids[ALL_ROWS][12];           /* (the list on the page: each row's id at the server) */
 static int s_lprivate, s_lsize = 16, s_station = 1, s_mode, s_sprivate, s_wins = 5, s_cprivate, s_asked_lobby, s_renamed;
 static uint32_t s_links_seen;
@@ -255,7 +258,8 @@ static const char *lobby_player(const char *id) {
     return NULL;
 }
 static int lobby_count(char kind) { int n = 0; while (lobby_line(kind, n)) n++; return n; }
-static const char *my_id(void) { static char id[8]; const SesBlock *b = ses_block(SES_PROF); if (!id[0] && !strcmp(s_want[SES_PROF].cmd, "PROF")) ses_field(b->head, 0, id, sizeof id); return id; }
+static char s_my_id[8];
+static const char *my_id(void) { const SesBlock *b = ses_block(SES_PROF); if (!s_my_id[0] && !strcmp(s_want[SES_PROF].cmd, "PROF")) ses_field(b->head, 0, s_my_id, sizeof s_my_id); return s_my_id; }
 
 /* the address as it is edited: four groups of three digits */
 static void addr_wide(const char *a, char out[20]) {
@@ -317,7 +321,7 @@ static const struct { int max; const char *set; } k_edit[E_N] = {
     [E_PW] = {24, K_PASS}, [E_PW2] = {24, K_PASS}, [E_OLD] = {24, K_PASS}};
 static int secret(int e) { return e == E_PW || e == E_PW2 || e == E_OLD; }
 static char *edit_value(int e) {
-    return e == E_NAME ? s_set.name : e == E_ROOM ? s_set.title : e == E_PASS ? (s_ui.page == PG_PASS ? s_room_pass : s_pass) : e == E_CODE ? s_code : e == E_LOBBY ? s_lname : e == E_USER ? s_user : e == E_PW ? s_pw : e == E_PW2 ? s_pw2 : e == E_OLD ? s_old : e == E_ADDRESS ? s_set.addr : "";
+    return e == E_NAME ? s_set.name : e == E_ROOM ? s_set.title : e == E_PASS ? s_pass : e == E_CODE ? s_code : e == E_LOBBY ? s_lname : e == E_USER ? s_user : e == E_PW ? s_pw : e == E_PW2 ? s_pw2 : e == E_OLD ? s_old : e == E_ADDRESS ? s_set.addr : "";
 }
 /* a row whose value can be written; the character under the cursor blinks */
 static void edit_row(int e, const char *label, const char *none, const char *help) {
@@ -400,59 +404,10 @@ static void replay_side(const RpHead *h) {
     if (h->version != rp_version()) side(T_RED, NULL, "FROM ANOTHER VERSION");
 }
 
-static void station_side(const char *s) {
-    static const char *const st[4] = {"FREE", "WAITING", "FIGHTING", "GET READY"};
-    char a[12], b[12], last[64], mid[12];
-    int mode, state = ses_int(s, 3), c0 = ses_int(s, 12), c1 = ses_int(s, 13);
-    ses_field(s, 1, a, sizeof a), mode = a[0] == 'K';
-    ses_field(s, 4, a, sizeof a), ses_field(s, 5, b, sizeof b), ses_field(s, 14, last, sizeof last), ses_field(s, 8, mid, sizeof mid);
-    side(T_GOLD, state >= 0 && state < 4 ? tr(st[state]) : "", "STATION %d", ses_int(s, 0));
-    side(T_WHITE, ses_int(s, 2) ? tr("PRIVATE") : "", "%s", tr(mode ? "KING OF THE HILL" : "DUEL"));
-    if (a[0]) side(T_WHITE, c0 >= 0 && state == 2 ? fighter(c0) : "", "%s", a);
-    if (b[0]) side(T_WHITE, c1 >= 0 && state == 2 ? fighter(c1) : "", "%s", b);
-    if (state == 2) side(T_GREEN, num("%d WATCHING", ses_int(s, 6)), "TIME %s", span(ses_int(s, 7)));
-    if (mode) side(T_WHITE, num("%d IN LINE", ses_int(s, 10)), "STREAK %d", ses_int(s, 9));
-    if (last[0]) side(T_GREY, NULL, "%s", last);
-}
-
-/* the chat's last lines, cut to the panel, from the bottom up */
-static void chat_side(int lines) {
-    char l[128], name[12], text[100], cut[40][40];
-    int n = 0, tint[40];
-    if (lines > SIDE - s_ui.sides) lines = SIDE - s_ui.sides;
-    for (int i = 0; n < lines && ses_chat(i, l, sizeof l); i++) {
-        ses_field(l, 2, name, sizeof name), ses_field(l, 3, text, sizeof text);
-        char whole[128];
-        int len = snprintf(whole, sizeof whole, "%s: %s", name, text), parts = (len + 31) / 32;
-        char id[8];
-        ses_field(l, 1, id, sizeof id);
-        for (int k = parts - 1; k >= 0 && n < 40; k--) { snprintf(cut[n], sizeof cut[n], "%.32s", whole + 32 * k); tint[n++] = !strcmp(id, my_id()) ? T_GOLD : T_WHITE; }
-    }
-    if (!n) side(T_GREY, NULL, "NOBODY SAID ANYTHING YET.");
-    for (int i = (n < lines ? n : lines) - 1; i >= 0; i--) side(tint[i], NULL, "%s", cut[i]);
-}
-
 static void rooms_page(void) {
-    const SesBlock *b = want(SES_ROOMS, 180, "ROOMS");
-    char f[4][16];
     int had = s_ui.n;
     s_ui.rooms = np_rooms(s_ui.room, NP_ROOMS);
     for (int i = 0; i < s_ui.rooms; i++) row(OT_SMALL, A_LAN, i, "A room of your own network.", "%s  %s", s_ui.room[i].name, s_ui.room[i].addr);
-    for (int i = 0; i < b->n; i++) {
-        const char *l = b->line[i] + 2;
-        ses_field(l, 0, s_ids[i], sizeof s_ids[i]), ses_field(l, 6, f[0], sizeof f[0]), ses_field(l, 7, f[1], sizeof f[1]);
-        int n = ses_int(l, 2), pass = ses_int(l, 1);
-        row(OT_SMALL, A_NET, i, pass ? "That one asks for\na password." : n > 1 ? "They are fighting already." : "Fight whoever is there!", "%s", f[1]);
-        if (s_ui.row == s_ui.n - 1) {
-            ses_field(l, 5, f[2], sizeof f[2]);
-            side(T_GOLD, n > 1 ? tr("FULL") : tr("OPEN"), "%s", f[1]);
-            side(T_WHITE, f[0], "HOST");
-            side(T_WHITE, num("%d/%d", n, ses_int(l, 3)), "PLAYERS");
-            if (s_set.ping) side(T_WHITE, num("%d MS", ses_int(l, 4)), "HOST'S PING");
-            side(T_WHITE, tr(k_region_name[region_of(f[2])]), "REGION");
-            side(T_WHITE, pass ? tr("YES") : tr("NO"), "PASSWORD");
-        }
-    }
     if (s_ui.n == had) row(OT_SMALL, A_NO, 0, "", "SEARCHING%.*s", DOTS);
 }
 
@@ -462,11 +417,14 @@ static void result_page(void) {
     char id[12], f[2][16];
     uint32_t t = og_draws - s_ui.since;
     ses_field(b->head, 0, id, sizeof id);
-    TITLE("RANKED");
+    OlResult *q = &s_ui.res;
+    memset(q, 0, sizeof *q);
+    TITLE("RANKED MATCH");
     row(OT_MENU, A_RANKED, 0, "One more!", "FIGHT AGAIN");
     row(OT_MENU, A_CARD, 0, "How is it going?", "PROFILE");
     BACK_ROW;
     if (strcmp(id, np_mid())) {               /* (the server may still be writing it) */
+        q->state = t >= 500u;
         if (t % 45u == 1 && t < 500u) { again(SES_LAST); want(SES_LAST, 0, "LAST"); }
         side(T_GREY, NULL, t < 500u ? "LOADING%.*s" : "THIS FIGHT DID NOT COUNT.", DOTS);
         if (t >= 500u) side(T_GREY, NULL, "YOUR RP IS THE SAME.");
@@ -478,6 +436,8 @@ static void result_page(void) {
     int d = ses_int(b->head, 2), after = ses_int(b->head, 3), ok = ses_int(b->head, 4), ol = ses_int(b->head, 5), nk = ses_int(b->head, 6), nl = ses_int(b->head, 7);
     int lo = ses_int(b->head, 8), nx = ses_int(b->head, 9), games = ses_int(b->head, 10), need = ses_int(b->head, 11), streak = ses_int(b->head, 14);
     side(f[0][0] == 'W' ? T_GREEN : f[0][0] == 'L' ? T_RED : T_WHITE, num("VS %s", f[1]), f[0][0] == 'W' ? "VICTORY!" : f[0][0] == 'L' ? "DEFEAT" : f[0][0] == 'D' ? "DRAW" : "NO RESULT");
+    q->state = f[0][0] == 'V' ? 2 : after < 0 ? 3 : 4, q->out = f[0][0], q->games = games, q->need = need, q->streak = streak;
+    snprintf(q->foe, sizeof q->foe, "%s", f[1]);
     if (f[0][0] == 'V') { side(T_GREY, NULL, "THE FIGHT WAS CUT SHORT."); side(T_GREY, NULL, "YOUR RP IS THE SAME."); return; }
     if (after < 0) {
         side(T_WHITE, num("%d/%d", games, need), "PLACEMENT FIGHTS");
@@ -490,6 +450,7 @@ static void result_page(void) {
     int rp = after - d + (int)((float)d * go), up = ok < 0 || nk > ok || (nk == ok && nl > ol), changed = nk != ok || nl != ol, shown = go >= 1 || !changed;
     int k = shown ? nk : ok, l = shown ? nl : ol;
     s_ui.emblem = k;
+    q->rank = k, q->level = l, q->rp = rp, q->delta = ok < 0 ? after : d, q->next = nx, q->done = shown, q->moved = !changed ? 0 : ok < 0 ? 3 : !up ? -1 : nk > ok ? 2 : 1;
     if (changed && shown && t < 240) s_ui.pulse = 1.0f + (up ? 0.8f : -0.35f) * (float)(240 - (t < 170 ? 170 : t)) / 70.0f;
     if (changed && t == 171) s_ui.left = up ? 2 : 1;      /* (a sound) */
     side(T_WHITE, rank_level(k, l), "%s", k < 0 ? tr("PLACEMENTS DONE!") : rank_name(k));
@@ -501,69 +462,6 @@ static void result_page(void) {
     if (changed && shown) side(up ? T_GOLD : T_RED, NULL, ok < 0 ? "YOUR FIRST RANK!" : up ? (nk > ok ? "PROMOTION! A NEW RANK!" : "PROMOTION!") : "DEMOTION...");
     if (changed && shown) HELP(up ? "Awesome! You got stronger!\nI knew you could do it!" : "Don't worry about it.\nTrain and come back!");
     else HELP(d >= 0 ? "That was a great fight!" : "You'll get them next time!");
-}
-
-static void lobby_page(void) {
-    const char *h = lobby()->head, *l;
-    char name[16], a[12], b[12];
-    ses_field(h, 1, name, sizeof name);
-    TITLE("%s", name[0] ? name : "LOBBY");
-    int pend = lobby_count('C');
-    if (pend) row(OT_SMALL, A_PAGE, PG_CHALS, "Somebody wants\nto fight you!", "CHALLENGES  %d", pend);
-    for (int i = 0; (l = lobby_line('S', i)); i++) {
-        int n = ses_int(l, 0), st = ses_int(l, 3);
-        char mode[4];
-        ses_field(l, 1, mode, sizeof mode), ses_field(l, 4, a, sizeof a), ses_field(l, 5, b, sizeof b);
-        if (st == 0) row(OT_SMALL, A_STATION, n, "A free station.\nWait there for a rival!", "%d  FREE", n);
-        else if (b[0]) row(OT_SMALL, A_STATION, n, st == 2 ? "A fight! You can watch it." : "They're about to start.", "%d  %s X %s", n, a, b);
-        else row(OT_SMALL, A_STATION, n, "Somebody waits there.\nGo fight!", "%d  %s%s", n, a, mode[0] == 'K' ? " (1)" : " ...");
-        if (s_ui.row == s_ui.n - 1) station_side(l);
-    }
-    row(OT_MENU, A_PAGE, PG_PEOPLE, "Who is here? Challenge them!", "PLAYERS");
-    row(OT_MENU, A_PAGE, PG_CHAT, "Talk to everybody here.", "CHAT");
-    if (!pend) row(OT_MENU, A_PAGE, PG_CHALS, "The challenges you sent\nand got.", "CHALLENGES");
-    row(OT_MENU, A_PAGE, PG_FRIENDS, "Call your friends here!", "INVITE");
-    row(OT_MENU, A_LLEAVE, 0, "Leave this lobby?", "LEAVE");
-    if (!s_ui.sides) {
-        char code[8];
-        ses_field(h, 0, code, sizeof code);
-        side(T_GOLD, num("%d/%d", ses_int(h, 3), ses_int(h, 4)), "%s", name);
-        side(T_WHITE, code, "%s", ses_int(h, 5) ? "PRIVATE, CODE" : "CODE");
-    }
-    side(T_WHITE, NULL, " ");
-    chat_side(SIDE);
-}
-
-static void station_page(void) {
-    const char *l = lobby_line('S', s_station - 1);
-    char who[12], mode[4];
-    TITLE("STATION %d", s_station);
-    if (l) {
-        int st = ses_int(l, 3), mine = 0;
-        const char *me = lobby_player(my_id());
-        mine = me && ses_int(me, 4) == 3;
-        ses_field(l, 1, mode, sizeof mode), ses_field(l, 4, who, sizeof who);
-        station_side(l);
-        if (mine) row(OT_MENU, A_STAND, 0, "Give up your place?", "STAND UP");
-        else if (st == 0) {
-            row(OT_SMALL, A_MODE, 0, s_mode ? "The winner stays until\nsomebody beats them!" : "One fight, and the station\nis free again.", "< %s >", s_mode ? tr("KING OF THE HILL") : tr("DUEL"));
-            if (s_mode) row(OT_SMALL, A_WINS, 0, "After this many wins in a row\nthe king leaves too.", "MOST WINS  < %d >", s_wins);
-            row(OT_SMALL, A_SPRIVATE, 0, "Private: nobody sits down\nor watches.", "PRIVATE  < %s >", s_sprivate ? tr("YES") : tr("NO"));
-            row(OT_MENU, A_SIT, 0, "I'll wait for a rival here!", "SIT DOWN");
-        } else if (!ses_int(l, 2)) {
-            if (mode[0] == 'K') row(OT_MENU, A_SIT, 0, "Get in line for the king!", "GET IN LINE");
-            else if (st == 1) row(OT_MENU, A_SIT, 0, "Let's fight!", "FIGHT %s", who);
-        }
-        if (st == 2) row(OT_MENU, A_WATCH, 0, ses_int(l, 11) ? "Watch them fight!" : "This one can't be\nwatched now.", "WATCH")->dim = !ses_int(l, 11);
-        if (st == 2) ses_field(l, 8, s_ids[0], sizeof s_ids[0]);
-        const SesBlock *b = want(SES_THRONES, 900, "THRONES %d", s_station);
-        if (b->n) side(T_GOLD, tr("WINS  BEST"), "KINGS OF THIS STATION");
-        for (int i = 0; i < b->n && s_ui.sides < SIDE; i++) {
-            ses_field(b->line[i] + 2, 0, who, sizeof who);
-            side(T_WHITE, num("%d   %d", ses_int(b->line[i] + 2, 1), ses_int(b->line[i] + 2, 2)), "%d  %s", i + 1, who);
-        }
-    }
-    BACK_ROW;
 }
 
 static void player_page(void) {
@@ -603,23 +501,33 @@ static void page_layout(void) {
     HELP(" ");
     switch (s_ui.page) {
     case PG_ONLINE:
-        row(OT_MENU, A_RANKED, 0, "Win and your rank goes up!\nThe rules are the same.", "RANKED MATCH");
+        row(OT_MENU, A_PAGE, PG_RANKED, "Win and your rank goes up!", "RANKED MATCH")->dim = s_local;
         row(OT_MENU, A_QUICK, 0, "Let's go! I'll take you to the\nfirst opponent I find!", "QUICK MATCH");
-        if (s_inv_code[0]) row(OT_SMALL, A_INVITED, 0, "They're calling you!", "JOIN %s", s_inv_from);
-        if (in_lobby()) row(OT_MENU, A_PAGE, PG_LOBBY, "Back to your lobby!", "MY LOBBY");
-        row(OT_MENU, A_PAGE, PG_FIND, "Rooms: yours, a friend's\nor of anybody waiting!", "ROOMS");
-        if (!in_lobby()) row(OT_MENU, A_PAGE, PG_LOBBIES, "Places to meet, talk, fight\nand watch!", "LOBBIES");
+        if (s_local) row(OT_MENU, A_PAGE, PG_FIND, "Rooms of your own network.", "ROOMS");
+        else row(OT_MENU, A_ROOMS, 0, in_lobby() ? "Back to your room!" : "Places to meet, talk, fight\nand watch!", "ROOMS");
+        row(OT_MENU, A_HUNT, 0, "Bet your Discord dragon balls!\nThe winner takes them.", "SPHERE HUNT")->dim = s_local;
         row(OT_MENU, A_SHOP, 0, "Every fight gives you Zeni.\nCome and spend them!", "SHOP")->dim = s_local;
+        row(OT_MENU, A_BAG, 0, "Your clothes, keys\nand capsules!", "INVENTORY")->dim = s_local;
+        row(OT_MENU, A_MAIL, 0, "Gifts and messages\nwait for you here!", "GIFTS")->dim = s_local;
         row(OT_MENU, A_CARD, 0, "You, your friends\nand the ranking!", "PROFILE")->dim = s_local;
         row(OT_MENU, A_BACK, 0, "Back to the main menu.", "BACK");
         card(want(SES_PROF, 1800, "PROF"), 0);
         break;
+    case PG_RANKED:
+        TITLE("RANKED MATCH");
+        row(OT_MENU, A_RANKED, 0, "Let's find you a rival\nas strong as you!", "FIND A FIGHT");
+        row(OT_MENU, A_TOP, 0, "The best of the season,\nin the world and near you.", "RANKING");
+        row(OT_MENU, A_PAGE, PG_HISTORY, "Your last fights.", "HISTORY");
+        row(OT_MENU, A_PAGE, PG_SEASONS, "The seasons you fought in,\nand the titles you won!", "SEASONS");
+        BACK_ROW;
+        want(SES_SEASON, 0, "SEASON");
+        card(want(SES_PROF, 1800, "PROF"), 0);
+        break;
     case PG_FIND:
-        TITLE("ROOMS");
+        TITLE("HOME NETWORK");
         rooms_page();
         row(OT_MENU, A_PAGE, PG_ROOM, "Open a room and wait\nfor a challenger!", "CREATE ROOM");
-        row(OT_MENU, A_PAGE, PG_JOIN, "Got a code from a friend?\nGo right to their room!", "JOIN BY CODE");
-        if (!s_local) row(OT_MENU, A_PAGE, PG_WATCH, "See the others fight!", "WATCH");
+        row(OT_MENU, A_PAGE, PG_ADDR, "Straight to a computer,\nwithout the server.", "BY ADDRESS");
         row(OT_MENU, A_PAGE, PG_REPLAYS, "Let's see your old fights\nagain!", "REPLAYS");
         BACK_ROW;
         break;
@@ -658,7 +566,7 @@ static void page_layout(void) {
             side(T_GOLD, NULL, np_replaying() ? "REPLAY" : np_watching() ? "YOU ARE WATCHING" : "OPPONENT FOUND!");
             side(T_WHITE, np_watching() ? np_player(1) : np_peer(), "%s", np_watching() ? np_player(0) : s_set.name);
             if (np_is_ranked() && !np_watching()) side(T_WHITE, NULL, "THIS FIGHT COUNTS!");
-            if (!np_replaying()) side(T_WHITE, NULL, "TOURNAMENT RULES");
+            if (!np_replaying()) side(T_WHITE, NULL, "SERVER RULES");
             side(T_WHITE, NULL, "5 HEALTH BARS EACH");
         }
         row(OT_MENU, A_CANCEL, 0, NULL, "CANCEL");
@@ -668,25 +576,11 @@ static void page_layout(void) {
         else HELP(queue == 3 ? "Going there%.*s" : "Looking for an opponent%.*s", DOTS);
         break;
     }
-    case PG_JOIN:
-        TITLE("JOIN ROOM");
-        edit_row(E_CODE, "CODE", "-----", "The room's code.\nPress to write it.");
-        edit_row(E_PASS, "PASSWORD", "NONE", "Only if the room has one.");
-        row(OT_MENU, A_CODE, 0, "Here we go!", "CONNECT")->dim = !s_code[0];
-        row(OT_MENU, A_PAGE, PG_ADDR, "Straight to a computer,\nwithout the server.", "BY ADDRESS");
-        BACK_ROW;
-        break;
     case PG_ADDR:
         TITLE("JOIN ROOM");
         edit_row(E_ADDRESS, "", "", "Your rival's address.\nPress to change it.");
         row(OT_SMALL, A_PORT, 0, "The port of the room.", "PORT  < %d >", s_set.port);
         row(OT_MENU, A_ADDR, 0, "Here we go!", "CONNECT");
-        BACK_ROW;
-        break;
-    case PG_PASS:
-        TITLE("PASSWORD");
-        edit_row(E_PASS, "PASSWORD", "-----", "The room asks for it.\nPress to write it.");
-        row(OT_MENU, A_PASS, 0, "Here we go!", "CONNECT")->dim = !s_room_pass[0];
         BACK_ROW;
         break;
     case PG_PROFILE: {
@@ -770,112 +664,6 @@ static void page_layout(void) {
         break;
     }
     case PG_RESULT: result_page(); break;
-    case PG_LOBBIES: {
-        const SesBlock *p = want(SES_LOBBIES, 240, "LOBBIES");
-        TITLE("LOBBIES");
-        if (s_inv_code[0]) row(OT_SMALL, A_INVITED, 0, "They're calling you!", "JOIN %s", s_inv_from);
-        for (int i = 0; i < p->n; i++) {
-            const char *l = p->line[i] + 2;
-            ses_field(l, 0, s_ids[i], sizeof s_ids[i]), ses_field(l, 1, a, sizeof a), ses_field(l, 5, b, sizeof b);
-            row(OT_SMALL, A_LOBBY, i, "Press to go in!", "%s  %d/%d", a, ses_int(l, 2), ses_int(l, 3));
-            if (s_ui.row != s_ui.n - 1) continue;
-            side(T_GOLD, s_ids[i], "%s", a);
-            side(T_WHITE, num("%d/%d", ses_int(l, 2), ses_int(l, 3)), "PLAYERS");
-            side(T_WHITE, num("%d", ses_int(l, 4)), "FIGHTS NOW");
-            side(T_WHITE, tr(k_region_name[region_of(b)]), "REGION");
-        }
-        edit_row(E_CODE, "CODE", "-----", "A private lobby's code.\nWrite it to go in.");
-        row(OT_MENU, A_PAGE, PG_LMAKE, "A lobby of your own!", "CREATE");
-        BACK_ROW;
-        break;
-    }
-    case PG_LMAKE:
-        TITLE("CREATE LOBBY");
-        edit_row(E_LOBBY, "", "NAME", "The lobby's name.\nPress to change it.");
-        row(OT_SMALL, A_LPRIVATE, 0, s_lprivate ? "Only who has the code\ngets in." : "Everybody can come in.", "< %s >", s_lprivate ? tr("PRIVATE") : tr("PUBLIC"));
-        row(OT_SMALL, A_LSIZE, 0, "How many players fit.", "PLAYERS  < %d >", s_lsize);
-        row(OT_MENU, A_LMAKE, 0, "Open it!", "OPEN");
-        BACK_ROW;
-        break;
-    case PG_LOBBY: lobby_page(); break;
-    case PG_STATION: station_page(); break;
-    case PG_PEOPLE: {
-        static const char *const st[5] = {"FREE", "FIGHTING", "WATCHING", "AT A STATION", "AWAY"};
-        const char *l;
-        TITLE("PLAYERS");
-        for (int i = 0; (l = lobby_line('U', i)); i++) {
-            int k = ses_int(l, 2), s = ses_int(l, 4);
-            ses_field(l, 0, s_ids[i], sizeof s_ids[i]), ses_field(l, 1, a, sizeof a);
-            const int ms = ses_int(l, 6);      /* (their ping to the server; 0: an older server or game) */
-            if (ms > 0) row(OT_SMALL, A_PLAYER, i, "Press to see the player,\nor to challenge them!", "%s   %d MS", a, ms);
-            else row(OT_SMALL, A_PLAYER, i, "Press to see the player,\nor to challenge them!", "%s", a);
-            if (s_ui.row != s_ui.n - 1) continue;
-            s_ui.emblem = k;
-            side(T_GOLD, tr(st[s < 0 || s > 4 ? 0 : s]), "%s", a);
-            side(T_WHITE, rank_level(k, ses_int(l, 3)), "%s", rank_name(k));
-            if (ses_int(l, 5)) side(T_RED, NULL, "MUTED");
-        }
-        BACK_ROW;
-        break;
-    }
-    case PG_CHALS: {
-        const char *l;
-        int n = 0;
-        TITLE("CHALLENGES");
-        for (int i = 0; (l = lobby_line('C', i)); i++, n++) {
-            ses_field(l, 0, s_ids[n], sizeof s_ids[n]), ses_field(l, 1, a, sizeof a);
-            row(OT_SMALL, A_PENDING, n, "They want to fight!\nPress to answer.", "%s  %d", a, ses_int(l, 2));
-        }
-        for (int i = 0; (l = lobby_line('O', i)); i++, n++) {
-            ses_field(l, 0, s_ids[n], sizeof s_ids[n]), ses_field(l, 1, a, sizeof a);
-            row(OT_SMALL, A_WITHDRAW, n, "Sent by you.\nPress to take it back.", "TO %s  %d", a, ses_int(l, 2));
-        }
-        if (!n) row(OT_SMALL, A_NO, 0, "", "NONE NOW");
-        BACK_ROW;
-        break;
-    }
-    case PG_CHAL: {
-        const char *l = lobby_player(s_player);
-        ses_field(l ? l : "", 1, a, sizeof a);
-        TITLE("CHALLENGE");
-        row(OT_MENU, A_ACCEPT, 0, "Let's do it!", "ACCEPT");
-        row(OT_MENU, A_REFUSE, 0, "Not now.", "REFUSE");
-        BACK_ROW;
-        if (!l) break;
-        s_ui.emblem = ses_int(l, 2);
-        side(T_GOLD, NULL, "%s", a);
-        side(T_WHITE, rank_level(ses_int(l, 2), ses_int(l, 3)), "%s", rank_name(ses_int(l, 2)));
-        break;
-    }
-    case PG_CHAT: {
-        static const char *const say[] = {"Hi!", "Anybody up for a fight?", "Good fight!", "Wow!", "One more?", "Thanks!", "Bye!"};
-        TITLE("CHAT");
-        edit_row(E_CHAT, "", "WRITE...", "Press and write.\nEverybody here reads it.");
-        for (int i = 0; i < 7; i++) row(OT_SMALL, A_SAY, i, "Press to say it.", "%s", say[i]);
-        BACK_ROW;
-        chat_side(SIDE);
-        break;
-    }
-    case PG_WATCH: {
-        const SesBlock *p = want(SES_MATCHES, 180, "MATCHES");
-        TITLE("WATCH");
-        for (int i = 0; i < p->n; i++) {
-            const char *l = p->line[i] + 2;
-            ses_field(l, 0, s_ids[i], sizeof s_ids[i]), ses_field(l, 2, a, sizeof a), ses_field(l, 3, b, sizeof b), ses_field(l, 1, t, sizeof t);
-            row(OT_SMALL, A_WATCH, i, "Press to watch them fight!", "%s X %s", a, b);
-            if (s_ui.row != s_ui.n - 1) continue;
-            side(T_GOLD, span(ses_int(l, 6)), t[0] == 'R' ? "RANKED" : t[0] == 'K' ? "KING OF THE HILL" : t[0] == 'L' ? "LOBBY DUEL" : "CASUAL");
-            side(T_WHITE, fighter(ses_int(l, 4)), "%s", a);
-            side(T_WHITE, fighter(ses_int(l, 5)), "%s", b);
-            side(T_WHITE, num("%d", ses_int(l, 7)), "WATCHING");
-            ses_field(l, 8, t, sizeof t);
-            if (t[0] != '-') side(T_GREY, NULL, "%s", t);
-            if (strchr("R", l[9]) && l[9]) side(T_GREY, NULL, "SHOWN WITH A DELAY.");
-        }
-        if (!p->n) row(OT_SMALL, A_NO, 0, "", p->serial ? "NO FIGHTS NOW" : "LOADING...");
-        BACK_ROW;
-        break;
-    }
     case PG_REPLAYS:
         TITLE("REPLAYS");
         for (int i = 0; i < s_reps; i++) {
@@ -913,7 +701,7 @@ static void page_layout(void) {
     case PG_SIGN:
         TITLE(s_make ? "NEW ACCOUNT" : "LOG IN");
         edit_row(E_USER, "NAME", "...", s_make ? "The name everybody sees.\nNobody else can have it." : "Your account's name.");
-        edit_row(E_PW, "PASSWORD", "...", s_make ? "8 to 24 characters.\nDon't use another site's!" : "Your account's password.");
+        edit_row(E_PW, "PASSWORD", "...", s_make ? "4 to 24 characters.\nDon't use another site's!" : "Your account's password.");
         if (s_make) edit_row(E_PW2, "AGAIN", "...", "The same password,\nto be sure.");
         row(OT_MENU, s_entering ? A_NO : A_ENTER, 0, s_make ? "All set? Let's go!" : "Let's go!", s_entering ? "WAIT%.*s" : s_make ? "CREATE" : "ENTER", DOTS);
         if (!s_entering) BACK_ROW;
@@ -932,7 +720,7 @@ static void page_layout(void) {
     case PG_NEWPASS:
         TITLE("PASSWORD");
         edit_row(E_OLD, "OLD", "...", "The one of now. None, if\nyou never made one.");
-        edit_row(E_PW, "NEW", "...", "8 to 24 characters.");
+        edit_row(E_PW, "NEW", "...", "4 to 24 characters.");
         edit_row(E_PW2, "AGAIN", "...", "The new one again.");
         row(OT_MENU, A_NEWPASS, 0, "Change it!", "CHANGE");
         BACK_ROW;
@@ -962,6 +750,10 @@ static void move_row(int by) {
 }
 
 /* ---- writing ---- */
+#ifdef __SWITCH__
+int sw_keyboard(const char *initial, char *out, int max, int secret);   /* thor/app_switch.c */
+#endif
+static void edit_end(int keep);
 static void edit_begin(int e) {
     const char *v = edit_value(e);
     memset(s_ui.buf, 0, sizeof s_ui.buf);
@@ -972,6 +764,14 @@ static void edit_begin(int e) {
     s_ui.edit = e + 1;
     while (ses_typed()) {}
     g_ses_typing = 1;
+#ifdef __SWITCH__
+    if (e != E_ADDRESS) {
+        char typed[256] = {0};
+        const int ok = sw_keyboard(v, typed, k_edit[e].max < 255 ? k_edit[e].max : 255, e == E_PASS || e == E_PW || e == E_PW2 || e == E_OLD);
+        if (ok) snprintf(s_ui.buf, sizeof s_ui.buf, "%s", typed);
+        edit_end(ok);
+    }
+#endif
 }
 static void edit_end(int keep) {
     int e = s_ui.edit - 1, n = (int)strlen(s_ui.buf);
@@ -981,7 +781,6 @@ static void edit_end(int keep) {
     if (e == E_ADDRESS) { addr_narrow(b, s_set.addr); set_save(); return; }
     while (n > 0 && b[n - 1] == ' ') b[--n] = 0;
     while (*b == ' ') b++;
-    if (e == E_CHAT) { if (*b) ses_ask("CHAT %s", b); return; }
     if (e == E_NAME) {
         if (!*b || !strcmp(b, s_set.name)) return;
         if (ses_state() == 2) { ses_ask("NAME %s", b); s_renamed = 1; }
@@ -989,7 +788,6 @@ static void edit_end(int keep) {
     } else snprintf(v, (size_t)k_edit[e].max + 1, "%s", b);
     if (e == E_NAME || e == E_ROOM) set_save();
     if ((account_page(s_ui.page) || s_ui.page == PG_NEWPASS) && *v) s_ui.row++;      /* (on to the next one) */
-    if (e == E_CODE && s_ui.page == PG_LOBBIES && s_code[0]) { ses_ask("LJOIN %s", s_code); s_asked_lobby = 1; }
 }
 /* a step of it; what to sound */
 static int edit_step(uint32_t press, uint32_t rep) {
@@ -1034,7 +832,7 @@ static int act(const Row *r, int by) {     /* by: left -1, right 1, pressed 0; w
     if (by)                                  /* (the rows with a value) */
         switch (r->act) {
         case A_PUBLIC: case A_DELAY: case A_PORT: case A_REGION:
-        case A_LPRIVATE: case A_LSIZE: case A_MODE: case A_SPRIVATE: case A_WINS: case A_PRIVATE: break;
+        case A_PRIVATE: break;
         default: return 0;
         }
     switch (r->act) {
@@ -1057,17 +855,6 @@ static int act(const Row *r, int by) {     /* by: left -1, right 1, pressed 0; w
     case A_QUICK: np_quick(s_set.port); open_wait(1); return SND_OK;
     case A_HOST: set_save(); np_host(s_set.port, s_set.visible, s_set.title, s_pass); open_wait(0); return SND_OK;
     case A_LAN: np_join(s_ui.room[r->arg].addr, s_ui.room[r->arg].port); open_wait(0); return SND_OK;
-    case A_NET: {
-        const char *l = ses_block(SES_ROOMS)->line[r->arg] + 2;
-        if (ses_int(l, 2) > 1) { note("The room is full."); return SND_NO; }
-        snprintf(s_room_id, sizeof s_room_id, "%s", s_ids[r->arg]);
-        if (ses_int(l, 1)) { s_room_pass[0] = 0; go(PG_PASS); return SND_OK; }
-        np_join_net(s_room_id, "");
-        open_wait(0);
-        return SND_OK;
-    }
-    case A_PASS: np_join_net(s_room_id, s_room_pass); open_wait(0); return SND_OK;
-    case A_CODE: np_join_net(s_code, s_pass); open_wait(0); return SND_OK;
     case A_ADDR: set_save(); np_join(s_set.addr, s_set.port); open_wait(0); return SND_OK;
     case A_CANCEL: np_cancel(); back(); return SND_BACK;
     case A_EDIT: edit_begin(r->arg); return SND_OK;
@@ -1076,46 +863,25 @@ static int act(const Row *r, int by) {     /* by: left -1, right 1, pressed 0; w
     case A_PORT: s_set.port = cycle(s_set.port, one, 1024, 65535); set_save(); return SND_MOVE;
     case A_REGION: snprintf(s_set.region, sizeof s_set.region, "%s", k_region[cycle(r->arg, one, 1, 6)]); set_save(); ses_ask("REGION %s", s_set.region); again(SES_PROF); return SND_MOVE;
     case A_SHOP: ui_open(UI_SHOP, 0, 1); return SND_OK;
+    case A_ROOMS: ui_open(UI_ROOMS, in_lobby(), 1); return SND_OK;
+    case A_HUNT: ui_open(UI_HUNT, 0, 1); return SND_OK;
+    case A_BAG: ui_open(UI_BAG, 0, 1); return SND_OK;
+    case A_MAIL: ui_open(UI_MAIL, 0, 1); return SND_OK;
+    case A_TOP: ui_open(UI_PROFILE, 0, 1); return SND_OK;
     case A_CARD: ui_player("", 1); return SND_OK;
     case A_PLAYER:
         snprintf(s_player, sizeof s_player, "%.7s", s_ids[r->arg]);
         go(PG_PLAYER);
         return SND_OK;
     case A_TITLE: ses_ask("TITLE %s", r->arg < 0 ? "" : ses_block(SES_SEASON)->line[r->arg] + 2); again(SES_PROF); return SND_OK;
-    case A_LOBBY: ses_ask("LJOIN %s", s_ids[r->arg]); s_asked_lobby = 1; return SND_OK;
-    case A_INVITED: ses_ask("LJOIN %s", s_inv_code); s_inv_code[0] = 0; s_asked_lobby = 1; return SND_OK;
-    case A_LPRIVATE: s_lprivate = !s_lprivate; return SND_MOVE;
-    case A_LSIZE: s_lsize = cycle(s_lsize, one, 2, 16); return SND_MOVE;
-    case A_LMAKE: ses_ask("LMAKE %d|%d|%s", s_lprivate, s_lsize, s_lname); s_asked_lobby = 1; return SND_OK;
-    case A_LLEAVE: ses_ask("LLEAVE"); ses_forget(SES_LOBBY); back_to(PG_ONLINE); return SND_BACK;
-    case A_STATION: s_station = r->arg; go(PG_STATION); return SND_OK;
-    case A_MODE: s_mode = !s_mode; return SND_MOVE;
-    case A_SPRIVATE: s_sprivate = !s_sprivate; return SND_MOVE;
     case A_PRIVATE: s_cprivate = !s_cprivate; return SND_MOVE;
-    case A_WINS: s_wins = cycle(s_wins, one, 1, 10); return SND_MOVE;
-    case A_SIT: ses_ask("SIT %d %s %d %d", s_station, s_mode ? "K" : "D", s_sprivate, s_wins); back_to(PG_LOBBY); return SND_OK;
-    case A_STAND: ses_ask("STAND"); return SND_OK;
-    case A_WATCH: np_watch(s_ids[r->arg]); open_wait(3); return SND_OK;
     case A_CHALLENGE: ses_ask("CHAL %s %d", s_player, s_cprivate); back(); return SND_OK;
-    case A_PENDING: snprintf(s_player, sizeof s_player, "%.7s", s_ids[r->arg]); go(PG_CHAL); return SND_OK;
-    case A_ACCEPT: ses_ask("ACC %s", s_player); back_to(PG_LOBBY); return SND_OK;
-    case A_REFUSE: ses_ask("DEC %s", s_player); back(); return SND_BACK;
-    case A_WITHDRAW: ses_ask("CANC %s", s_ids[r->arg]); return SND_OK;
     case A_INVITE: ses_ask("INV %s", r->arg ? s_ids[r->arg - 1] : s_player); return SND_OK;
     case A_FRIEND: ses_ask("FRIEND %d %s", r->arg, s_player); again(SES_PROF); return SND_OK;
     case A_BLOCK: ses_ask("BLOCK %d %s", r->arg, s_player); again(SES_PROF); return SND_OK;
     case A_REPORT: ses_ask("REPORT %d %s", r->arg, s_player); back(); return SND_OK;
     case A_SILENCE: ses_ask("SILENCE %s", s_player); return SND_OK;
     case A_KICK: ses_ask("KICK %s", s_player); back(); return SND_OK;
-    case A_SAY: {                            /* (in the player's language; the chat's letters have no accents) */
-        static const char base[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
-        char t[64];
-        int n = 0;
-        for (const char *p = r->text; *p && n < 63; p++) { uint8_t ch = (uint8_t)*p; if (ch >= 0xc0) t[n++] = base[ch - 0xc0]; else if (ch < 128) t[n++] = (char)ch; }
-        t[n] = 0;
-        ses_ask("CHAT %s", t);
-        return SND_OK;
-    }
     case A_SIGN:
         s_make = r->arg;
         if (!s_user[0] && strcmp(s_set.name, "PLAYER")) snprintf(s_user, sizeof s_user, "%s", s_set.name);
@@ -1124,7 +890,7 @@ static int act(const Row *r, int by) {     /* by: left -1, right 1, pressed 0; w
         return SND_OK;
     case A_ENTER:
         if (!s_user[0]) { note("What's your name?"); s_ui.row = 0; return SND_NO; }
-        if (strlen(s_pw) < (s_make ? 8u : 1u)) { note("The password needs\n8 characters or more."); s_ui.row = 1; return SND_NO; }
+        if (strlen(s_pw) < (s_make ? 4u : 1u)) { note("The password needs\n4 characters or more."); s_ui.row = 1; return SND_NO; }
         if (s_make && strcmp(s_pw, s_pw2)) { note("The two passwords\nare not the same."); s_pw2[0] = 0; s_ui.row = 2; return SND_NO; }
         s_entering = 1;
         ses_enter(s_make, s_user, s_pw);
@@ -1134,7 +900,7 @@ static int act(const Row *r, int by) {     /* by: left -1, right 1, pressed 0; w
         else show(PG_NONE, 0, 0), s_depth = 0;
         return SND_OK;
     case A_NEWPASS:
-        if (strlen(s_pw) < 8) { note("The password needs\n8 characters or more."); s_ui.row = 1; return SND_NO; }
+        if (strlen(s_pw) < 4) { note("The password needs\n4 characters or more."); s_ui.row = 1; return SND_NO; }
         if (strcmp(s_pw, s_pw2)) { note("The two passwords\nare not the same."); s_pw2[0] = 0; s_ui.row = 2; return SND_NO; }
         if (ses_state() != 2) { note("The server could not\nbe reached."); return SND_NO; }
         ses_ask("PASSWD %s|%s", s_old, s_pw);
@@ -1150,6 +916,11 @@ static int act(const Row *r, int by) {     /* by: left -1, right 1, pressed 0; w
     return 0;
 }
 
+static struct { int on, sent, out, quit; uint32_t at; char mid[12], token[20]; OmWait w; } s_tr;
+static uint32_t s_leave;                 /* the menu is on its way out under the rooms' picture: this goes when it is gone */
+static int s_hunt, s_hunt_after, s_hunt_n;         /* a Sphere Hunt goes on, and its fight: back to its screen after it */
+static int s_rooms_back;                 /* a fight or a watching from the rooms: back to them if nothing comes of it */
+
 /* what the server said by itself, or in answer; what to sound */
 static int hear(void) {
     static const struct { const char *word, *say; } k_no[] = {
@@ -1157,14 +928,15 @@ static int hear(void) {
         {"TWICE", "You already challenged them."}, {"PRIVATE", "That station is private."}, {"MANY", "Too many challenges\nwaiting for an answer."},
         {"NOSTATION", "Every station is taken."}, {"DECLINED", "They said no this time."}, {"SPAM", "Slow down a little!"}, {"SILENCED", "The lobby's owner\nmuted you."},
         {"REPORTED", "You already reported\nthem today."}, {"REPORTS", "That's enough reports\nfor today."},
-        {"NAME", "That name won't do."}, {"TAKEN", "Somebody already has\nthat name."}, {"WEAK", "That password is too easy:\n8 to 24, not your name."},
+        {"NAME", "That name won't do."}, {"TAKEN", "Somebody already has\nthat name."}, {"WEAK", "That password is too easy:\n4 to 24, no spaces."},
         {"WRONG", "That is not the password\nof now."}, {"DAY", "The name changes\nonly once a day."}, {"TITLE", "You don't have that title."}};
     char l[64], mid[12], token[20];
     int snd = 0;
     while (ses_said(l, sizeof l)) {
-        if (!strcmp(l, "LX KICKED")) { note("The owner took you out\nof the lobby."); snd = SND_NO; }
+        if (!strcmp(l, "LX KICKED")) { note("The owner took you out\nof the lobby."); if (ui_rooms_up()) ui_say(tr("The owner took you out of the room."), 1); snd = SND_NO; }
         if (!strncmp(l, "OK CHAL", 7)) note("Challenge sent!\nLet's see what they say!");
         else if (!strncmp(l, "OK INV", 6)) note("They got your invitation!");
+        else if (!strncmp(l, "OK UNINV", 8)) ;
         else if (!strncmp(l, "OK REPORT", 9)) note("Thank you! The server's\nowner will look into it.");
         else if (!strncmp(l, "OK TITLE", 8)) note("Looking good!");
         else if (!strcmp(l, "OK PASSWD")) { note("Password changed!"); if (s_ui.page == PG_NEWPASS) back(); snd = SND_OK; }
@@ -1182,12 +954,6 @@ static int hear(void) {
             note(say);
             snd = SND_NO;
         }
-    }
-    if (ses_invite(s_inv_code, s_inv_from, s_inv_lobby)) {
-        char t[96];
-        snprintf(t, sizeof t, tr("%s calls you to\n%s!"), s_inv_from, s_inv_lobby);
-        note(t);
-        snd = SND_OK;
     }
     static uint32_t told;                    /* (a region chosen in the launcher, or before there was a server) */
     if (ses_state() == 2 && told != ses_links()) { told = ses_links(); if (s_set.region[0]) { ses_ask("REGION %s", s_set.region); again(SES_PROF); } }
@@ -1211,16 +977,13 @@ static int hear(void) {
             if (!s_renamed && name[0] && strcmp(name, s_set.name)) { snprintf(s_set.name, sizeof s_set.name, "%s", name); set_save(); }
         }
     }
-    if (s_asked_lobby && in_lobby()) { s_asked_lobby = 0; back_to(PG_ONLINE); go(PG_LOBBY); }
-    if (in_stack(PG_LOBBY) && !in_lobby() && s_ui.page != PG_WAIT) {
-        if (ses_state() != 2) s_ui.left = og_draws;
-        else if (!s_ui.left) s_ui.left = og_draws;
-        else if (og_draws - s_ui.left > 180u) { back_to(PG_ONLINE); note("You are not in the lobby\nanymore."); }
-    } else if (s_ui.page != PG_RESULT) s_ui.left = 0;
+    if (s_asked_lobby && in_lobby()) { s_asked_lobby = 0; ui_open(UI_ROOMS, 1, 1); }
     if (ses_match(mid, token)) {
         if (s_ui.page == PG_WAIT) { np_cancel(); back(); }
         np_enter(mid, token);
+        s_rooms_back = 1;
         open_wait(3);
+        if (!ui_rooms_now()) ui_open(UI_ROOMS, 1, 1);
         snd = SND_OK;
     }
     return snd;
@@ -1253,7 +1016,58 @@ static int account_step(void) {
     return SND_OK;
 }
 
-/* the pointer over the list: the row under it, or -1; *y in the menu's units (600 x 448 the whole picture) */
+/* ---- what the port's own screens draw of the page (thor/ui_online.h) */
+static OlView s_view;
+static int s_view_on, s_view_hold;       /* hold: the match begins: it stays until the game's menu is gone */
+static pthread_mutex_t s_view_mx = PTHREAD_MUTEX_INITIALIZER;
+int ol_on(void) { return s_view_on; }
+int ol_view(OlView *o) {
+    pthread_mutex_lock(&s_view_mx);
+    const int on = s_view_on;
+    if (on) *o = s_view;
+    pthread_mutex_unlock(&s_view_mx);
+    return on;
+}
+static int icon_of(const Row *r) {
+    switch (r->act) {
+    case A_RANKED: return OI_FIGHT;
+    case A_QUICK: return OI_QUICK;
+    case A_ROOMS: case A_LAN: case A_HOST: case A_INVITE: return OI_ROOMS;
+    case A_HUNT: return OI_HUNT;
+    case A_SHOP: return OI_SHOP;
+    case A_BAG: return OI_BAG;
+    case A_MAIL: return OI_MAIL;
+    case A_CARD: case A_PLAYER: case A_SIGN: return OI_ME;
+    case A_TOP: return OI_TOP;
+    case A_BACK: return OI_BACK;
+    case A_CANCEL: case A_LOGOUT: case A_RDEL: return OI_NO;
+    case A_PAGE: return r->arg == PG_RANKED ? OI_RANKED : r->arg == PG_HISTORY || r->arg == PG_REPLAYS ? OI_PAST : r->arg == PG_SEASONS ? OI_SEASON : r->arg == PG_FIND || r->arg == PG_ROOM ? OI_ROOMS : OI_NONE;
+    }
+    return OI_NONE;
+}
+static void view_share(void) {
+    static OlView v;
+    if (s_view_hold) return;
+    if (!s_ui.page) { s_view_on = 0; return; }
+    const int st = np_state(), p = s_ui.page, others_q = s_ui.at;
+    memset(&v, 0, sizeof v);
+    v.kind = p == PG_ONLINE ? OL_HOME : p == PG_RANKED ? OL_RANKED : p == PG_RESULT ? OL_RESULT : p == PG_WAIT && (others_q == 1 || others_q == 2) ? OL_WAIT : OL_LIST;
+    v.n = s_ui.n, v.row = s_ui.row, v.sides = s_ui.sides, v.emblem = s_ui.emblem, v.bar = s_ui.bar, v.edit = s_ui.edit, v.local = s_local, v.since = s_ui.since | 1, v.pulse = s_ui.pulse, v.res = s_ui.res;
+    if (v.kind == OL_WAIT) v.state = st == NP_CONNECTED, v.queue = others_q, v.secs = np_waited(&v.others), v.nearby = s_set.near_only, snprintf(v.peer, sizeof v.peer, "%s", np_peer());
+    snprintf(v.title, sizeof v.title, "%s", s_ui.title), snprintf(v.help, sizeof v.help, "%s", s_ui.help);
+    for (int i = 0; i < s_ui.n; i++) snprintf(v.r[i].text, sizeof v.r[i].text, "%s", s_ui.r[i].text), v.r[i].dim = (uint8_t)s_ui.r[i].dim, v.r[i].icon = (uint8_t)icon_of(&s_ui.r[i]), v.r[i].sel = s_ui.edit && i == s_ui.row;
+    for (int i = 0; i < s_ui.sides; i++) {
+        snprintf(v.side[i].l, sizeof v.side[i].l, "%s", s_ui.side[i].l), v.side[i].tint = s_ui.side[i].tint;
+        int stars = 0;                       /* (the old letters had a star: here, how many) */
+        for (const char *q = s_ui.side[i].r; *q; q++) stars += *q == 1;
+        if (stars) snprintf(v.side[i].r, sizeof v.side[i].r, "%d", stars); else snprintf(v.side[i].r, sizeof v.side[i].r, "%s", s_ui.side[i].r);
+    }
+    pthread_mutex_lock(&s_view_mx);
+    s_view = v, s_view_on = 1;
+    pthread_mutex_unlock(&s_view_mx);
+}
+
+/* the pointer over the main menu's list: the row under it, or -1; *y in the menu's units (600 x 448 the whole picture) */
 #define PITCH 38.0f
 #define ROW_Y(y) (56.0f + ((y) - 57.0f) * (PITCH / 40.0f))
 static int pointed(int rows, int *moved, int *hit, int *where) {
@@ -1265,6 +1079,68 @@ static int pointed(int rows, int *moved, int *hit, int *where) {
     int i = (int)floorf((y - ROW_Y(57.0f) + PITCH / 2) / PITCH);
     return i >= 0 && i < rows ? i : -1;
 }
+
+/* ---- the training while a rival is waited for: the game's own, from the rooms and back to them. The connection goes on; when
+   the fight comes it is said on the screen, and three seconds later the game goes to the main menu by the jump of its own that
+   every screen knows (ux.c, Unlock All), where the fight is entered. */
+static void train_go(CPU *restrict c, uint8_t *restrict m) {
+    ses_ask("TRAIN 1");
+    memset(&s_tr, 0, sizeof s_tr);
+    s_tr.on = 1, s_tr.w.since = (uint32_t)(plat_time_us() / 1000u);
+    s_depth = 0;
+    show(PG_NONE, 0, 0);
+    s_leave = g_frame_count | 1;
+    c->r[4].d[0] = 8, c->r[5].d[0] = 0;
+    F_002ad920(c, m);
+    c->r[4].d[0] = 10, c->r[5].d[0] = 0;
+    F_002ad840(c, m);
+}
+#include "invite.h"
+void om_train_step(uint8_t *m, int fight) {         /* (ux.c) each step of the game */
+    invite_step(m, fight);
+    char name[12], a[12] = "", b[12];
+    const char *l;
+    if (s_leave) {
+        int menu = 0;
+        for (uint32_t i = 0, n = rd(0x4acd58u); i < 256 && n && (n & 0x1FFFFFFu) != 0x4acd70u; n = rd((n & 0x1FFFFFFu) + 0x28u), i++) menu |= rd((n & 0x1FFFFFFu) + 0x1cu) == 0x2c5800u;
+        if (!menu || g_frame_count - s_leave > (np_watching() ? 1800u : 300u)) s_leave = 0, s_view_hold = s_view_on = 0, ui_close();      /* (who watches goes through the menu again, fast) */
+    }
+    if (!s_tr.on) return;
+    if (!s_tr.mid[0] && ses_match(s_tr.mid, s_tr.token)) s_tr.at = g_frame_count, rt_log("rooms: a rival came, out of the training");
+    const char *me = lobby_player(my_id());
+    ses_field(me ? me : "", 1, name, sizeof name);
+    int table = 0;
+    for (int i = 0; (l = lobby_line('S', i)); i++) {
+        ses_field(l, 4, a, sizeof a), ses_field(l, 5, b, sizeof b);
+        if (name[0] && (!strcmp(a, name) || !strcmp(b, name))) { table = ses_int(l, 0); if (!strcmp(a, name)) snprintf(a, sizeof a, "%s", b); break; }
+        a[0] = 0;
+    }
+    if (s_tr.mid[0]) {
+        const uint32_t k = g_frame_count - s_tr.at;
+        if (!s_tr.w.rival) {
+            s_tr.w.face = -1;
+            for (int i = 0; a[0] && (l = lobby_line('U', i)); i++) if (ses_field(l, 1, b, sizeof b), !strcmp(a, b)) s_tr.w.face = ses_int(l, 7);
+            snprintf(s_tr.w.who, sizeof s_tr.w.who, "%s", a);
+        }
+        s_tr.w.count = k < 180 ? 3 - (int)(k / 60) : 1, s_tr.w.rival = 1;
+        s_tr.out = k >= 180 && fight;                    /* (a fight: by its pause menu, om_train_pad) */
+        if (k >= 180 && !fight && !s_tr.sent && rd(GPA(0x721c)) == 0xFFFFFFFFu) s_tr.sent = 1, m[0x5c0c90u + 0x71u] = 1, m[0x5c0c90u + 0x72u] = 5;
+    } else {
+        s_tr.w.table = ses_state() != 2 ? -1 : table;
+        if (trainhud_quits()) s_tr.quit = 1;    /* ("Back to the room" was chosen: nothing more to ask) */
+    }
+}
+int om_in_room(void) { return in_lobby(); }
+int om_train_out(void) { return (s_tr.on && (s_tr.out || s_tr.quit)) || (s_iv.go && s_iv.fight); }
+int om_wait(OmWait *o) { if (!s_tr.on) return 0; *o = s_tr.w; return 1; }
+int om_found(void) { return s_leave && !s_tr.on ? 2 : s_rooms_back && s_ui.page == PG_WAIT ? 1 + (np_state() == NP_CONNECTED) : 0; }
+int om_stake(void) { return s_hunt_after ? s_hunt_n : 0; }      /* the dragon balls in this fight */
+int om_hunting(void) { return !s_hunt ? 0 : s_leave ? 3 : s_ui.page != PG_WAIT ? 0 : 1 + (np_state() == NP_CONNECTED); }
+const char *om_me(void) { return s_my_id; }
+void om_name(char out[12]) { snprintf(out, 12, "%.11s", s_set.name); }
+
+/* out of the ONLINE pages the menus' connection stays, only for the friends' invitations */
+static void om_listen(void) { ses_on(cloud_mode() != 1 && !s_local && np_has_server() && np_has_account() && !np_must_update() ? 2 : 0); }
 
 /* a step of the ONLINE pages. The match begins: 1 */
 static int pages_step(CPU *restrict c, uint8_t *restrict m) {
@@ -1279,22 +1155,26 @@ static int pages_step(CPU *restrict c, uint8_t *restrict m) {
         ui_open(UI_UPDATE, 0, 1);
         return 0;
     }
+    if (s_rooms_back && st == NP_IDLE && s_ui.page == PG_ONLINE) { s_rooms_back = 0; if (!ui_rooms_up()) ui_open(UI_ROOMS, in_lobby(), 1); }
+    if (s_hunt && st == NP_IDLE && s_ui.page == PG_ONLINE) s_hunt = 0;
     if (st == NP_FAILED || st == NP_LOST) {
         note(np_error());
+        if (s_rooms_back || s_hunt) { char t[96]; snprintf(t, sizeof t, "%s", tr(np_error())); for (char *q = t; *q; q++) if (*q == '\n') *q = ' '; ui_say(t, 1); }
         np_cancel();
-        if (s_ui.page == PG_WAIT) { back(); if (s_ui.page == PG_PASS) s_room_pass[0] = 0; }
+        if (s_ui.page == PG_WAIT) back();
         og_sound(c, m, SND_NO);
         return 0;
     }
     if (st == NP_CONNECTED) {
         if (s_ui.page != PG_WAIT) open_wait(0);
         if (!s_ui.met) s_ui.met = og_draws;
-        if (og_draws - s_ui.met > 120u) return 1;       /* ("... is here!" for two seconds) */
+        if (og_draws - s_ui.met > 120u) { s_leave = g_frame_count | 1; return 1; }       /* ("... is here!" for two seconds) */
     } else if (s_ui.page != PG_RESULT) s_ui.met = 0;
     if (account_page(s_ui.page)) snd = account_step();
     else snd = hear();
     if (snd) og_sound(c, m, snd), snd = 0;
     if (!s_ui.page) return 0;
+    my_id();
     {   /* the account of this computer is gone (logged out, or the server does not take its key): to its page */
         static int was;
         int st_ = ses_state();
@@ -1318,29 +1198,34 @@ static int pages_step(CPU *restrict c, uint8_t *restrict m) {
     }
     if (s_ui.page == PG_RESULT && s_ui.left) { og_sound(c, m, s_ui.left == 2 ? SND_OK : SND_NO); s_ui.left = 0; }
     int was_account = account_page(s_ui.page) && !s_depth;
-    int old = s_ui.row, by = rep & B_RIGHT ? 1 : rep & B_LEFT ? -1 : 0, moved, hit, where, on = pointed(ROWS, &moved, &hit, &where);
-    {   /* the inventory's button in the corner: Right goes to it, Left back */
-        static int lit;
-        const int here = s_ui.page == PG_ONLINE && !s_local && ses_state() == 2;
-        if (!here || !ui_bag_on() || (on >= 0 && (moved || hit))) lit = 0;
-        if (here) ui_bag(lit);
-        { static int tick; if (here && !(tick++ % 600)) ses_ask("BOX"); if (!here) tick = 0; }      /* (how many gifts wait) */
-        if (here && !lit && by > 0 && !(rep & (B_UP | B_DOWN)) && !(press & B_OK) && ui_bag_on()) lit = 1, by = 0, snd = SND_MOVE;
-        else if (lit == 1 && rep & B_UP) lit = 2, snd = SND_MOVE, rep = 0;                 /* (the box of gifts is over it) */
-        else if (lit == 2 && rep & B_DOWN) lit = 1, snd = SND_MOVE, rep = 0;
-        else if (lit && (rep & (B_LEFT | B_UP | B_DOWN) || press & B_BACK)) lit = 0, snd = SND_MOVE, press = rep = 0, by = 0;
-        else if (lit && press & (B_OK | B_START)) ui_bag_go(), snd = SND_OK;
-        if (lit || snd) { if (snd) og_sound(c, m, snd); return 0; }
-    }
+    const int ranked = s_ui.page == PG_RANKED || s_ui.page == PG_RESULT || s_ui.page == PG_ONLINE;
+    int old = s_ui.row, by = rep & B_RIGHT ? 1 : rep & B_LEFT ? -1 : 0, moved = 0, hit = 0, on = -1;
+    float px, py;
+    if (ui_game_mouse(&px, &py, &moved, &hit)) on = ui_ol_row(px, py);
+    if (s_ui.page == PG_ONLINE && !s_local && ses_state() == 2) { static uint32_t asked; if (!asked || og_draws - asked > 600u) asked = og_draws | 1, ses_ask("BOX"); }      /* (how many gifts wait) */
+    if (ranked && by && !(rep & (B_UP | B_DOWN))) rep |= by > 0 ? B_DOWN : B_UP, by = 0;      /* (nothing there has a value: left and right go along too) */
+    if (press & B_CIRCLE) press |= B_BACK;
     if (press & B_START && s_ui.page != PG_RESULT) press |= B_OK;
-    on = on < 0 ? -1 : on + s_ui.top;
+    if (rep & (B_L1 | B_R1) && s_ui.n > 1) {      /* a page of the list at a time */
+        int to = s_ui.row + (rep & B_R1 ? 7 : -7), way = rep & B_R1 ? -1 : 1;
+        if (to < 0) to = 0;
+        if (to > s_ui.n - 1) to = s_ui.n - 1;
+        while (to >= 0 && to < s_ui.n && !row_free(to)) to += way;
+        if (row_free(to)) s_ui.row = to;
+    }
+    if (hit && (on == OL_LESS || on == OL_MORE)) { int to = s_ui.row + (on == OL_MORE ? 7 : -7); to = to < 0 ? 0 : to > s_ui.n - 1 ? s_ui.n - 1 : to; if (row_free(to)) s_ui.row = to; }
     if (on >= 0 && row_free(on) && (moved || hit)) {
         s_ui.row = on;
         if (hit) press |= B_OK, old = on;     /* (one click, also on a row it was not at: a finger has no way to point first) */
     }
     int wish = ui_wish();
-    if (wish == UW_ACCOUNT && s_ui.page == PG_ONLINE) go(PG_PROFILE);
-    else if (wish == UW_REPLAYS && s_ui.page == PG_ONLINE) { s_reps = rp_list(s_rep, RP_LIST); go(PG_REPLAYS); }
+    if (wish == UW_ACCOUNT && ranked) go(PG_PROFILE);
+    else if (wish == UW_REPLAYS && ranked) { s_reps = rp_list(s_rep, RP_LIST); go(PG_REPLAYS); }
+    else if (wish == UW_LAN && s_ui.page == PG_ONLINE) go(PG_FIND);
+    else if (wish == UW_WATCH && s_ui.page == PG_ONLINE) { np_watch(ui_wish_arg()); s_rooms_back = 1; open_wait(3); }
+    else if (wish == UW_HUNT && s_ui.page == PG_ONLINE) { np_hunt(s_hunt_n = atoi(ui_wish_arg())); s_hunt = 1; open_wait(3); }
+    else if (wish == UW_CANCEL && s_ui.page == PG_WAIT) { np_cancel(); back(); og_sound(c, m, SND_BACK); return 0; }
+    else if (wish == UW_TRAIN && s_ui.page == PG_ONLINE) { train_go(c, m); return 0; }
     if (rep & B_UP) move_row(-1);
     else if (rep & B_DOWN) move_row(1);
     if (old != s_ui.row) snd = SND_MOVE;
@@ -1348,12 +1233,11 @@ static int pages_step(CPU *restrict c, uint8_t *restrict m) {
         Row r = s_ui.r[s_ui.row];
         s_ui.note_until = og_draws;
         if (press & B_BACK) r.act = s_ui.page == PG_WAIT ? A_CANCEL : A_BACK;
-        if (s_ui.page == PG_LOBBY && r.act == A_BACK) { back_to(PG_ONLINE); snd = SND_BACK; }
-        else snd = act(&r, 0);
+        snd = act(&r, 0);
     } else if (by && !s_ui.r[s_ui.row].dim) { Row r = s_ui.r[s_ui.row]; snd = act(&r, by); }
     if (!s_ui.page) {                         /* (out of ONLINE: a lobby is left too) */
         if (in_lobby()) { ses_ask("LLEAVE"); ses_forget(SES_LOBBY); }
-        ses_on(0);
+        om_listen();
         wr(rd(CTX) + C_ROW, was_account ? 0 : ONLINE_ROW);
     }
     page_layout();
@@ -1388,6 +1272,8 @@ static int match_begin(CPU *restrict c, uint8_t *restrict m) {
     if (np_by_server()) ux_own_all(m);               /* (nobody's save has a say, the host's neither) */
     s_mine = mine;                       /* (given back at the main menu: nothing of ONLINE stays in the story or in VERSUS) */
     s_after = np_replaying() ? PG_REPLAYS : np_watching() ? (in_lobby() ? PG_LOBBY : PG_WATCH) : np_is_ranked() ? PG_RESULT : in_lobby() && np_one_fight() ? PG_LOBBY : PG_ONLINE;
+    s_hunt_after = s_hunt;
+    if (s_hunt) s_after = PG_ONLINE;
     wr(rd(CTX) + C_ROW, 1);              /* DRAGON DUEL, as if chosen: the game's own way there */
     wr16(0x4ad6ceu, B_OK);
     wr16(0x4ad78au, 0);
@@ -1424,7 +1310,7 @@ void om_after(int flow, int mine, const char *text) {
     if (mine == NV_MAIN) {
         s_after = 0;
         if (in_lobby()) { ses_ask("LLEAVE"); ses_forget(SES_LOBBY); }
-        ses_on(0);
+        om_listen();
     } else if (flow == NV_MAIN && !np_is_ranked()) s_after = PG_ONLINE;
 }
 
@@ -1443,6 +1329,8 @@ void __wrap_F_002c64f0(CPU *restrict c, uint8_t *restrict m) {
     memset(&s_ui, 0, sizeof s_ui);
     s_depth = 0;
     if (s_mine) { memcpy(m + PROGRESS, s_mine, PROGRESS_LEN); free(s_mine); s_mine = NULL; }
+    s_rooms_back = 0;
+    if (s_tr.on) s_tr.on = 0, ses_ask("TRAIN 0"), s_after = PG_LOBBY;
     int st = np_state();
     if (s_after_note[0]) { note(s_after_note); s_after_note[0] = 0; }
     else if (st == NP_LOST && !np_finished()) note(np_error());
@@ -1450,27 +1338,39 @@ void __wrap_F_002c64f0(CPU *restrict c, uint8_t *restrict m) {
     if (s_after) {
         wr(rd(CTX) + C_ROW, ONLINE_ROW);
         show(PG_ONLINE, 0, 0);
+        if (s_tr.mid[0]) { np_enter(s_tr.mid, s_tr.token), s_tr.mid[0] = 0; s_rooms_back = 1; open_wait(3); s_after = PG_ONLINE; ui_open(UI_ROOMS, 1, 1); }      /* (the rival came while this one trained) */
+        if (s_after == PG_LOBBY || s_after == PG_WATCH) ui_open(UI_ROOMS, s_after == PG_LOBBY ? 1 : 2, 1), s_after = PG_ONLINE;
+        if (s_hunt_after) ui_open(UI_HUNT, 0, 1), again(SES_BALLS);
         if (s_after == PG_REPLAYS) s_reps = rp_list(s_rep, RP_LIST);
         if (s_after != PG_ONLINE) go(s_after);
         again(SES_PROF);
         s_after = 0;
+        s_hunt = s_hunt_after = 0;
     }
     s_booted = 1;
+    s_view_hold = 0;
+    if (!s_ui.page) om_listen();
+    if (s_ui.page) page_layout();
+    view_share();
 }
 
 void __wrap_F_002c58a0(CPU *restrict c, uint8_t *restrict m) {
     og_m = m;
     uint32_t ctx = rd(CTX);
     if (!og_block || !ctx) { __real_F_002c58a0(c, m); return; }
+    if (invite_enter()) { wr(ctx + C_ROW, ONLINE_ROW); page_layout(); view_share(); return; }
     if (s_ui.page) {
         if (pages_step(c, m) && match_begin(c, m)) {
             s_set.matches += !np_watching();
             set_save();
             s_depth = 0;
+            s_view_hold = s_view_on;
             show(PG_NONE, 0, 0);
         }
+        view_share();
         return;
     }
+    if (in_lobby()) { ses_ask("LLEAVE"); ses_forget(SES_LOBBY); }      /* (a room of before the game was closed: the server kept the place) */
     {   /* a new version is out: said once by itself, and in the corner (ui.c) */
         static int told;
         np_look_latest();
@@ -1510,10 +1410,12 @@ void __wrap_F_002c58a0(CPU *restrict c, uint8_t *restrict m) {
         s_local = 0;
         s_gone = np_has_server() && !np_has_account();
         if (!s_gone) ses_on(1);
+        for (int i = 0; i < SES_N; i++) if (i != SES_LOBBY) again(i);      /* (the connection may be an old one) */
         show(PG_ONLINE, 0, 0);
         s_depth = 0;
         if (s_gone) s_ui.page = PG_NONE, go(PG_LOGIN);
         page_layout();
+        view_share();
     }
 }
 
@@ -1718,7 +1620,13 @@ void __wrap_F_002c5800(CPU *restrict c, uint8_t *restrict m) {
     F_001b1a00(c, m);
     uint32_t ctx = rd(CTX), list = rd(QUEUE);
     og_draws++;
-    if (og_block && ctx) layout(ctx);
+    if (og_block && ctx && ol_covers()) wr(QUEUED, 0);      /* (a port's page is the whole screen: the menu is not drawn at all) */
+    else if (og_block && ctx) {               /* (it darkens as they come and lights up again as they go: always the main menu) */
+        const int page = s_ui.page;
+        if (s_view_on) s_ui.page = PG_NONE;
+        layout(ctx);
+        s_ui.page = page;
+    }
     F_001b8210(c, m);
     wr(QUEUE, list);
 }

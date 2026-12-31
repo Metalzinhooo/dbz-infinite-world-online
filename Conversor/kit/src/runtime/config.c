@@ -6,6 +6,11 @@
 #include <string.h>
 #include "rt.h"
 
+#if defined(__ANDROID__) || defined(__SWITCH__)
+enum { TEX_DEF = 0 };
+#else
+enum { TEX_DEF = 1 };                                    /* (a computer's card does it without noticing) */
+#endif
 /* env: the variable the game reads when it starts; word: what it is given for each value */
 static const struct { const char *key; int def, max; const char *env; const char *word[6]; } k_cf[CF_N] = {
     [CF_LANG] = {"language", 0, LANG_N - 1, NULL, {0}}, [CF_FULL] = {"fullscreen", 0, 1, NULL, {0}}, [CF_SIZE] = {"window", 0, 5, NULL, {0}},
@@ -17,7 +22,9 @@ static const struct { const char *key; int def, max; const char *env; const char
     [CF_COLOUR] = {"saturation", 10, 20, NULL, {0}}, [CF_MASTER] = {"volume", 20, 20, NULL, {0}}, [CF_MUSIC] = {"volume_music", 20, 20, NULL, {0}},
     [CF_FX] = {"volume_effects", 20, 20, NULL, {0}}, [CF_BACKMUTE] = {"mute_in_background", 0, 1, NULL, {0}}, [CF_DEAD] = {"dead_zone", 5, 10, NULL, {0}},
     [CF_RUMBLE] = {"vibration", 10, 10, NULL, {0}}, [CF_OTHERPADS] = {"other_controllers", 1, 1, NULL, {0}}, [CF_MOUSE] = {"mouse", 1, 1, NULL, {0}}, [CF_BURST] = {"aura_burst", 1, 2, NULL, {0}},
-    [CF_SMOOTH] = {"smooth_motion", 0, 2, "IW_SMOOTH", {"0", "1", "2"}}};
+    [CF_SMOOTH] = {"smooth_motion", 0, 2, "IW_SMOOTH", {"0", "1", "2"}}, [CF_LIGHT] = {"lighting", 0, 6, NULL, {0}}, [CF_SOFTSHADOW] = {"soft_shadows", 0, 1, NULL, {0}},
+    [CF_ICONS] = {"button_icons", 0, IK_N, NULL, {0}}, [CF_METER] = {"frame_meter", 1, 1, NULL, {0}}, [CF_INPUTS] = {"input_history", 2, 2, NULL, {0}},
+    [CF_TEX] = {"texture_quality", TEX_DEF, 2, NULL, {0}}, [CF_SKINFX] = {"skin_effects", 1, 1, NULL, {0}}};   /* (on the screen only) */
 static const char *const k_pct[6] = {NULL, "70", "80", "90", "100", NULL};
 const short k_sizes[][2] = {{0, 0}, {960, 540}, {1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}};
 volatile int g_cfg[CF_N];
@@ -55,6 +62,21 @@ static void set_bind(uint8_t *map, int n, int in, int to) {
 }
 void config_bind_key(int in, int sc) { if (sc > 0 && sc < 512) set_bind(g_key_map, 512, in, sc); }
 void config_bind_pad(int kind, int in, int b) { if (b >= 0 && b < PB_N) set_bind(g_pad_map[kind], PB_N, in, b); }
+
+int plat_pad_kind(void);
+int plat_input_kind(void);
+int input_kind(void) { return g_cfg[CF_ICONS] ? g_cfg[CF_ICONS] - 1 : plat_input_kind(); }
+int input_button(int in) {
+    static const uint8_t raw[12] = {PB_A, PB_B, PB_X, PB_Y, PB_LB, PB_RB, PB_LT, PB_RT, PB_BACK, PB_START, PB_LS, PB_RS};   /* (as config_binds_default numbers them) */
+    const int k = plat_pad_kind();
+    for (int b = 0; b < PB_N; b++)
+        if (g_pad_map[k < 0 ? PK_XBOX : k][b] == in + 1 && b < PB_RAW + 12) return b < PB_RAW ? b : raw[b - PB_RAW];
+    return -1;
+}
+int input_key(int in) {
+    for (int i = 0; i < 512; i++) if (g_key_map[i] == in + 1) return i;
+    return 0;
+}
 
 static void path_of(char *p, size_t n) { const char *d = getenv("IW_DATA"); snprintf(p, n, "%s/config.txt", d && *d ? d : "data"); }
 static void read_binds(char *v, uint8_t *map, int n) {           /* "up=82 triangle=12 ..." */

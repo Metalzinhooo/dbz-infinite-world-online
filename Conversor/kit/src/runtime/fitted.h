@@ -195,7 +195,7 @@ static void armwear(char kind, int color, int face, float blade) {
 static float s_knee;
 static void knee_cap(int d, float s, int color) {
     side_(J_KNEE, d);
-    const float z = hug_r(H_THIGH, 2.7f, 0);
+    const float z = fminf(hug_r(H_THIGH, 2.7f, 0), 1.0f);     /* (on a big thigh it floated off his knee) */
     s_shape.y = 1.12f, ball((V3){0, -.02f, z - .46f * s}, AHEAD, .62f * s, 0, 1.25f, 3, color, 0), s_shape.y = 1;
 }
 static void legwear(char kind, int color, int face, float fin) {

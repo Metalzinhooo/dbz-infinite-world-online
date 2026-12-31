@@ -27,6 +27,7 @@
 #endif
 #include "config.h"
 #include "lang.h"
+#include "trainhud.h"
 #include "ui.h"
 #include "ui_gl.h"
 #include "cursor.h"
@@ -342,7 +343,15 @@ void plat_pad_sticks(uint8_t out[4]) { uint32_t v = panel_menu() || ui_up() ? 0x
 
 /* what the controller in use has pressed, as PB_*; st: its sticks */
 static int s_kind = -1;                            /* PK_*, -1 none */
+static int s_switch;                               /* a Nintendo one, whatever its kind */
+static volatile int s_used = -1;                   /* what was touched last: IK_*, -1 nothing yet */
 int plat_pad_kind(void) { return s_kind; }
+static int pad_look(void) { return s_switch ? IK_SWITCH : s_kind == PK_SONY ? IK_SONY : IK_XBOX; }
+int plat_input_kind(void) {
+    static int test = -2;
+    if (test == -2) { const char *e = getenv("IW_INPUT_KIND"); test = e && *e ? atoi(e) : -1; }
+    return test >= 0 && test < IK_N ? test : s_used >= 0 ? s_used : s_kind >= 0 ? pad_look() : IK_KEYS;
+}
 static uint8_t stick(int v, int up) {              /* -32768 to 32767 */
     int dead = g_cfg[CF_DEAD] * 1638;
     if (v > -dead && v < dead) return 0x80;
@@ -370,6 +379,7 @@ static uint32_t read_joy(uint8_t st[4]) {
     uint32_t b = 0;
     static const uint8_t sony[14] = {PB_X, PB_A, PB_B, PB_Y, PB_LB, PB_RB, PB_LT, PB_RT, PB_BACK, PB_START, PB_LS, PB_RS, PB_START, PB_BACK};
     s_kind = cap.wMid == 0x054c ? PK_SONY : PK_OTHER;
+    s_switch = cap.wMid == 0x057e;
     for (int i = 0; i < (s_kind == PK_SONY ? 12 : 16); i++) if (j.dwButtons >> i & 1) b |= 1u << (s_kind == PK_SONY ? sony[i] : PB_RAW + i);
     if (cap.wCaps & JOYCAPS_HASPOV && j.dwPOV <= 35999) {
         int a = (int)(j.dwPOV + 2250) / 4500 % 8;                /* eighths, clockwise from up */
@@ -392,6 +402,7 @@ static uint32_t read_xinput(uint8_t st[4], int *seen) {
         if (xs.pad.bRightTrigger > 30) b |= 1u << PB_RT;
         st[0] = stick(xs.pad.RX, 0), st[1] = stick(xs.pad.RY, 1), st[2] = stick(xs.pad.LX, 0), st[3] = stick(xs.pad.LY, 1);
         s_kind = PK_XBOX;
+        s_switch = 0;
         return b;
     }
     if (s_xi_pad != 0xFFFFFFFFu) padlog("pad: xinput pad %u lost", (unsigned)s_xi_pad), s_xi_pad = 0xFFFFFFFFu;
@@ -407,6 +418,7 @@ static uint32_t read_pad(uint8_t st[4]) {
         static const uint8_t ax[4] = {SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY};
         SDL_GamepadType t = SDL_GetGamepadType(s_pad);
         s_kind = t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 || t == SDL_GAMEPAD_TYPE_PS5 ? PK_SONY : PK_XBOX;
+        s_switch = t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO || t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT || t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
         for (size_t i = 0; i < SDL_arraysize(g); i++) if (SDL_GetGamepadButton(s_pad, g[i][0])) b |= 1u << g[i][1];
         if (SDL_GetGamepadAxis(s_pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8000) b |= 1u << PB_LT;
         if (SDL_GetGamepadAxis(s_pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8000) b |= 1u << PB_RT;
@@ -415,6 +427,7 @@ static uint32_t read_pad(uint8_t st[4]) {
     }
     if (s_joy) {                                   /* (raw: hats as the D-pad, the first two axes as the stick) */
         s_kind = PK_OTHER;
+        s_switch = SDL_GetJoystickVendor(s_joy) == 0x057e;
         for (int i = 0; i < 16 && i < SDL_GetNumJoystickButtons(s_joy); i++) if (SDL_GetJoystickButton(s_joy, i)) b |= 1u << (PB_RAW + i);
         Uint8 h = SDL_GetNumJoystickHats(s_joy) > 0 ? SDL_GetJoystickHat(s_joy, 0) : 0;
         b |= hat(h & SDL_HAT_UP, h & SDL_HAT_RIGHT, h & SDL_HAT_DOWN, h & SDL_HAT_LEFT);
@@ -465,16 +478,21 @@ static void read_controls(void) {
     if (script < 0) script = getenv("IW_PAD_SEQ") != NULL;
     if (script) pb = 0, memset(st, 0x80, 4);
     if (ui_wants_key() == 2 && pb & ~was) for (int i = 0; i < PB_N; i++) if ((pb & ~was) >> i & 1) { ui_got_key(-1, i); pb = 0; break; }
+    if (pb || st[0] != 0x80 || st[1] != 0x80 || st[2] != 0x80 || st[3] != 0x80) s_used = pad_look();
     was = pb;
+    {   /* a friend's invitation: the sticks pressed, F2 and F3 */
+        const uint32_t l3 = 1u << PB_LS | 1u << (PB_RAW + 10), r3 = 1u << PB_RS | 1u << (PB_RAW + 11), ps = s_script;
+        const int mine = !ui_wants_key();
+        if (om_invite_pad((pb & (s_kind == PK_OTHER ? l3 : 1u << PB_LS) || ps & 0x200u || (mine && !script && k[SDL_SCANCODE_F2])) | (pb & (s_kind == PK_OTHER ? r3 : 1u << PB_RS) || ps & 0x400u || (mine && !script && k[SDL_SCANCODE_F3])) << 1))
+            pb &= ~(s_kind == PK_OTHER ? l3 | r3 : 1u << PB_LS | 1u << PB_RS);
+    }
     if (s_kind >= 0) for (int i = 0; i < PB_N; i++) if (pb >> i & 1) give(g_pad_map[s_kind][i], &b, st);
     if (up) {                                 /* (the screen's own: the left stick is its arrows too; the keys come as events) */
-        static int hold;
-        const int at = 128 - (hold ? 60 : 90);
-        hold = st[2] < at || st[2] > 255 - at || st[3] < at || st[3] > 255 - at;
-        ui_feed(b | s_script | (st[3] < at ? 0x1000u : st[3] > 255 - at ? 0x4000u : st[2] < at ? 0x8000u : st[2] > 255 - at ? 0x2000u : 0));
-    } else ui_feed(b | s_script);
+        ui_feed(b | s_script, st);
+    } else ui_feed(b | s_script, NULL);
     for (int i = 0; i < 512 && !script; i++) {
         if (!k[i]) continue;
+        if (!pb) s_used = IK_KEYS;
         if (typing && (i < SDL_SCANCODE_RIGHT || i > SDL_SCANCODE_UP)) continue;      /* (the letters are a text's: only the arrows still play) */
         if (i == SDL_SCANCODE_RETURN && (k[SDL_SCANCODE_LALT] || k[SDL_SCANCODE_RALT])) continue;
         if (g_key_map[i]) give(g_key_map[i], &kb, kst);
@@ -574,12 +592,13 @@ static void cursor_step(void) {                          /* its picture, made ag
         for (int i = 0; i < CUR_N; i++) if (old[i]) SDL_DestroyCursor(old[i]);
     }
     if (s_mouse_down) pressed = SDL_GetTicks();
-    const int k = pressed && SDL_GetTicks() - pressed < 130 ? CUR_PRESS : !ui_up() && (pointer_over() > 0 || ui_game_exact()) ? CUR_OVER : CUR_PLAIN;
+    const int k = pressed && SDL_GetTicks() - pressed < 130 ? CUR_PRESS : (ui_up() ? ui_over() : pointer_over() > 0 || ui_game_exact()) ? CUR_OVER : CUR_PLAIN;
     if (k != shown && cur[k]) SDL_SetCursor(cur[k]), shown = k;
 }
 static int fighting(void) { return panel_fight() == 1 && !pointer_window(); }
 static void mouse_to(float x, float y, int down, int hit) {
     s_mouse_at = SDL_GetTicks();
+    if (om_invite_point(x, y, hit)) return;
     if (ui_up()) { ui_mouse(x * UI_W, y * UI_H, down); return; }
     if (!g_cfg[CF_MOUSE] || fighting()) return;
     if (ui_corner_mouse(x, y, hit)) return;
@@ -592,6 +611,7 @@ static int window_event(const SDL_Event *e) {                         /* 1: it w
     float x, y;
     const int sc = e->type == SDL_EVENT_KEY_DOWN ? (int)e->key.scancode : 0;
     static int down;
+    if (e->type >= SDL_EVENT_MOUSE_MOTION && e->type <= SDL_EVENT_MOUSE_WHEEL && getenv("IW_MOUSE_SEQ")) return 1;      /* (a test: only its own) */
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
         if (ui_wants_key()) { if (!e->key.repeat) ui_got_key(sc, -1); return 1; }
@@ -599,7 +619,6 @@ static int window_event(const SDL_Event *e) {                         /* 1: it w
             config_set(CF_FULL, !g_cfg[CF_FULL]), config_flush();
             return 1;
         }
-        if (sc == SDL_SCANCODE_F1 && !e->key.repeat && !g_ses_typing) { if (ui_up()) ui_close(); else ui_open(UI_SETTINGS, UT_VIDEO, 0); return 1; }
         if (!ui_up()) return 0;
         {
             static const uint16_t key[][2] = {{SDL_SCANCODE_RETURN, UK_OK}, {SDL_SCANCODE_KP_ENTER, UK_OK}, {SDL_SCANCODE_ESCAPE, UK_BACK}, {SDL_SCANCODE_UP, UK_UP}, {SDL_SCANCODE_DOWN, UK_DOWN},
@@ -608,6 +627,7 @@ static int window_event(const SDL_Event *e) {                         /* 1: it w
                 [IN_L1] = UK_PREV, [IN_R1] = UK_NEXT, [IN_SUP] = UK_UP, [IN_SRIGHT] = UK_RIGHT, [IN_SDOWN] = UK_DOWN, [IN_SLEFT] = UK_LEFT};
             for (size_t i = 0; i < SDL_arraysize(key); i++) if (key[i][0] == sc) { ui_key(key[i][1]); return 1; }
             if (ui_typing()) return 1;
+            if (sc == SDL_SCANCODE_T && !g_key_map[sc]) { ui_chat_key(); return 1; }
             if (sc == SDL_SCANCODE_TAB) ui_key(e->key.mod & SDL_KMOD_SHIFT ? UK_PREV : UK_NEXT);
             else if (sc == SDL_SCANCODE_SPACE) ui_key(UK_OK);
             else if (sc < 512 && g_key_map[sc] && in[g_key_map[sc] - 1]) ui_key(in[g_key_map[sc] - 1]);
@@ -661,9 +681,10 @@ static void window_step(void) {
     {   /* (tests) IW_MOUSE_SEQ="ms:x:y:hit ...": the pointer there, so long after a screen or a corner's button is first up */
         static const char *seq;
         static Uint64 from;
+        int at_[2];
         static int asked;
         if (!asked) asked = 1, seq = getenv("IW_MOUSE_SEQ");
-        if (seq && !from && ui_shown()) from = SDL_GetTicks();
+        if (seq && !from && (ui_shown() || trainhud_menu(&at_[0], &at_[1]))) from = SDL_GetTicks();
         int at, hit, n = 0;
         float x, y;
         if (seq && from && sscanf(seq, "%d:%f:%f:%d%n", &at, &x, &y, &hit, &n) == 4 && SDL_GetTicks() - from >= (Uint64)at) seq += n, mouse_to(x, y, hit, hit);

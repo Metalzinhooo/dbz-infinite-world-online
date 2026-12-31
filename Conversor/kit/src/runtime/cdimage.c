@@ -65,8 +65,11 @@ int cd_open_image(const char *path) {
     s_lock = plat_mutex_create();
     s_iso_path[0] = 0;   /* (no retries while it is being checked: set once it is an ISO image)*/
     uint8_t pvd[2048];
-    if (cd_read_sectors(16, 1, pvd) != 0 || memcmp(pvd + 1, "CD001", 5) != 0) {
-        rt_log("disc: %s is not an ISO 9660 image", path);
+    memset(pvd, 0, sizeof pvd);
+    int rd_rc = cd_read_sectors(16, 1, pvd);
+    if (rd_rc != 0 || memcmp(pvd + 1, "CD001", 5) != 0) {
+        rt_log("disc: %s is not an ISO 9660 image (rc=%d sig=%02x %02x %02x %02x %02x %02x)", path, rd_rc,
+               pvd[0], pvd[1], pvd[2], pvd[3], pvd[4], pvd[5]);
         plat_file_close(s_iso);
         s_iso = NULL;
         return -1;

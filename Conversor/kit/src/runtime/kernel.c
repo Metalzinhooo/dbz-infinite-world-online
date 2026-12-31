@@ -1,4 +1,4 @@
-/*
+﻿/*
  * The EE kernel, high level: threads, semaphores, interrupt handlers, alarms and the other system calls.
  *
  * Guest threads are host threads, but only one of them runs guest code at a time (the "current" one), as on

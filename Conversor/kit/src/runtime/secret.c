@@ -109,6 +109,7 @@ static int muted(void) {
     if (tray(node)) return (int)rd(node + 0x30u) == o;
     return rd(w + 0x3cu) == node;       /* (its window, whatever it is at) */
 }
+#include "select.h"
 FN(__real_F_0013f0f0);
 FN(__real_F_0013f2b0);
 void __wrap_F_0013f0f0(CPU *restrict c, uint8_t *restrict m) {
@@ -117,7 +118,7 @@ void __wrap_F_0013f0f0(CPU *restrict c, uint8_t *restrict m) {
     static int log = -1;
     if (log < 0) log = getenv("IW_SPR_DUMP") != NULL;
     if (log && netplay_active()) rt_log("sound %d %d %d: step %u, task %x block %x, from %x%s", (int)gpr(c, 4), (int)gpr(c, 5), (int)gpr(c, 6), np_step(), g_task_cur, g_task_node, gpr(c, 31), q ? ": left out" : "");
-    if (q) c->r[2].d[0] = 0;
+    if (q || !select_sound()) c->r[2].d[0] = 0;
     else __real_F_0013f0f0(c, m);
 }
 void __wrap_F_0013f2b0(CPU *restrict c, uint8_t *restrict m) {

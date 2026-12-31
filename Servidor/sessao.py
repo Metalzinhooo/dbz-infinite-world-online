@@ -5,6 +5,8 @@ import logging
 import re
 import time
 
+import emoji
+import regras
 from banco import check_pass, hash_pass
 from lobby import Lobby
 from loja import No, FIGHTERS
@@ -12,8 +14,9 @@ from rede import line
 
 QUIET_S = 45
 NAME = re.compile(r'[A-Z0-9 ._!\-]{1,11}\Z')
-PASSWORD = re.compile(r'[!-{}~]{8,24}\Z')                         # (letras, numeros e sinais; sem espaco nem |)
+PASSWORD = re.compile(r'[!-{}~]{4,24}\Z')                         # (letras, numeros e sinais; sem espaco nem |)
 TITLE = re.compile(r'[A-Z0-9 ._!\-]{1,15}\Z')
+CALL_S, CALL_SIZE = 15, 8                                    # um convite: segundos para responder, e os lugares da sala que ele cria
 REGIONS = ('--', 'SA', 'NA', 'EU', 'AF', 'AS', 'OC')
 log = logging.getLogger('salas')
 
@@ -34,7 +37,7 @@ class Session:
         if self.conn.backlog() > 1 << 18:
             self.conn.close()
             return
-        self.conn.write(text.encode('latin-1', 'replace'))             # (a letra do jogo é Latin-1: os acentos aparecem)
+        self.conn.write(emoji.wire(text, self.p.version).encode('latin-1', 'replace'))             # (a letra do jogo é Latin-1: os acentos aparecem)
 
     async def run(self, text):
         p, old = self.p, self.p.session
@@ -75,6 +78,14 @@ class Session:
     def do_p(self, _):
         return 'P\n'
 
+    def do_knows(self, _):
+        """Este jogo sabe lutar com as regras de uma sala (regras.py)."""
+        self.p.knows = True
+        return ''
+
+    def do_balls(self, _):
+        return self.s.spheres.card(self.p.pid)
+
     def do_ms(self, rest):
         """O ping do jogo ate aqui, que ele mesmo mediu (P e a resposta), para a lista do lobby."""
         ms = max(0, min(9999, int(rest)))
@@ -93,7 +104,7 @@ class Session:
         r = b.one('SELECT * FROM ranks WHERE season=? AND player=?', b.season, pid)
         rp = r['rp'] if r and r['placed'] else -1
         k, l, floor, nxt = b.rank(rp) if rp >= 0 else (-1, 0, 0, 0)
-        return 'PROF ' + '|'.join(map(str, self.card(pid, p, r, rp, k, l, floor, nxt))) + '\n' + ''.join(self.hist(pid, m) for m in b.history(pid)) + 'END\n'
+        return 'PROF ' + '|'.join(map(str, self.card(pid, p, r, rp, k, l, floor, nxt) + (b.face(pid), b.shop.look_on(pid, b.face(pid))))) + '\n' + ''.join(self.hist(pid, m) for m in b.history(pid)) + 'END\n'
 
     def card(self, pid, p, r, rp, k, l, floor, nxt):
         b = self.b
@@ -190,7 +201,7 @@ class Session:
         old, new = rest.split('|')
         s, c = self.s, self.s.cfg['contas']
         kept, key = self.b.player(self.p.pid)['pass'], ('conta', self.p.name)
-        if not PASSWORD.match(new) or new.upper() == self.p.name or len(set(new)) < 4:
+        if not PASSWORD.match(new):
             return 'NO WEAK\n'
         if s.tries(key, c['erros_conta']):
             return 'NO SPAM\n'
@@ -286,6 +297,8 @@ class Session:
             o.append('C %s|%s|%d|%s|%d|%d|%d|%s|%d|%d|%d|%d%s\n' % (c['id'], c['cat'], c['preco'], c['nome'], *s.dry(p, c['id']), k['id'], keys.get(k['id'], 0),
                                                               k.get('preco', -1), e['ate'] - self.b.now() if e and e['chave'] == k['id'] else 0,
                                                               way, ''.join('|%d' % n for n in [*(s.own_odds(c) or []), *([s.free_in(p, c), r.get('gratis', 120) * 60] if c.get('gratis') else [])])))
+            if s.fresh(c):
+                o.append('N %s\n' % c['id'])                      # (em destaque)
             all_, got = ''.join(str(x) for _, x in s.prizes(c)), s.got(p, c)
             parts = [(icon[k] + ('*' if len(s.who(k)) == FIGHTERS else ':' + ','.join(map(str, s.who(k)))), len(s.who(k))) for k in c.get('pacotes', [])]
             if c.get('itens'):
@@ -380,18 +393,41 @@ class Session:
     # ---- lobby
     def do_lobbies(self, _):
         o = sorted((l for l in self.s.lobbies.values() if not l.private), key=lambda l: -len(l.members))
-        return 'LOBBIES\n' + ''.join('R %s|%s|%d|%d|%d|%s\n' % (l.code, l.name, len(l.members), l.size, sum(bool(s.match) for s in l.stations), l.region)
+        mine, all_ = self.b.links(self.p.pid, 'F'), self.s.players
+        return 'LOBBIES\n' + ''.join('R %s|%s|%d|%d|%d|%s|%s|%d|%x\n' % (l.code, l.name, len(l.members), l.size, sum(bool(s.match) for s in l.stations), l.region,
+                                                                           all_[l.owner].name if l.owner in all_ else '', len(mine & l.members.keys()), l.rules)
                                      for l in o[:50]) + 'END\n'
 
+    def do_lsee(self, code):
+        l = self.s.lobbies.get(code)
+        return l.preview() if l and (not l.private or l is self.p.lobby) else 'LSEE\nEND\n'
+
+    def do_train(self, on):
+        """Treina enquanto espera: so muda o que os outros leem."""
+        l = self.in_lobby()
+        l.members[self.p.pid].training, l.dirty = on == '1', True
+        return 'OK TRAIN\n'
+
     def do_lmake(self, rest):
-        private, size, name = rest.split('|')
+        private, size, name, *rules = rest.split('|')
+        rules = regras.read(rules[0]) if rules else 0
         if not TITLE.match(name) or not name.strip():
             return 'NO NAME\n'
         if self.p.occupied() or self.s.control.shut('lobbies') or len(self.s.lobbies) >= self.s.cfg['lobby']['total']:
             return 'NO FULL\n'
-        l = Lobby(self.s, name, self.p.pid, private == '1', int(size), self.p.region)
+        l = Lobby(self.s, name, self.p.pid, private == '1', int(size), self.p.region, rules=rules)
+        self.p.knows = self.p.knows or bool(rules)
         log.info('lobby %s (%s) criado por %s', l.code, name, self.p.name)
         l.join(self.p)
+
+    def do_lset(self, rest):
+        """O dono muda quem entra e as regras da sala dele."""
+        l, (private, rules) = self.in_lobby(), rest.split('|')
+        if l.fixed or l.owner != self.p.pid or private not in ('0', '1'):
+            raise ValueError
+        self.p.knows = True
+        l.set(private == '1', regras.read(rules))
+        return 'OK LSET\n'
 
     def do_ljoin(self, code):
         l = self.s.lobbies.get(code)
@@ -412,6 +448,8 @@ class Session:
         return self.s.mail.box(self.p.pid)
 
     def do_take(self, text):
+        if text.strip() == 'ALL':
+            return 'OK TAKE\n' if self.s.mail.claim_all(self.p.pid) else 'NO GONE\n'
         return 'OK TAKE\n' if text.strip().isdigit() and self.s.mail.claim(self.p.pid, int(text)) else 'NO GONE\n'
 
     def do_chat(self, text):
@@ -466,12 +504,65 @@ class Session:
         l.dirty = True
         return 'OK CANC\n'
 
+    # ---- convites: um amigo chama, e o outro tem CALL_S para aceitar ou recusar (quem chamou pode cancelar)
     def do_inv(self, pid):
-        l, o = self.in_lobby(), self.s.players.get(pid)
-        if not o or not o.session or self.p.pid in o.blocked:
+        l, o, now, calls = self.p.lobby, self.s.players.get(pid), time.monotonic(), self.s.calls
+        if not o or o is self.p or not o.session or self.p.pid in o.blocked or pid in self.p.blocked:
             return 'NO GONE\n'
-        o.send('INV %s|%s|%s\n' % (l.code, self.p.name, l.name))
+        if o.occupied() or o.lobby and (o.lobby is l or o.lobby.station_of(o)) or not l and self.p.occupied():
+            return 'NO BUSY\n'
+        if not l and (self.s.control.shut('lobbies') or len(self.s.lobbies) >= self.s.cfg['lobby']['total']):
+            return 'NO FULL\n'
+        for k in [k for k, c in calls.items() if now - c[0] > CALL_S + 3]:
+            del calls[k]
+        c = calls.get((self.p.pid, pid))
+        if c and now - c[0] < (CALL_S if c[1] else 3):            # (cancelar e chamar de novo sem parar)
+            return 'NO SPAM\n'
+        calls[self.p.pid, pid] = (now, True)
+        r = self.b.one('SELECT rp, placed FROM ranks WHERE season=? AND player=?', self.b.season, self.p.pid)
+        rank = self.b.rank(r['rp'])[:2] if r and r['placed'] else (-1, 0)
+        o.send('INV %s|%s|%s|%s|%d|%d|%x|%d|%d|%d|%d|%d\n' % (l.code if l else '-', self.p.name, l.name if l else '-', self.p.pid, len(l.members) if l else 1, l.size if l else CALL_SIZE,
+                                                          l.rules if l else 0, l.private if l else 1, self.b.face(self.p.pid) if self.b.face(self.p.pid) >= 0 else self.b.last_fighter(self.p.pid), *rank, CALL_S))
         return 'OK INV\n'
+
+    def call(self, a, b):
+        """O convite de a para b, que acaba aqui: 1 se ainda valia."""
+        c = self.s.calls.get((a, b))
+        if not c or not c[1]:
+            return False
+        self.s.calls[a, b] = (c[0], False)
+        return time.monotonic() - c[0] < CALL_S + 2                # (o tempo da linha chegar)
+
+    def do_uninv(self, pid):
+        o = self.s.players.get(pid)
+        if self.call(self.p.pid, pid) and o:
+            o.send('INVOFF %s\n' % self.p.pid)
+        return 'OK UNINV\n'
+
+    def do_invno(self, pid):
+        o = self.s.players.get(pid)
+        if self.call(pid, self.p.pid) and o:
+            o.send('INVNO %s|%s\n' % (self.p.pid, self.p.name))
+        return ''
+
+    def do_invyes(self, pid):
+        """Os dois ficam na mesma sala: a de quem chamou, ou uma nova, privada."""
+        o = self.s.players.get(pid)
+        if not self.call(pid, self.p.pid) or not o or not o.session or self.p.occupied() or not o.lobby and o.occupied():
+            return 'INVOFF %s\n' % pid
+        l = o.lobby
+        if not l:
+            if self.s.control.shut('lobbies') or len(self.s.lobbies) >= self.s.cfg['lobby']['total']:
+                return 'INVOFF %s\n' % pid
+            name = ''.join(x for x in 'SALA ' + o.name.upper() if TITLE.match(x))[:15].strip()
+            l = Lobby(self.s, name, o.pid, True, CALL_SIZE, o.region)
+            l.join(o)
+            log.info('lobby %s (%s) criado por um convite de %s', l.code, name, o.name)
+        no = l.join(self.p)
+        if no:
+            return 'INVOFF %s\n' % pid
+        o.send('INVGO %s|%s\n' % (self.p.pid, self.p.name))
+        return 'INVGO %s|%s\n' % (o.pid, o.name)
 
     def do_thrones(self, n):
         """Quem dominou uma estacao."""

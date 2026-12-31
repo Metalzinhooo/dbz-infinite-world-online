@@ -193,6 +193,20 @@ static void leaving_step(uint8_t *m, uint32_t gp) {
 static struct { uint32_t from, to, step; int magic; } s_magic_pk[128];
 static uint32_t s_magic_n, s_magic_shot;
 static int s_magic_side;      /* whose was the last shot drawn, and when */
+/* (who wears Ares: its energy is his, dim, about the iron that is drawn there) */
+static int magic_mine(const uint8_t *m, int side) {
+    const int k = magic_worn(side);
+    if (k != MAGIC_CRIMSON || skin_worn(side) != SKIN_OLYMPUS || !skin_fx()) return k;
+    const int who = m[0x5d7f84u + 2u * (uint32_t)side];
+    return who == 34 ? MAGIC_ARES : who == 20 ? MAGIC_CYCLOPS : who == 35 ? MAGIC_ZEUS : olimpo_epic(who) ? 0 : k;
+}
+/* (the same of what he gives off: Zeus's is the storm's blue; an epic has none but the game's) */
+static int aura_mine(const uint8_t *m, int side) {
+    const int k = aura_worn(side);
+    if (k != AURA_INFERNO || skin_worn(side) != SKIN_OLYMPUS || !skin_fx()) return k;
+    const int who = m[0x5d7f84u + 2u * (uint32_t)side];
+    return who == 35 ? AURA_BLUE : olimpo_epic(who) ? 0 : k;
+}
 static int magic_of(const uint8_t *m, uint32_t gp, uint32_t target, uint32_t node) {
     if (IW_LIKELY(target != 0x1d6250u && target != 0x1d0090u)) return 0;
     const uint32_t w = gw(m, node + 0x30u), who = w ? gw(m, w + (target == 0x1d6250u ? 0x30u : 0xcu)) : 0, all = gw(m, gp - 0x7380u) + 0x800u;
@@ -200,7 +214,8 @@ static int magic_of(const uint8_t *m, uint32_t gp, uint32_t target, uint32_t nod
     if (side < 0) return 0;
     s_magic_shot = g_task_steps;
     s_magic_side = side;
-    return magic_worn(side);
+    if (skin_worn(side) == SKIN_OLYMPUS) { const int beam = target != 0x1d6250u; const uint32_t o = w & (IW_RAM_SIZE - 1u); skin_thrown(side, beam, m + o + (beam ? 0x10u : 0u), m + o + (beam ? 0x20u : 0x10u)); }
+    return magic_mine(m, side);
 }
 static uint32_t s_magic_gp;
 static uint32_t magic_end_of(const uint8_t *m) { return gw(m, s_magic_gp - 30664u) & (IW_RAM_SIZE - 1u); }      /* (the packets' end so far: hle_mesh.c) */
@@ -225,19 +240,46 @@ int magic_at(uint32_t tadr) {
    gathers in a hand and goes with a beam is its fighter's; the flash of a shot and of its hit is nobody's: it goes with
    the shot there was when it began. In a hand their light only (0x80: gs_gles.c leaves what is not added to the picture alone). */
 static int s_aura_turn = -1;
+uint32_t g_zeus_step;      /* when Zeus was last seen in the show of a special (zeus_fx.h) */
+/* whether a thing of nobody's began as Zeus struck, and he alone: its light is his */
+static int zeus_struck(const uint8_t *m, uint32_t gp, uint32_t e) {
+    static struct { uint32_t at, step; int his; } own[64];
+    const int a = magic_worn(0) && magic_mine(m, 0) == MAGIC_ZEUS, b = magic_worn(1) && magic_mine(m, 1) == MAGIC_ZEUS;
+    if (!a && !b) return 0;
+    int k = -1, old = 0;
+    for (int i = 0; i < 64 && k < 0; i++) {
+        if (own[i].at == e && g_task_steps - own[i].step <= 6u) k = i;
+        else if (own[i].step < own[old].step) old = i;
+    }
+    if (k < 0) {
+        const uint32_t all = gw(m, gp - 0x7380u) + 0x800u + 0xcbcu;
+        const int x = (gw(m, all) & 0xffffu) == 0x13u, y = (gw(m, all + 0x20d0u) & 0xffffu) == 0x13u;
+        k = old, own[k].at = e, own[k].his = (a && x && (b || !y)) || (b && y && (a || !x));
+    }
+    own[k].step = g_task_steps;
+    return own[k].his;
+}
 void effect_call(CPU *c, uint8_t *m, GuestFn f) {
     if (IW_UNLIKELY(s_aura_turn >= 0)) {     /* (aura_tasks: each side's in its turn, and nobody's in the first) */
         if (((int16_t)gw(m, (c->r[4].w[0] & (IW_RAM_SIZE - 1u)) + 0x1cu) == 1) == s_aura_turn) f(c, m);
         return;
     }
+    /* (Zeus: the light the picture is lost in as his bolt is made is blue, not green; and all of his supreme, that is nobody's, is his) */
+    const uint32_t e = c->r[4].w[0] & (IW_RAM_SIZE - 1u), gp = c->r[28].w[0], mine = gw(m, e + 0x1cu);
+    const int storm = g_zeus_step && g_task_steps - g_zeus_step <= 40u;
+    if (g_cur_task == 0x1d1250u && ((int16_t)mine == 0 || (int16_t)mine == 1 ? magic_mine(m, (int16_t)mine) == MAGIC_ZEUS : storm)) {
+        magic_mark(m, gp, MAGIC_STORM);
+        f(c, m);
+        magic_mark(m, gp, 0);
+        return;
+    }
     static struct { uint32_t at, step; int magic; } own[64];
-    const uint32_t e = c->r[4].w[0] & (IW_RAM_SIZE - 1u), gp = c->r[28].w[0];
     int magic = 0;
     if ((magic_worn(0) || magic_worn(1)) && (g_cur_task == 0x1bd700u || g_cur_task == 0x1fa7d0u)) {
         const uint32_t w = gw(m, e + 0x1cu);
         const int side = (int16_t)w;
         if (side == 0 || side == 1)
-            magic = magic_worn(side);
+            magic = magic_mine(m, side);
         else {
             int k = -1, old = 0;
             for (int i = 0; i < 64 && k < 0; i++) {
@@ -247,14 +289,17 @@ void effect_call(CPU *c, uint8_t *m, GuestFn f) {
             if (k < 0) {
                 k = old;
                 own[k].at = e;
-                own[k].magic = g_task_steps - s_magic_shot <= 12u ? magic_worn(s_magic_side) : 0;
+                own[k].magic = g_task_steps - s_magic_shot <= 12u ? magic_mine(m, s_magic_side) : 0;
             }
             own[k].step = g_task_steps;
             magic = own[k].magic;
         }
     }
     /* (the kind 2 is the ki itself, in his hands and as it flies, the Masenko: all of it; its smoke, 0x400, is not) */
-    const int whole = g_cur_task == 0x1fa7d0u || gw(m, e + 0x1cu) >> 16 == 2u;
+    if (!magic && ((storm && (int16_t)mine != 0 && (int16_t)mine != 1) || (((int16_t)mine == 0 || (int16_t)mine == 1) && magic_mine(m, (int16_t)mine) == MAGIC_ZEUS))) magic = MAGIC_ZEUS;
+    const int whole = g_cur_task == 0x1fa7d0u || gw(m, e + 0x1cu) >> 16 == 2u || magic == MAGIC_ZEUS;
+    const int light = !magic && (int16_t)mine != 0 && (int16_t)mine != 1 && zeus_struck(m, gp, e);
+    if (light) magic = MAGIC_ZEUS;
     if (magic) magic_mark(m, gp, whole ? magic : magic | 0x80);
     f(c, m);
     if (magic) magic_mark(m, gp, 0);
@@ -267,7 +312,7 @@ static void aura_tasks(CPU *c, uint8_t *m, GuestFn f) {
     for (int side = 0; side < 2; side++) {
         uint8_t *other = m + all + 176u * (uint32_t)!side + 0x4cu;
         const uint8_t was = *other;
-        const int aura = aura_worn(side);
+        const int aura = aura_mine(m, side);
         *other = was | 1;
         s_aura_turn = side;
         if (aura) magic_mark(m, gp, 16 + aura);
@@ -295,8 +340,11 @@ static void online_step(uint8_t *m, uint32_t gp) {
     }
     if (h) {
         float hp[2];
-        static uint32_t limit;
-        if (!limit) { const char *e = getenv("IW_NET_FIGHT_S"); limit = 60u * (uint32_t)(e && atoi(e) > 0 ? atoi(e) : ONE_FIGHT_S); }   /* (tests: short ones) */
+        static uint32_t set;
+        if (!set) { const char *e = getenv("IW_NET_FIGHT_S"); set = 60u * (uint32_t)(e && atoi(e) > 0 ? atoi(e) : ONE_FIGHT_S); }   /* (tests: short ones) */
+        const uint32_t own = np_rules(), limit = nr_get(own, NR_TIME) ? 60u * (uint32_t)nr_secs(own) : set;
+        static const float ki = 7000;                      /* (a room's rule: the bar always full, as cheats.c has it) */
+        if (nr_get(own, NR_KI) && gw(m, base + 0x8b8cu) == 3u) memcpy(m + 0x5306ecu, &ki, 4), memcpy(m + 0x5306ecu + 0x20d0u, &ki, 4);
         memcpy(hp, m + 0x5306e0u, 4), memcpy(hp + 1, m + 0x5306e0u + 0x20d0u, 4);      /* (cheats.c) */
         /* the fight's limit, in steps (0: none; 0x20b800 compares the clock with it): no single fight goes on for ever */
         if ((np_one_fight() || getenv("IW_NET_FIGHT_S")) && gw(m, base + 0x8b8cu) < 4u) memcpy(m + base + 0x7ccu, &limit, 4);
@@ -502,9 +550,12 @@ static int in_fight(const uint8_t *m, uint32_t gp) {
    the logos' task first runs it is not drawn (the screen stays black, as it is between the logos); every load
    after that has it as before. ---- */
 static int s_logos_seen;
+#include "select.h"
 void __real_F_0027b450(CPU *restrict c, uint8_t *restrict m);
 void __wrap_F_0027b450(CPU *restrict c, uint8_t *restrict m) {
-    if (s_logos_seen)
+    /* (select.c: the VS screen is there instead. In a match it goes on behind it: it takes the game's random numbers, and
+       the other game, who watches and the replays have it) */
+    if (s_logos_seen && (!select_loading() || netplay_active()))
         __real_F_0027b450(c, m);
 }
 
@@ -638,7 +689,7 @@ static void start_fast_step(uint32_t target) {
             s_fast_t0 = rt_now_us();
         }
         g_start_fast = fast;
-    } else if (g_start_fast && !np_watching() && (g_task_steps > 20000u || rt_now_us() - s_fast_t0 > 8000000u)) {
+    } else if (g_start_fast && !np_watching() && !select_fast() && (g_task_steps > 20000u || rt_now_us() - s_fast_t0 > 8000000u)) {
         g_start_fast = 0;
         rt_start_mark("no logo after 8 s: the fast steps end");
     }
@@ -1157,7 +1208,7 @@ void task_call(CPU *c, uint8_t *m, uint32_t target, GuestFn f) {
     }
 #endif
     if (IW_UNLIKELY(target == 0x1d3930u) && (aura_worn(0) || aura_worn(1))) { aura_tasks(c, m, f); return; }
-    const int magic = magic_of(m, c->r[28].w[0], target, node);
+    const int magic = target == 0x1f91f0u && g_zeus_step && g_task_steps - g_zeus_step <= 40u ? MAGIC_ZEUS : magic_of(m, c->r[28].w[0], target, node);
     if (IW_UNLIKELY(magic)) magic_mark(m, c->r[28].w[0], magic);
     if (!s_timing) {
         f(c, m);

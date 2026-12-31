@@ -68,12 +68,23 @@ class Mail:
                     self.tell(p, 'RESGATE NA CAIXA DE PRESENTES.')
             self.b.run('UPDATE mails SET read=? WHERE id=?', self.b.now(), m['id'])
 
+    def figure(self, m):
+        """O presente como o jogo o desenha: Z (moedas), o id da chave ou o icone do item | quantos | de que lutador | raridade"""
+        if m['coins']:
+            return 'Z|%d||0' % m['coins']
+        item, _, n = m['item'].partition('*')
+        if self.b.shop.key(item):
+            return '%s|%d||0' % (item, int(n or 1))
+        pack, _, chr = item.partition(':')
+        i = next((i for i in self.b.cfg['loja']['itens'] if i['id'] == pack), None)
+        return '%s|1|%s|%d' % (i.get('icone', ''), chr, i.get('raridade', 0)) if i else '|1||0'
+
     def box(self, pid):
-        """A caixa de presentes e mensagens do jogo: "M|id|estado|presente" e o texto em pedacos "T|...". """
-        out = []
+        """A caixa de presentes e mensagens do jogo: "M|id|estado|presente|figura|quantos|lutador|raridade|ha quantos segundos" e o texto em pedacos "T|...". """
+        out, now = [], self.b.now()
         for m in self.b.all('SELECT * FROM mails WHERE player=? AND mine=1 ORDER BY (claimed=0 AND (coins>0 OR item<>\'\')) DESC, id DESC LIMIT 30', pid):
             gift = m['coins'] or m['item']
-            out.append('M|%d|%d|%s' % (m['id'], (2 if m['claimed'] else 1) if gift else 2 if m['gift'] else 0, m['gift'][:60]))
+            out.append('M|%d|%d|%s|%s|%d' % (m['id'], (2 if m['claimed'] else 1) if gift else 2 if m['gift'] else 0, m['gift'][:60], self.figure(m), max(0, now - m['at'])))
             out += ['T|' + m['text'][i:i + 90] for i in range(0, len(m['text']), 90)]
         return 'BOX\n' + ''.join(l + '\n' for l in out[:195]) + 'END\n'
 
@@ -86,11 +97,16 @@ class Mail:
             self.b.run('UPDATE mails SET claimed=1, read=? WHERE id=?', self.b.now(), mid)
             if m['coins']:
                 self.b.shop.give(pid, m['coins'], 'ADMIN', 'caixa:%d' % mid)
-            elif self.b.shop.key(m['item']):
-                self.b.shop.give_key(pid, m['item'], 'ADMIN', 'caixa:%d' % mid)
-            elif not self.b.shop.has(pid, m['item']):
-                self.b.run('INSERT INTO owned VALUES(?,?,?)', pid, m['item'], self.b.now())
+            else:
+                item, _, n = m['item'].partition('*')              # (CHAVE*3: varias da mesma)
+                if self.b.shop.key(item):
+                    self.b.shop.give_key(pid, item, 'ADMIN', 'caixa:%d' % mid, int(n or 1))
+                elif not self.b.shop.has(pid, item):
+                    self.b.run('INSERT INTO owned VALUES(?,?,?)', pid, item, self.b.now())
         return True
+
+    def claim_all(self, pid):
+        return sum([self.claim(pid, m['id']) for m in self.b.all("SELECT id FROM mails WHERE player=? AND mine=1 AND claimed=0 AND (coins>0 OR item<>'')", pid)])
 
     def wants(self, text):
         """A mensagem do chat e para o dono? -> o que ela diz, ou None"""
@@ -98,6 +114,8 @@ class Mail:
         return rest.strip() if word.upper().rstrip(':') == WORD and self.open() else None
 
     def receive(self, p, text):
+        if self.s.panel.vote(p, text):
+            return
         if not text:
             self.tell(p, 'ESCREVA %s E A SUA MENSAGEM.' % WORD)
         elif self.b.one('SELECT COUNT(*) FROM mails WHERE player=? AND mine=0 AND at>?', p.pid, self.b.now() - DAY)[0] >= PER_DAY:

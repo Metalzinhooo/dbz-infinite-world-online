@@ -681,7 +681,7 @@ PROTO = 6                    # NP_VERSION em runtime/netplay.c: o jogo e o servi
 KIT = os.path.join(LAUNCH, 'Conversor', 'kit')     # o pacote do PC vem sem kit/android; o do Android, sem kit/win
 FAZ_APK = os.path.isfile(os.path.join(KIT, 'android', 'infinite-world.apk'))
 SO_APK = FAZ_APK and not os.path.isdir(os.path.join(KIT, 'win'))
-VERSION = '1.9.3'          # a desta cópia (GAME_VERSION em thor/netplay.h é a mesma); as publicadas são as tags do GitHub
+VERSION = '2.0'            # a desta cópia (GAME_VERSION em thor/netplay.h é a mesma); as publicadas são as tags do GitHub
 REPO = 'Metalzinhooo/dbz-infinite-world-online'
 REGIONS = (('', '—'), ('SA', 'SA'), ('NA', 'NA'), ('EU', 'EU'), ('AF', 'AF'), ('AS', 'AS'), ('OC', 'OC'))
 
@@ -1403,10 +1403,10 @@ class App:
         h = H - 24 - y
         self.card(X0, y, CW, h)
         self.txt(x, y + 16, 'CONTROLES DO TECLADO', 'tag', CYAN)
-        self.txt(X1 - 24, y + 15, 'Para mudar: F1 no jogo, aba Controles.', 's', DIM, 'ne')
+        self.txt(X1 - 24, y + 15, 'Para mudar: Opções no jogo, aba Controles.', 's', DIM, 'ne')
         keys = (('Setas', 'Direcional'), ('W A S D', 'Analógico'), ('F11', 'Tela cheia'),
                 ('J', 'Quadrado'), ('K', 'X'), ('I', 'Triângulo'), ('L', 'Círculo'), ('Q  E', 'L1, R1'), ('U  O', 'L2, R2'),
-                ('Enter', 'START'), ('Backspace', 'SELECT'), ('F1', 'Configurações'))
+                ('Enter', 'START'), ('Backspace', 'SELECT'))
         cols = 4
         cw, rh = (CW - 48) / cols, (h - 54) / 3
         for i, (key, what) in enumerate(keys):

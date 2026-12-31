@@ -179,6 +179,11 @@ static void whiskers(float l) {          /* a beard as white as the fur */
 /* his hair with a hat on: what stood up over the brim comes out under it, combed down and back, as long as it was; the face stays free */
 static V3 in_hat(int hat, V3 p) {
     const V3 c = {0, .95f, -.10f}, e = sub(p, c);
+    if (hat == 3) { const float far = sqrtf(dot(e, e)); return far > 1.05f ? add(c, mul(e, 1.05f / far)) : p; }     /* (a closed helm: none of it out) */
+    if (hat == 5 && ((p.y < .25f && fabsf(p.x) > .66f) || (p.y < .05f && fabsf(p.x) > .50f) || p.y < -.60f)) return (V3){p.x * .3f, .1f, -.3f};      /* (serpents for hair: no lock of hers down her cheeks) */
+    if (hat == 9) return p.y < 1.5f && fabsf(p.x) > 2.10f ? (V3){p.x < 0 ? -2.2f : 2.2f, -2.2f, -.1f} : p;      /* (Frieza: his shoulders' domes go under the robe) */
+    if (hat == 6) return p.y > 2.28f || (p.y > 1.15f && fabsf(p.x) > 1.20f) ? (V3){p.x < 0 ? -.9f : .9f, 1.2f, .3f} : p;      /* (her own helm, without its aerials) */
+    if (hat >= 4) { const float far = sqrtf(dot(e, e)), up = smooth(.80f, 1.20f, p.y), back = hat == 5 ? smooth(.80f, .50f, p.z) : smooth(.20f, -.20f, p.z), side = smooth(1.12f, 1.45f, fabsf(p.x)), w0 = up > back ? up : back, w = w0 > side ? w0 : side; return far > 1.05f ? add(c, mul(e, 1 + (1.05f / far - 1) * w)) : p; }      /* (one open ahead: his face is left as it is) */
     if (hat == 1) {
         const float flat = sqrtf(e.x * e.x + e.z * e.z), far = sqrtf(dot(e, e));
         if (p.y <= 1.22f) return p;

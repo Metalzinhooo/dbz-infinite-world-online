@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "online_text.h"
+#include "emoji.h"
 
 /* A letter: its width, then strokes on a grid where the capitals go from y 0 to 20 and small letters start at 6.
    Mx,y: the pen down there; Lx,y: a line to there; Acx,cy,rx,ry,a,b: an arc from angle a to b (degrees, clockwise,
@@ -113,12 +114,16 @@ static const Style k_style[OT_STYLES] = {
     [OT_SMALL] = {1.6f, 11.0f, 1.8f, 2.0f, 0.84f, 2.2f, 13.5f, 0, 1, 0, 40},
     [OT_TINY] = {0.98f, 9.4f, 1.5f, 0, 0.80f, 1.6f, 6.5f, 0, 0, 0, 24},
     [OT_KAME] = {2.05f, 12.9f, 2.4f, 0, 0.96f, 2.6f, 12.0f, 0, 1, 0, 40},
+    [OT_PAUSE] = {2.05f, 12.9f, 2.0f, 2.3f, 0.96f, 2.4f, 12.0f, 0, 1, 0, 40},
+    [OT_PAUSE_DIM] = {2.05f, 12.9f, 2.0f, 2.3f, 0.96f, 2.4f, 12.0f, 0, 1, 0, 40},
 };
 
 /* the palette: 0 clear; 1.. the gradient (GRADS steps) over black (LEVELS amounts); then black; black over the halo;
    the halo over the shadow; the shadow; black over nothing */
 enum { GRADS = 24, LEVELS = 6, P_FILL = 1, P_BLACK = P_FILL + GRADS * LEVELS, P_LINE = P_BLACK + 1, LINES = 8,
-       P_HALO = P_LINE + LINES, HALOS = 8, SHADES = 6, P_EDGE = P_HALO + HALOS * SHADES, EDGES = 12 };
+       P_HALO = P_LINE + LINES, HALOS = 8, SHADES = 6, P_EDGE = P_HALO + HALOS * SHADES, EDGES = 12,
+       P_EMOJI = P_EDGE + EDGES };       /* (then the emojis' colours but the clear one) */
+_Static_assert(P_EMOJI + sizeof k_emoji_pal / sizeof *k_emoji_pal - 1 <= 256, "the palette is full");
 #define HALO_A 0.74f
 #define SHADE_A 0.36f
 
@@ -132,7 +137,7 @@ void online_text_palette(uint8_t pal[1024], int style) {
         for (int l = 0; l < LEVELS; l++) {
             float t = (float)g / (GRADS - 1), k = (float)(l + 1) / LEVELS;
             if (style == OT_KAME) put(pal + 4 * (P_FILL + g * LEVELS + l), k * (196 - 150 * t), k * (250 - 92 * t), k * 255, 1);   /* (pale cyan to blue) */
-            else if (style == OT_TINY) put(pal + 4 * (P_FILL + g * LEVELS + l), k * (255 - 40 * t), k * (255 - 22 * t), k * 255, 1);
+            else if (style == OT_TINY || style == OT_PAUSE) put(pal + 4 * (P_FILL + g * LEVELS + l), k * (255 - 18 * t), k * (255 - 12 * t), k * (255 - 4 * t), 1);
             else put(pal + 4 * (P_FILL + g * LEVELS + l), k * (255 - 8 * t), k * (145 - 133 * t), k * (134 - 102 * t), 1);
         }
     const float ink[3] = {style == OT_KAME ? 8.0f : 0, style == OT_KAME ? 24.0f : 0, style == OT_KAME ? 64.0f : 0};   /* (the outline: navy, or black) */
@@ -146,6 +151,8 @@ void online_text_palette(uint8_t pal[1024], int style) {
             float w = HALO_A * h / (HALOS - 1), d = SHADE_A * s / (SHADES - 1), a = w + d * (1 - w), v = a > 0 ? 255 * w / a : 0;
             put(pal + 4 * (P_HALO + h * SHADES + s), v, v, v, a);
         }
+    for (unsigned i = 1; i < sizeof k_emoji_pal / sizeof *k_emoji_pal; i++)
+        put(pal + 4 * (P_EMOJI + i - 1), k_emoji_pal[i][0], k_emoji_pal[i][1], k_emoji_pal[i][2], k_emoji_pal[i][3] / 255.0f);
     for (int l = 0; l < EDGES; l++) put(pal + 4 * (P_EDGE + l), ink[0], ink[1], ink[2], (float)(l + 1) / (EDGES + 1));
 }
 
@@ -215,9 +222,14 @@ static void strokes(Segs *o, const Glyph *g, float x, float y, float sx, float s
     }
 }
 
+/* an emoji: a letter as wide as its picture, dot for dot (twice that in the title's size) */
+static int emoji_of(char ch) { int i = (uint8_t)ch - EMOJI_FIRST; return i >= 0 && i < EMOJI_COUNT ? i : -1; }
+static int emoji_size(const Style *st) { return st->cap >= 20 ? 2 * EMOJI_N : EMOJI_N; }
+
 static float line_width(const char *s, size_t n, const Style *st, float narrow) {
     float w = 0, u = st->cap / 20.0f * narrow;
-    for (size_t i = 0; i < n; i++) w += glyph(s[i])->w * u + (s[i] == ' ' ? 0 : 2 * st->pen) + (i + 1 < n ? st->gap : 0);
+    for (size_t i = 0; i < n; i++)
+        w += (emoji_of(s[i]) >= 0 ? (float)emoji_size(st) : glyph(s[i])->w * u + (s[i] == ' ' ? 0 : 2 * st->pen)) + (i + 1 < n ? st->gap : 0);
     return w;
 }
 
@@ -264,6 +276,8 @@ static float *distances(const Segs *o, int w, int h, float far) {
 int online_text_draw(const char *s, int style, uint8_t *px, int w, int h) {
     const Style *st = &k_style[style];
     Segs o = {0};
+    struct { int x, y, w, i; } em[64];
+    int ems = 0;
     float mg = margin(st), want = (float)online_text_width(s, style), squeeze = 1;
     if (want > w) squeeze = (w - 2 * mg) / (want - 2 * mg);   /* (the whole line closed up, pen and gaps as they are drawn below) */
     float block = want > w ? (float)w : want, y = st->top + st->pen;
@@ -272,6 +286,16 @@ int online_text_draw(const char *s, int style, uint8_t *px, int w, int h) {
         float x = mg, u = st->cap / 20.0f;
         if (strchr(s, '\n')) x += (block - 2 * mg - line_width(p, n, st, st->narrow) * squeeze) / 2;
         for (size_t i = 0; i < n; i++) {
+            const int e = emoji_of(p[i]);
+            if (e >= 0) {
+                const float wide = (float)emoji_size(st) * squeeze;
+                if (ems < 64) {
+                    em[ems].x = (int)(x + 0.5f), em[ems].y = (int)(y + (st->cap - (float)emoji_size(st)) / 2 + 0.5f);
+                    em[ems].w = (int)(wide + 0.5f), em[ems++].i = e;
+                }
+                x += wide + st->gap * squeeze;
+                continue;
+            }
             const Glyph *g = glyph(p[i]);
             float pen = p[i] == ' ' ? 0 : st->pen;
             float adv = (g->w * u * st->narrow + 2 * pen + st->gap) * squeeze;
@@ -320,5 +344,11 @@ int online_text_draw(const char *s, int style, uint8_t *px, int w, int h) {
             }
         }
     free(dist);
+    for (int k = 0; k < ems; k++)
+        for (int j = 0, size = emoji_size(st); j < size; j++)
+            for (int i = 0; i < em[k].w; i++) {
+                int c = k_emoji[em[k].i][j * EMOJI_N / size * EMOJI_N + i * EMOJI_N / em[k].w], xx = em[k].x + i, yy = em[k].y + j;
+                if (c && xx >= 0 && xx < w && yy >= 0 && yy < h) px[yy * w + xx] = (uint8_t)(P_EMOJI + c - 1);
+            }
     return (int)block;
 }

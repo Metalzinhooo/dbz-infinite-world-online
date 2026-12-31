@@ -58,7 +58,8 @@ static void win_draw(int ms) {
     const float shake = open || ms < WIN_LANDS + 200 ? 0 : 7 * clamp01((float)(ms - WIN_LANDS - 200) / (WIN_OPENS - WIN_LANDS - 200)), pop = open ? 12 * clamp01(1 - (float)run / 220) : 0;
     const int w = 384 + (int)(20 * hit + pop), h = 360 - (int)(22 * hit - pop), up = (int)(250 * (1 - in) * (1 - in));
     glow_at((float)cx, (float)floor_ - 10, 190 * (.5f + .5f * in), 24, RGB(0, 0, 0), 170);
-    const Img *m = chest_img(9, open, 0);
+    const Img *m = lid_img(9, lid_swing(run));
+    if (open) sparkles((float)cx, (float)floor_ - 150, col, run);
     if (m) {
         const int x = cx - w / 2 + (int)(sinf((float)ms * .06f) * shake), y = floor_ - h + 26 - up - (int)(fabsf(sinf((float)ms * .024f)) * shake);
         const int cut = WIN_Y + 74 - y;                         /* (it comes from behind the title) */
@@ -90,6 +91,16 @@ static int win_tick(void) {
     }
     if (ms >= WIN_ENDS || np_in_fight()) { s_win.at = 0; return -1; }
     if (now - s_win.drawn < 16) return 0;
+    static uint32_t of; static int heard;                       /* it lands, opens, the coins, the sum */
+    if (!s_win.drawn || of > now) heard = 0;
+    of = now;
+#define CUE(t) (heard < (t) && ms >= (t))
+    if (CUE(WIN_LANDS)) sfx_play(SFX_LAND);
+    if (CUE(WIN_OPENS)) sfx_play(SFX_OPEN);
+    if (ms > WIN_OPENS + 120 && ms < WIN_OPENS + WIN_COUNTS && heard / 95 != ms / 95) sfx_play_at(SFX_COIN, .55f);
+    if (CUE(WIN_OPENS + WIN_COUNTS)) sfx_play(s_win.rarity > 1 ? SFX_RARE : SFX_PRIZE);
+#undef CUE
+    heard = ms;
     s_win.drawn = now;
     win_draw(ms);
     return 1;

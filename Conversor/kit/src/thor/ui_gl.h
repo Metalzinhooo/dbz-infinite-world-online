@@ -1,5 +1,7 @@
 /* The port's screen (ui.h) over the picture, for the apps: in a GL context of its own, so that the game's is not upset. */
 #include "ui.h"
+#include "config.h"
+#include "upscale.h"
 static GLuint ui_gl_shader(GLuint p, GLenum kind, const char *src) {
     GLuint s = glCreateShader(kind);
     glShaderSource(s, 1, &src, NULL);
@@ -9,9 +11,18 @@ static GLuint ui_gl_shader(GLuint p, GLenum kind, const char *src) {
 }
 static volatile int s_ui_fresh;
 static void ui_gl_draw(int w, int h) {
-    static GLuint prog, tex;
+    static GLuint prog, fine, tex;
     static const float quad[] = {0, 0, 1, 0, 0, 1, 1, 1};
     if (!prog) {
+        GLint ok = 0;                                     /* (on a bigger window: its lines kept, upscale.h) */
+        fine = glCreateProgram();
+        ui_gl_shader(fine, GL_VERTEX_SHADER, "attribute vec2 p; varying vec2 v_uv; void main() { v_uv = vec2(p.x, 1.0 - p.y); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }");
+        ui_gl_shader(fine, GL_FRAGMENT_SHADER, k_upscale_fs);
+        glBindAttribLocation(fine, 0, "p");
+        glLinkProgram(fine);
+        glGetProgramiv(fine, GL_LINK_STATUS, &ok);
+        if (!ok) fine = 0;
+        else glUseProgram(fine), glUniform2f(glGetUniformLocation(fine, "u_size"), UI_W, UI_H);
         prog = glCreateProgram();
         ui_gl_shader(prog, GL_VERTEX_SHADER, "attribute vec2 p; varying vec2 t; void main() { t = vec2(p.x, 1.0 - p.y); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }");
         ui_gl_shader(prog, GL_FRAGMENT_SHADER, "precision mediump float; varying vec2 t; uniform sampler2D s; void main() { gl_FragColor = texture2D(s, t); }");
@@ -24,14 +35,16 @@ static void ui_gl_draw(int w, int h) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         s_ui_fresh = 1;
     }
-    glUseProgram(prog);
+    glUseProgram(fine && w > UI_W && g_cfg[CF_SHARP] ? fine : prog);
     glViewport(0, 0, w, h);
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
     glBindTexture(GL_TEXTURE_2D, tex);
     if (s_ui_fresh) {
         s_ui_fresh = 0;
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, UI_W, UI_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, ui_pixels());
+        static int made;                                  /* (its place is made once) */
+        if (!made) made = 1, glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, UI_W, UI_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, ui_pixels());
+        else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, UI_W, UI_H, GL_RGBA, GL_UNSIGNED_BYTE, ui_pixels());
         ui_pixels_done();
     }
     glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -39,7 +52,7 @@ static void ui_gl_draw(int w, int h) {
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)
 /* The same in the game's own context, everything it touches put back: a phone's tiled GPU (Mali) loses the picture drawn
    so far when the window goes to another context, and all under the port's screen was black. */
 static void ui_gl_over(int w, int h) {

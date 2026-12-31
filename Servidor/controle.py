@@ -57,6 +57,9 @@ KNOBS = [
         ('lobby.desafio_s', 'Desafio vale por', 10, 120, 'segundos', '')]),
     ('Ranqueadas e temporada', [
         ('temporada.dias', 'Duração das próximas', 7, 365, 'dias', 'A atual só muda na tela Temporada.'),
+        ('rating.revanche_mais', 'Ganho a mais na revanche', 0, 200, '%', 'Para quem vence a revanche. Quem perde não perde mais por isso.'),
+        ('rating.sequencia_max', 'Bônus máximo por sequência', 0, 100, 'RP', 'Cresce de 2 em 2 a partir da terceira vitória seguida.'),
+        ('rating.iniciante_alivio', 'Alívio para iniciantes', 0, 100, '%', 'Quanto a derrota pesa menos até Guerreiro Z.'),
         ('integridade.abandono_rp', 'Perde ao abandonar', 0, 200, 'RP', ''),
         ('integridade.disputa_rp', 'Perde por resultado falso', 0, 200, 'RP', ''),
         ('integridade.par_dia_max', 'Ranqueadas com o mesmo rival', 1, 100, 'por dia', ''),
@@ -219,6 +222,9 @@ class Control:
         v, p = self.get('items', {}).get(i['id'], {}).get('price', i['preco']), self.promo()
         if p and (not p['cat'] or p['cat'] == i['cat']):
             v = max(0, round(v * (100 - p['off']) / 1000) * 10) if v >= 100 else v * (100 - p['off']) // 100
+        d = self.get('dayitem')                                   # (a oferta do dia, por cima da promocao)
+        if d and d['item'] == i['id'] and d['day'] == self.b.shop.today():
+            v = round(v * (100 - d['off']) / 1000) * 10
         return v
 
     def hidden(self, i):

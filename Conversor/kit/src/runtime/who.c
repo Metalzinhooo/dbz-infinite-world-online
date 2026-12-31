@@ -183,7 +183,7 @@ void __wrap_F_002c2ac0(CPU *restrict c, uint8_t *restrict m) {
         } else if (s.row < 2 + s.make) field_begin(s.row);
         else if (s.row == 3 + s.make) s.form = 0, s.row = s.make, s.say[0] = 0, wipe(), snd = SND_BACK;
         else if (!s.f[0][0]) say(tr("What's your name?")), s.row = 0, snd = SND_NO;
-        else if (strlen(s.f[1]) < (s.make ? 8u : 1u)) say(tr("The password needs 8 characters or more.")), s.row = 1, snd = SND_NO;
+        else if (strlen(s.f[1]) < (s.make ? 4u : 1u)) say(tr("The password needs 4 characters or more.")), s.row = 1, snd = SND_NO;
         else if (s.make && strcmp(s.f[1], s.f[2])) say(tr("The two passwords are not the same.")), s.f[2][0] = 0, s.row = 2, snd = SND_NO;
         else ses_enter(s.make, s.f[0], s.f[1]), s.busy = 1;
     }

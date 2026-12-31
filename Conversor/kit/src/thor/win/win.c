@@ -45,3 +45,40 @@ void thor_view_fit(void *view, void *layer, int w, int h) {
 }
 void thor_win_start(void) { timeBeginPeriod(1); }
 int thor_win_chdir(const wchar_t *dir) { return SetCurrentDirectoryW(dir); }
+
+/* A crash (the game closing by itself): where, noted in crash.txt beside log.txt, which the next start writes over.
+   Added to, never written over; kernel32 only, the log's lock and the C library maybe the ones broken. */
+static char s_crash_path[600];
+static LONG WINAPI crash_note(EXCEPTION_POINTERS *x) {
+    const EXCEPTION_RECORD *e = x->ExceptionRecord;
+    const uintptr_t at = (uintptr_t)e->ExceptionAddress, base = (uintptr_t)GetModuleHandleA(NULL);
+    HMODULE mod = NULL;
+    char name[MAX_PATH] = "?", b[700];
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)at, &mod))
+        GetModuleFileNameA(mod, name, sizeof name);
+    const char *tail = strrchr(name, '\\');
+    int n = wsprintfA(b, "%04d-%02d-%02d %02d:%02d:%02d crash %08lx in %s+%08lx, thread %lu", t.wYear, t.wMonth, t.wDay,
+                      t.wHour, t.wMinute, t.wSecond, e->ExceptionCode, tail ? tail + 1 : name,
+                      (unsigned long)(at - (mod ? (uintptr_t)mod : base)), GetCurrentThreadId());
+    if (e->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && e->NumberParameters >= 2) {
+        const uintptr_t a = (uintptr_t)e->ExceptionInformation[1], ram = (uintptr_t)g_ram;
+        n += wsprintfA(b + n, ", %s address %08lx%08lx", e->ExceptionInformation[0] ? "writing" : "reading",
+                       (unsigned long)((uint64_t)a >> 32), (unsigned long)a);
+        if (ram && a >= ram && a - ram < IW_RAM_SIZE)
+            n += wsprintfA(b + n, " (game memory %08lx)", (unsigned long)(a - ram));
+    }
+    b[n++] = '\r', b[n++] = '\n';
+    HANDLE f = CreateFileA(s_crash_path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        DWORD done;
+        WriteFile(f, b, (DWORD)n, &done, NULL);
+        CloseHandle(f);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;   /* (Windows' own report as before) */
+}
+void thor_crash_note_install(const char *dir) {
+    snprintf(s_crash_path, sizeof s_crash_path, "%s/crash.txt", dir);
+    SetUnhandledExceptionFilter(crash_note);
+}

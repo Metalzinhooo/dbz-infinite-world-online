@@ -2,7 +2,7 @@
    told from his last poses. The game has a number for each animation of a blow (0x200 and on, some hundred and sixty): it
    chooses the shape, how many, how wide, which way it turns, so each has one of its own. Only drawn: the fight knows nothing of it. */
 enum { WAY = 15, SHAPES = 8, FINE_ = 2 * WAY - 1 };
-typedef struct { V3 at[FINE_], in[FINE_]; int n; float power, age; int act; } Blow;
+typedef struct { V3 at[FINE_], in[FINE_]; int n; float power, age; int act, limb; } Blow;
 static void blow_strip(const V3 *p, const V3 *q, int nv, int color, float u, float v, Emit emit) {
     static uint32_t b[4 + 4 + 12 * PER + 4] __attribute__((aligned(64)));
     if (nv < 3 || nv > PER) return;
@@ -87,7 +87,11 @@ static int way_back(V3 at[4][WAY], V3 in[4][WAY], int act[WAY]) {
 static V3 through(V3 a, V3 b, V3 c, V3 d) {                 /* half way from b to c */
     return sub(mul(add(b, c), .5625f), mul(add(a, d), .0625f));
 }
+#include "olimpo_fx.h"
 static void blow_drawn(int pack, const Blow *w, int glow, Emit emit) {
+    if ((s_at.chr == CHR_HERCULE || s_at.chr == 34 || s_at.chr == 20 || s_at.chr == 35) && pack == PACK_TOP) { if (skin_fx()) minotaur_blow(w, glow, emit); return; }
+    if (pack == PACK_TOP && olimpo_epic(s_at.chr)) return;      /* (an epic has none) */
+    if (!skin_fx()) return;
     const uint32_t id = ((uint32_t)w->act * 2654435761u) >> 8;
     const int shape = (w->act + (w->act >> 3) * 3) % SHAPES, many = 2 + (int)(id % 3), swap = id >> 4 & 1;
     const int c1 = swap ? SK_LIGHT2 : SK_LIGHT1, c2 = swap ? SK_LIGHT1 : SK_TRIM, sides = pack == PACK_CYBER ? 4 : pack == PACK_NATAL ? 5 : 7;
@@ -102,6 +106,10 @@ static void blow_drawn(int pack, const Blow *w, int glow, Emit emit) {
         for (int i = 0; i < n; i++) { const float q = (float)i / (float)(n - 1); c[i] = w->at[i], r[i] = big * P * 1.05f * (1 - q) * (1 - .25f * q); }
         blow_tube(c, r, n, 7, c1, emit);
         return;
+    }
+    for (int i = 2; i < n; i += 3) {                        /* a few small ones left along the way, smaller and smaller */
+        const float q = (float)i / (float)(n - 1), g = (float)i * 2.4f + now * 5;
+        mote(pack, add(w->at[i], mul(add(mul(a, cosf(g)), mul(b, sinf(g))), big * P * (.45f + .5f * q))), dir, big * P * .34f * (1 - q), g, SK_LIGHT2, emit);
     }
     switch (shape) {
     case 0:                                                 /* a comet */
@@ -183,6 +191,17 @@ static void blow_drawn(int pack, const Blow *w, int glow, Emit emit) {
 /* the blow under way in the pose at hand; 0: none */
 static int blow_of(Blow *w) {
     V3 at[4][WAY], in[4][WAY];
+#ifdef PREVIEW_TEST
+    if (getenv("IW_FAKE")) {                                 /* (a blow made up, to look at its effects) */
+        const int limb = atoi(getenv("IW_FAKE")), j = limb > 1 ? J_ANKLE + (limb - 2) * SIDE : J_WRIST + limb * SIDE;
+        const V3 t = s_at.joint[j].o;
+        const float p = getenv("IW_P") ? (float)atof(getenv("IW_P")) : .7f, go = limb > 1 ? 0 : 3.0f * smooth(0, .6f, p);
+        w->n = 11, w->limb = limb, w->act = 0x210, w->age = p, w->power = smooth(0, .22f, p) * (1 - smooth(.8f, 1, p));
+        if (w->power < .05f) return 0;
+        for (int i = 0; i < w->n; i++) { const float q = (float)i / 10; w->at[i] = add(add(t, (V3){0, 0, go}), (V3){q * q * 3.2f * (limb & 1 ? -1.f : 1.f), q * 1.1f, -7.0f * q}), w->in[i] = add(w->at[i], (V3){0, 1.4f, -1}); }
+        return 1;
+    }
+#endif
     int act[WAY], n, best = -1, since = 0;
     if (s_at.act < 0x200 || s_at.act > 0x2ff || !s_from) return 0;
     n = way_back(at, in, act);
@@ -213,7 +232,7 @@ static int blow_of(Blow *w) {
             w->at[w->n] = through(at[best][a], at[best][i], at[best][i + 1], at[best][d]), w->in[w->n++] = through(in[best][a], in[best][i], in[best][i + 1], in[best][d]);
         }
     }
-    w->act = s_at.act, w->age = (float)since / 7;
+    w->act = s_at.act, w->age = (float)since / 7, w->limb = best;
     { static int said; if (getenv("IW_BLOWS") && said != w->act) said = w->act, fprintf(stderr, "blow %x shape %d limb %d far %.2f\n", w->act, (w->act + (w->act >> 3) * 3) % SHAPES, best, far_); }
     w->power = smooth(.9f, 4.2f, far_) * smooth(0, 3, (float)since);
     return w->power > .12f;

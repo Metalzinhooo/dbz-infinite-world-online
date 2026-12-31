@@ -96,7 +96,7 @@ static void bag(void) {
     s_tab = tabs(t, 5, s_tab < 5 ? s_tab : 0, X0, X1 - X0 - 280);
     if (was != s_tab) was = s_tab, s_bag_page = s_bag_at = 0;
     purse(b->serial ? ses_int(b->head, 0) : 0);
-    foot(T(s_things > BAG_PAGE ? "L1 / R1: tabs      Cross / click: choose" : "L1 / R1: tabs      Cross / click: choose      Triangle / Esc: close"));
+    foot(s_things > BAG_PAGE ? 0 : FOOT_CLOSE);
     if (button(30, X1 - 170, 626, 170, 42, T("Close"), 0, 1)) { ui_close(); return; }
     if (!reachable(b)) return;
     bag_equipped(b);
@@ -122,6 +122,7 @@ static void bag(void) {
         if (i >= s_things) { box(x, y, 134, 154, 9, RGB(24, 30, 46), RGB(16, 20, 32), 200, RGB(46, 58, 82), 1.2f); continue; }
         const Thing *q = &s_bag[i];
         const int r = hot(100 + n, x, y, 134, 154, 0);
+        if (r & W_FOCUS && s_mx_x < 0) s_bag_at = i;          /* (with the arrows, what has the focus is the one shown) */
         prize_card(&q->p, x, y, 134, 154, (r & W_FOCUS) != 0, 0);
         if (i == s_bag_at) box(x - 1, y - 1, 136, 156, 10, 0, 0, 0, C_WHITE, 2);
         if (q->many > 1) box(x + 88, y + 6, 40, 24, 8, C_INK, C_INK, 220, k_rare_c[q->p.rarity], 1.5f), text((float)(x + 108), (float)(y + 18), fmt("x%d", q->many), 14, C_WHITE, MID, 38);
@@ -171,7 +172,7 @@ static int bag_mouse(float x, float y, int hit) {
     s_bg.over = 0;
     if (g_cfg[CF_MOUSE] && ui_bag_on() && x >= BG_X - 8 && x < BG_X + BG_S + 8) s_bg.over = y >= BG_Y - 8 && y < BG_Y + BG_S + 8 ? 1 : y >= BG_Y - BG_S - 20 && y < BG_Y - 8 ? 2 : 0;
     if (!s_bg.over) return 0;
-    if (hit) { const int to = s_bg.over == 2 ? UI_MAIL : UI_BAG; s_bg.over = 0, ui_open(to, 0, 1); }
+    if (hit) { const int to = s_bg.over == 2 ? UI_MAIL : UI_BAG; s_bg.over = 0, sfx_play(SFX_OK), ui_open(to, 0, 1); }
     return 1;
 }
 static float bag_round(float x, float y, float w, float h, float r) {      /* how far out of a round box about 0, 0; below 0: in it */
@@ -227,40 +228,120 @@ static void box_button(int on, int gifts) {
         text((float)(x - 14 - w / 2), y + BG_S / 2.f, say, 18, C_WHITE, MID, 0);
     }
 }
+/* what came with a letter, as the server says it: "M|id|state|gift|picture|how many|whose|rarity|how long ago"; 0: only words, or
+   a server from before the pictures */
+static int box_gift(const char *l, Prize *p, int *many) {
+    char what[12], chr[8];
+    ses_field(l, 4, what, sizeof what), ses_field(l, 6, chr, sizeof chr);
+    *many = ses_int(l, 5) > 1 ? ses_int(l, 5) : 1;
+    *p = (Prize){(uint8_t)(ses_int(l, 7) & 3), 1, 0, chr[0] ? (uint8_t)atoi(chr) : 255, what[0]};
+    const int key = key_theme(what);
+    if (key >= 0) p->kind = 'Y', p->num = (uint16_t)key, p->rarity = key == 5 || key == 9 ? 3 : 2;
+    else if (what[0] == 'Z') p->num = (uint16_t)(*many > 65000 ? 65000 : *many);
+    else if ((what[0] == 'S' || what[0] == 'A' || what[0] == 'M') && what[1] >= '0' && what[1] <= '9') p->num = (uint16_t)atoi(what + 1);
+    else return 0;
+    return 1;
+}
+static const char *box_name(const Prize *p, int many) {
+    static char s[96];
+    if (p->kind == 'Z') snprintf(s, sizeof s, "%s Zeni", money(many));
+    else if (many > 1) snprintf(s, sizeof s, "%s x%d", prize_name(p), many);
+    else snprintf(s, sizeof s, "%s", prize_name(p));
+    return s;
+}
+/* as much of it as fits in one line */
+static const char *one_line(const char *t, int size, int w) {
+    static char s[330];
+    snprintf(s, sizeof s - 4, "%s", t);
+    size_t n = strlen(s);
+    if (text_w(s, size) <= (float)w) return s;
+    while (n > 1) {
+        do n--; while (n > 1 && ((uint8_t)s[n] & 0xC0) == 0x80);
+        snprintf(s + n, 4, "...");
+        if (text_w(s, size) <= (float)w) break;
+    }
+    return s;
+}
+/* a gift's square, small: its picture on the rarity's colour; none: an envelope */
+static void box_thumb(const Prize *p, int gift, int x, int y, int side, int state) {
+    const uint32_t col = gift ? k_rare_c[p->rarity] : RGB(84, 104, 140);
+    box(x, y, side, side, 9, gift ? mix(RGB(34, 40, 60), k_rare_low[p->rarity], 150) : RGB(34, 44, 66), RGB(16, 20, 34), 255, col, 1.5f);
+    if (gift) prize_picture(p, x + 4, y + 4, side - 8, side - 8, 0);
+    else envelope(x + 9, y + side / 2 - 15, side - 18, 30, state != 2);
+}
+/* the list to the left, the one with the focus from near to the right. The arrows go along the list, CROSS claims */
 static void mailbox(void) {
-    static int page;
+    enum { ROWS = 6, RH = 76, RD = 82, LW = 566, LY = TOP + 2, RX = X0 + 588, RW = X1 - RX };
+    static int top, at;
     const SesBlock *b = want(SES_BOX, 3000, "BOX");
-    int first[40], n = 0;
+    int first[64], n = 0, gifts = 0, act = 0;
+    want(SES_SHOP, 60000, "SHOP");                       /* (the names of the clothes, the auras and the magics) */
     frame(1);
-    envelope(X0 + 16, TOP - 40, 58, 40, 1);
-    text((float)(X0 + 88), (float)TOP - 20, T("Gifts and messages"), 30, C_GOLD, LEFT, 0);
-    foot(T("L1 / R1: tabs      Cross / click: choose      Triangle / Esc: close"));
+    envelope(X0 + 2, TOP - 58, 58, 40, 1);
+    text((float)(X0 + 74), (float)TOP - 38, T("Gifts and messages"), 26, C_GOLD, LEFT, 0);
+    for (int i = 0; i < b->n && n < 64; i++) if (b->line[i][0] == 'M') gifts += box_state(b->line[i]) == 1, first[n++] = i;
+    static int had;
+    if (had != !!n) had = !had, s_aim = 1;               /* (just come: the focus goes to the first) */
+    if (at >= n) at = n ? n - 1 : 0;
+    if (n && s_turn) at += s_turn * ROWS, at = at < 0 ? 0 : at >= n ? n - 1 : at, top = at - at % ROWS, s_aim = 0, s_focus = 100 + at - top;
+    top -= s_wheel;
+    if (top > n - ROWS) top = n - ROWS;
+    if (top < 0) top = 0;
+    if (s_turn && n) s_focus = 100 + at - top;
+    if (s_mx_x < 0 && s_focus >= 100 && s_focus < 100 + ROWS && top + s_focus - 100 < n) at = top + s_focus - 100;
+    s_foot_do = n && box_state(b->line[first[at]]) == 1 ? "Claim" : NULL;
+    foot(FOOT_CLOSE);
     if (button(30, X1 - 170, 626, 170, 42, T("Close"), 0, 1)) { ui_close(); return; }
     if (!reachable(b)) return;
-    for (int i = 0; i < b->n && n < 40; i++) if (b->line[i][0] == 'M') first[n++] = i;
-    const int pages = n > 3 ? (n + 2) / 3 : 1;
-    if (page >= pages) page = 0;
-    if (!n) text(640, 330, T("Nothing here yet."), 24, C_WHITE, MID, 0);
-    for (int k = 0; k < 3 && page * 3 + k < n; k++) {
-        const char *m = b->line[first[page * 3 + k]];
-        const int y = TOP + 10 + k * 158, state = box_state(m);
-        char say[320], gift[96], id[24];
-        int len = 0;
+    if (!n) { envelope(560, 250, 160, 110, 0), text(640, 410, T("Nothing here yet."), 22, C_WHITE, MID, 0); return; }
+    if (gifts > 1 && button(61, X1 - 250, TOP - 60, 250, 42, fmt("%s (%d)", T("Claim all"), gifts), 1, 1)) ses_ask("TAKE ALL"), ses_ask("BOX"), again(SES_SHOP);
+    s_roll.first = 100, s_roll.last = 100 + ROWS - 1, s_roll.up = top > 0, s_roll.down = top < n - ROWS;
+    for (int k = 0; k < ROWS && top + k < n; k++) {
+        const char *m = b->line[first[top + k]];
+        const int i = top + k, y = LY + k * RD, state = box_state(m), r = hot(100 + k, X0, y, LW, RH, 0);
+        char say[320], gift[96];
+        int len = 0, many;
+        Prize p;
+        const int is = box_gift(m, &p, &many);
         say[0] = 0;
-        ses_field(m, 1, id, sizeof id), ses_field(m, 3, gift, sizeof gift);
-        for (int i = first[page * 3 + k] + 1; i < b->n && b->line[i][0] == 'T' && len < (int)sizeof say - 1; i++) len += snprintf(say + len, sizeof say - (size_t)len, "%s", b->line[i] + 2);
-        box(X0 + 10, y, X1 - X0 - 20, 148, 14, state == 1 ? RGB(58, 40, 70) : C_PANEL, RGB(20, 30, 44), 255, state == 1 ? C_GOLD : C_FRAME, 2);
-        envelope(X0 + 28, y + 40, 84, 60, state != 2);
-        wrap((float)(X0 + 130), (float)y + 24, say, 18, C_WHITE, X1 - X0 - 390, 24, LEFT);
-        if (gift[0]) text((float)(X0 + 130), (float)y + 128, fmt("%s %s", T("Gift:"), gift), 18, C_GOLD, LEFT, X1 - X0 - 390);
-        if (state == 1) {
-            if (button(100 + k, X1 - 230, y + 88, 200, 48, T("Claim"), 1, 1)) ses_ask("TAKE %s", id), ses_ask("BOX"), ses_forget(SES_SHOP);
-        } else if (state == 2) text((float)(X1 - 130), (float)y + 112, T("Claimed"), 20, C_WHITE, MID, 0);
+        ses_field(m, 3, gift, sizeof gift);
+        for (int q = first[i] + 1; q < b->n && b->line[q][0] == 'T' && len < (int)sizeof say - 1; q++) len += snprintf(say + len, sizeof say - (size_t)len, "%s", b->line[q] + 2);
+        if (r & W_PRESS) { if (i == at) act = 1; at = i; }
+        box(X0, y, LW, RH, 10, i == at ? RGB(40, 62, 100) : C_PANEL, i == at ? RGB(24, 38, 64) : RGB(20, 28, 42), 255, state == 1 ? C_GOLD : i == at ? C_SKY : RGB(50, 66, 94), state == 1 ? 1.8f : 1.2f);
+        box_thumb(&p, is, X0 + 8, y + 8, RH - 16, state);
+        const int tw = LW - 96 - (state ? 122 : 16);
+        const char *name = is ? box_name(&p, many) : gift;
+        const float mid = (float)(y + RH / 2);
+        if (name[0]) text((float)(X0 + 82), mid - 13, name, 18, state == 2 ? C_SOFT : C_GOLD, LEFT, tw), text((float)(X0 + 82), mid + 13, one_line(say, 14, tw), 14, C_SOFT, LEFT, tw);
+        else text((float)(X0 + 82), mid, one_line(say, 16, tw), 16, C_WHITE, LEFT, tw);
+        if (state == 1) box(X0 + LW - 108, y + RH / 2 - 15, 94, 30, 15, RGB(255, 196, 60), RGB(240, 130, 20), 255, C_WHITE, 1.4f), text((float)(X0 + LW - 61), mid, T("Gift"), 15, C_WHITE, MID, 80);
+        else if (state == 2) own_mark(X0 + LW - 34, y + RH / 2);
+        if (r & W_FOCUS) lit(X0, y, LW, RH, 10);
+        if (i != at) continue;
+        /* from near */
+        char id[24];
+        ses_field(m, 1, id, sizeof id);
+        const uint32_t col = is ? k_rare_c[p.rarity] : C_FRAME;
+        const int H = ROWS * RD - 6;
+        box(RX, LY, RW, H, 14, is ? mix(RGB(20, 24, 40), k_rare_low[p.rarity], 120) : RGB(28, 38, 58), RGB(12, 14, 24), 255, col, 2.2f);
+        int ty = LY + 40;
+        if (is) {
+            beams((float)(RX + RW / 2), (float)(LY + 118), 104, col, p.rarity == 3 ? 150 : 84);
+            prize_picture(&p, RX + RW / 2 - 110, LY + 10, 220, 216, 0);
+            text((float)(RX + RW / 2), (float)(LY + 250), box_name(&p, many), 24, C_WHITE, MID, RW - 40);
+            const char *under = p.kind == 'Z' ? "" : p.chr < DEMONS ? thing_name(p.kind, p.num) : p.kind == 'Y' ? T("Key") : T(k_rarity[p.rarity]);
+            text((float)(RX + RW / 2), (float)(LY + 276), under, 14, col, MID, RW - 40);
+            ty = LY + 312;
+        } else if (gift[0]) text((float)(RX + RW / 2), (float)ty, gift, 22, C_GOLD, MID, RW - 40), ty += 44;
+        wrap((float)(RX + 22), (float)ty, say, is ? 15 : 18, C_WHITE, RW - 44, is ? 20 : 26, LEFT);
+        const int ago = ses_int(m, 8);
+        if (ago > 0) text((float)(RX + 22), (float)(LY + H - 32), fmt(T("%s ago"), span(ago)), 13, C_SOFT, LEFT, 180);
+        if (state == 2) text((float)(RX + RW - 26), (float)(LY + H - 32), T("Claimed"), 16, C_GREEN, RIGHT, 200);
+        if (state == 1 && (button(60, RX + RW - 226, LY + H - 58, 210, 46, T("Claim"), 1, 1) || act)) ses_ask("TAKE %s", id), ses_ask("BOX"), again(SES_SHOP);
     }
-    if (pages > 1) {
-        if (button(40, X0 + 360, 626, 60, 42, "<", 0, 1)) page = (page + pages - 1) % pages;
-        text((float)(X0 + 466), 647, fmt("%d / %d", page + 1, pages), 20, C_WHITE, MID, 0);
-        if (button(41, X0 + 512, 626, 60, 42, ">", 0, 1)) page = (page + 1) % pages;
+    if (n > ROWS) {                                      /* how far along */
+        const int h = ROWS * RD - 6, bar = h * ROWS / n;
+        box(X0 + LW + 6, LY, 6, h, 3, C_CELL, C_CELL, 255, 0, 0), box(X0 + LW + 6, LY + (h - bar) * top / (n - ROWS), 6, bar, 3, C_SKY, C_SKY, 255, 0, 0);
     }
 }
 static int bag_tick(void) {

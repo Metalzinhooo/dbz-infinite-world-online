@@ -1,4 +1,4 @@
-/* Runtime internals shared by the runtime's files (not seen by the recompiled code). */
+﻿/* Runtime internals shared by the runtime's files (not seen by the recompiled code). */
 #ifndef RT_H
 #define RT_H
 
@@ -6,6 +6,25 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "iwcpu.h"
+#ifdef __TINYC__
+#ifndef __atomic_thread_fence
+#define __ATOMIC_RELAXED 0
+#define __ATOMIC_CONSUME 1
+#define __ATOMIC_ACQUIRE 2
+#define __ATOMIC_RELEASE 3
+#define __ATOMIC_ACQ_REL 4
+#define __ATOMIC_SEQ_CST 5
+#define __atomic_thread_fence(order) do { (void)(order); } while(0)
+#define __atomic_load_n(ptr, order) (*(ptr))
+#define __atomic_store_n(ptr, val, order) do { *(ptr) = (val); } while(0)
+#define __atomic_exchange_n(ptr, val, order) ({ __typeof__(*(ptr)) __old = *(ptr); *(ptr) = (val); __old; })
+#define __atomic_fetch_add(ptr, val, order) ({ __typeof__(*(ptr)) __old = *(ptr); *(ptr) = (__typeof__(*(ptr)))(__old + (val)); __old; })
+#define __atomic_fetch_sub(ptr, val, order) ({ __typeof__(*(ptr)) __old = *(ptr); *(ptr) = (__typeof__(*(ptr)))(__old - (val)); __old; })
+#define __atomic_fetch_and(ptr, val, order) ({ __typeof__(*(ptr)) __old = *(ptr); *(ptr) = (__typeof__(*(ptr)))(__old & (val)); __old; })
+#define __atomic_fetch_or(ptr, val, order)  ({ __typeof__(*(ptr)) __old = *(ptr); *(ptr) = (__typeof__(*(ptr)))(__old | (val)); __old; })
+#define __atomic_compare_exchange_n(ptr, expected, desired, weak, succ, fail) ({ __typeof__(*(ptr)) __e = *(expected); int __r = (*(ptr) == __e); if (__r) *(ptr) = (desired); else *(expected) = *(ptr); (void)(weak); (void)(succ); (void)(fail); __r; })
+#endif
+#endif
 
 extern uint8_t *g_ram;          /* 32 MB main memory */
 extern uint8_t g_spr[0x4000];   /* scratchpad */
@@ -118,6 +137,7 @@ void cri_sif_dma(uint32_t dst, uint32_t size);
 void cri_mix(int32_t *acc, int frames);
 int ams_rpc(uint32_t fno, const uint8_t *send, uint32_t ssize, uint8_t *recv, uint32_t rsize);
 void ams_mix(int32_t *acc, int frames);
+int ams_play(int bank, int seq, float volume);
 /* sound output (audio.c): a thread mixing the sources at 48 kHz */
 void audio_init(void);
 

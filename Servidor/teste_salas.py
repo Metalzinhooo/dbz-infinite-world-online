@@ -31,6 +31,8 @@ from cliente import Client, get
 
 logging.disable(logging.CRITICAL)
 CFG = ranque.load()
+FIXOS = CFG['lobby']['fixos']                                    # (as salas sao dos jogadores: nenhuma e nossa)
+CFG['lobby']['fixos'] = ['TORNEIO Z', 'KAME HOUSE']                # (os testes de sala usam uma que fica aberta)
 
 
 class Clock:
@@ -533,7 +535,10 @@ class Decisao(Base):
 
     async def test_ranqueada_uma_revanche(self):
         a, b, x, y = await self.after('R')
-        self.assertEqual(x.board[6:8], (1, 15))
+        self.assertEqual((x.board[6:8], y.board[6:8]), ((1, 13 | 15 << 4), (1, 15 | 13 << 4)))       # (quem venceu nao troca de lutador)
+        x.vote(1)
+        await y.see(lambda s: s.board[2] == 1)
+        self.assertEqual(y.board[4], 0)                           # (nem que o jogo dele peca)
         x.vote(0)
         await y.see(lambda s: s.board[4] == 1)
         self.assertEqual(self.s.matches[x.mid].rematches, 0)      # (um so nao gasta o direito)
@@ -554,6 +559,27 @@ class Decisao(Base):
         self.assertEqual([tuple(r) for r in rows], [(x.mid, 0, 0), (x.mid, 1, 1)])
         self.assertEqual([self.rank(c)['games'] for c in (a, b)], [2, 2])
         self.assertEqual([(self.rank(c)['w'], self.rank(c)['l']) for c in (a, b)], [(1, 1), (1, 1)])
+
+    async def test_ranqueada_so_quem_perdeu_troca(self):
+        a, b, x, y = await self.after('R')
+        for c in (a, b):
+            self.s.bank.run('UPDATE ranks SET placed=1, games=9, rp=2000, streak=0 WHERE player=?', c.pid)
+        x.vote(0), y.vote(1)
+        for s in (x, y):
+            await s.see(lambda s: s.decision)
+        self.assertEqual((x.decision, x.decision[2]), (y.decision, 1))       # (o que perdeu quis outro: os dois vao a escolha)
+        await self.again(x, y, 1)
+        pts = [t for t in x.said if t.startswith('PTS ')]
+        self.assertEqual([len(t.split()) for t in pts], [8, 8])
+        d0, d1, b0, b1, *_ = map(int, pts[-1].split()[1:])
+        self.assertTrue(d0 < 0 < b1 < d1 and b0 == 0 and d1 > -d0, pts)      # (a revanche rende mais do que custa)
+        self.assertEqual([self.rank(c)['rp'] for c in (a, b)], [2000 + d0, 2000 + d1])
+        self.assertEqual(pts, [t for t in y.said if t.startswith('PTS ')])
+
+    async def test_empate_ranqueado_os_dois_trocam(self):
+        for winner, keeps in ((-1, -1), (0, 0), (1, 1)):
+            v = decisao.Vote(0, 1, self.cfg['revanche'], keeps=winner)
+            self.assertEqual([v.allowed(1, s) for s in (0, 1)], [s != keeps for s in (0, 1)])
 
     async def test_resultado_sem_decisao_nao_vale(self):
         a, b, x, y = await self.after('R')
@@ -720,6 +746,12 @@ class Ranqueadas(Base):
         self.assertGreater(ranque.rp_change(c, 2400, 1500, 60, 1800, 60, 1), even)                       # (vencer o mais forte vale mais)
         self.assertLess(ranque.rp_change(c, 2400, 1500, 60, 1200, 60, 1), even)
         self.assertLess(ranque.rp_change(c, 2400, 1500, 60, 1200, 60, 0), ranque.rp_change(c, 2400, 1500, 60, 1800, 60, 0))
+        # a revanche vale mais para quem a vence, e nao custa mais para quem a perde
+        self.assertEqual(ranque.bonus(c, 24, 2400, 1, 0, 1), 0)
+        self.assertEqual(ranque.bonus(c, 24, 2400, 1, 1, 1), 12)
+        self.assertEqual(ranque.bonus(c, -24, 2400, 0, 1, 0), 0)
+        self.assertEqual([ranque.bonus(c, 24, 2400, 1, 0, n) for n in (2, 3, 4, 7, 50)], [0, 2, 4, 10, 10])
+        self.assertEqual(ranque.bonus(c, -20, 500, 0, 0, 0), 8)   # (quem comeca perde menos)
         # o exemplo do artigo do Glicko-2, um rival de cada vez, anda para o mesmo lado
         mmr, rd, vol = ranque.glicko2(c, 1500, 200, .06, 1400, 30, 1)
         self.assertTrue(1550 < mmr < 1580 and rd < 200 and abs(vol - .06) < .001)
@@ -755,7 +787,7 @@ class Contas(Base):
     async def test_criar(self):
         await self.who('GOKU').login()
         for name, password, no in (('GOKU', 'outra-senha', 'TAKEN'), ('goku', 'outra-senha', 'NAME'), (' GOKU', 'outra-senha', 'NAME'), ('GO  KU', 'outra-senha', 'NAME'),
-                                   ('GOHAN', 'curta', 'WEAK'), ('GOHAN', 'aaaaaaaaaa', 'WEAK'), ('GOHAN SSJ', 'gohan ssj', 'WEAK'), ('GOHAN', 'x' * 200, 'WEAK')):
+                                   ('GOHAN', 'abc', 'WEAK'), ('GOHAN SSJ', 'gohan ssj', 'WEAK'), ('GOHAN', 'x' * 200, 'WEAK')):
             self.assertEqual(await self.refused(name, password, 'REG'), 'ERR ' + no, (name, password))
         both = await asyncio.gather(*(self.refused('TRUNKS', 'senha-%d-dele' % i, 'REG') for i in range(6)))     # (todos ao mesmo tempo)
         self.assertEqual(sum(not isinstance(x, str) for x in both), 1)
@@ -1003,6 +1035,50 @@ class Lobbies(Base):
         self.assertNotIn(code, self.s.lobbies)                    # (vazio: some)
         self.assertIn('Z0001', self.s.lobbies)
 
+    async def test_convites(self):
+        (a, ma), (b, mb), (c, mc) = await self.people(3, None)
+        for m in (ma, mb, mc):                                    # (a primeira linha faz a sessao)
+            self.assertEqual(await m.ask('P', 'P'), 'P')
+        self.assertEqual(await ma.ask('INV ' + b.pid), 'OK INV')   # (sem sala: ela nasce quando o outro aceita)
+        l = (await mb.until('INV ')).split('|')
+        self.assertEqual((l[0], l[1], l[3], l[-1]), ('INV -', 'P0', a.pid, '15'))
+        self.assertEqual(await ma.ask('INV ' + b.pid), 'NO SPAM')
+        mb.say('INVNO ' + a.pid)                                  # recusa
+        self.assertEqual(await ma.until('INVNO'), 'INVNO %s|P1' % b.pid)
+        self.assertEqual(await mb.ask('INVYES ' + a.pid, 'INV'), 'INVOFF ' + a.pid)
+        self.assertEqual(await ma.ask('INV ' + b.pid), 'NO SPAM')  # (nao insiste logo)
+        self.s.calls.clear()
+        self.assertEqual(await ma.ask('INV ' + b.pid), 'OK INV')   # cancela
+        self.assertEqual(await ma.ask('UNINV ' + b.pid), 'OK UNINV')
+        self.assertEqual(await mb.until('INVOFF'), 'INVOFF ' + a.pid)
+        self.assertEqual(await mb.ask('INVYES ' + a.pid, 'INVOFF'), 'INVOFF ' + a.pid)
+        self.s.calls.clear()
+        self.assertEqual(await ma.ask('INV ' + b.pid), 'OK INV')   # passa do tempo
+        k = next(iter(self.s.calls))
+        self.s.calls[k] = (self.s.calls[k][0] - 18, True)
+        self.assertEqual(await mb.ask('INVYES ' + a.pid, 'INVOFF'), 'INVOFF ' + a.pid)
+        self.assertFalse([x for x in self.s.lobbies.values() if x.private])
+        self.s.calls.clear()
+        self.assertEqual(await ma.ask('INV ' + b.pid), 'OK INV')   # aceita: os dois na sala nova
+        mb.say('INVYES ' + a.pid)
+        self.assertEqual(await mb.until('INVGO'), 'INVGO %s|P0' % a.pid)
+        self.assertEqual(await ma.until('INVGO'), 'INVGO %s|P1' % b.pid)
+        x = self.s.players[a.pid].lobby
+        self.assertTrue(x and x is self.s.players[b.pid].lobby and x.private and x.owner == a.pid)
+        self.assertEqual(await ma.ask('INV ' + b.pid), 'NO BUSY')  # (ja esta aqui)
+        self.assertEqual(await ma.ask('INV ' + c.pid), 'OK INV')   # de dentro da sala
+        self.assertIn('INV %s|P0' % x.code, await mc.until('INV '))
+        mc.say('INVYES ' + a.pid)
+        await mc.until('INVGO')
+        self.assertEqual(len(x.members), 3)
+        d = await self.who('D').session()
+        self.assertEqual(await mc.ask('BLOCK 1 ' + a.pid), 'OK BLOCK')
+        await mc.until('LE')
+        mc.say('LLEAVE')
+        await mc.until('LX')
+        self.assertEqual(await ma.ask('INV ' + c.pid), 'NO GONE')  # (bloqueou quem chama)
+        self.assertEqual(await d.ask('INV ZZZZ'), 'NO GONE')
+
     async def test_desafios(self):
         (a, ma), (b, mb), (c, mc) = await self.people(3)
         self.assertEqual(await ma.ask('CHAL ' + b.pid), 'OK CHAL')
@@ -1142,6 +1218,152 @@ class Lobbies(Base):
         while (await v.recv())[0] != partida.SPADS:
             pass
         self.assertGreater(time.monotonic() - t, .8)              # (a transmissao da ranqueada vem com atraso)
+
+    async def test_regras_e_privacidade(self):
+        (a, ma), (b, mb), (c, mc) = await self.people(3, None)
+        self.assertEqual(await ma.ask('LMAKE 0|4|DOJO|FFFFFF'), 'NO BAD')
+        ma.say('LMAKE 0|4|DOJO|103')                              # (3 barras, sem as naves)
+        await ma.until('LE')
+        code = ma.lobby[0][3:].split('|')[0]
+        self.assertEqual(ma.lobby[0].split('|')[5:], ['0', '--', '1', '103'])
+        self.assertEqual((await mc.block('LSEE ' + code, 'LSEE'))[0], 'LSEE %s|DOJO|1|4|103' % code)
+        mb.say('LJOIN ' + code)
+        await mb.until('LE')
+        self.assertEqual(await mb.ask('LSET 1|0'), 'NO BAD')      # (so o dono)
+        self.assertEqual(await ma.ask('SIT 1 D 0 0'), 'OK SIT')
+        self.assertEqual(await mb.ask('SIT 1 D 0 0'), 'NO OLD')   # (um jogo que nao sabe das regras)
+        self.assertEqual(await ma.ask('CHAL ' + b.pid), 'NO OLD')
+        mb.say('KNOWS 1')
+        self.assertEqual(await mb.ask('SIT 1 D 0 0'), 'OK SIT')
+        x, y = await asyncio.gather(self.enter(a, ma), self.enter(b, mb))
+        self.assertEqual((x.rules, y.rules), ('RULES 103', 'RULES 103'))
+        self.assertEqual(await ma.ask('LSET 1|2'), 'OK LSET')     # (fecha, e troca as regras: a luta em curso segue com as dela)
+        self.assertIn('PRIVADA', await mb.until('CH'))
+        self.assertNotIn('DOJO', str(await mc.block('LOBBIES', 'LOBBIES')))
+        self.assertEqual(self.s.matches[x.mid].rules, 0x103)
+        mc.say('LJOIN ' + code)                                   # (com o codigo ainda se entra)
+        await mc.until('LE')
+        self.assertEqual(mc.lobby[0].split('|')[5:], ['1', '--', '1', '2'])
+        self.assertEqual(await ma.ask('LSET 0|0'), 'OK LSET')
+        self.assertEqual(await mc.ask('SIT 2 D 0 0'), 'OK SIT')
+        self.assertEqual(await ma.ask('LSET 0|1'), 'OK LSET')     # (o jogo antigo sai da mesa)
+        self.assertEqual(await mc.until('NO'), 'NO OLD')
+        self.assertEqual(next(iter(self.s.lobbies[code].stations[1].seats), None), None)
+        mb.say('LJOIN Z0001')
+        self.assertEqual(await mb.ask('LSET 1|0'), 'NO BAD')
+        for bad in ('LSET', 'LSET 2|0', 'LSET 0|-1', 'LSET 0|zz', 'LSET 0|1e00'):
+            self.assertEqual(await ma.ask(bad), 'NO BAD', bad)
+
+    async def test_confronto(self):
+        """Primeiro a duas vitorias: quem nao escolhe segue no confronto, e no fim dele o placar volta a zero."""
+        self.cfg['revanche']['espera_s'] = .5
+        self.cfg['revanche']['abrir_s'] = .1
+        (a, ma), (b, mb) = await self.people(2, None)
+        ma.say('LMAKE 0|4|DOJO|2000'), mb.say('KNOWS 1')
+        await ma.until('LE')
+        mb.say('LJOIN ' + ma.lobby[0][3:].split('|')[0])
+        for m in (ma, mb):
+            self.assertEqual(await m.ask('SIT 1 D 0 0'), 'OK SIT')
+        x, y = await asyncio.gather(self.enter(a, ma), self.enter(b, mb))
+        g = self.s.matches[x.mid]
+        for n, (winner, score) in enumerate(((0, [1, 0]), (1, [1, 1]), (-1, [1, 1]))):
+            if not n:
+                x.begin(), y.begin()
+            for s in (x, y):
+                s.play(10), s.fight(), s.result(winner, 8)
+                s.decision = None
+            await asyncio.gather(*(s.see(lambda s: s.decision) for s in (x, y)))
+            self.assertEqual((x.decision[2], g.score), (decisao.REMATCH, score))
+            self.assertIn('SET %d %d 2' % tuple(score), y.said)
+        for s in (x, y):
+            s.play(10), s.fight(), s.result(1, 8)
+        self.assertEqual(await self.choose(x, y, decisao.REMATCH, decisao.REMATCH), decisao.REMATCH)
+        self.assertIn('SET 1 2 2', x.said)
+        self.assertEqual(g.score, [0, 0])
+        for s in (x, y):
+            s.play(10), s.fight(), s.result(1, 8), s.send(partida.BYE)
+        while x.mid in self.s.matches:
+            await asyncio.sleep(.01)
+        self.assertEqual([self.s.bank.player(p.pid)['w'] for p in (a, b)], [1, 3])
+
+    async def test_caca_as_esferas(self):
+        (a, ma), (b, mb), (c, mc) = await self.people(3, None)
+        with tempfile.TemporaryDirectory() as folder:
+            e = self.s.spheres
+            e.folder = folder
+            def bot(**balls):
+                with open(os.path.join(folder, 'contas.json'), 'w', encoding='utf-8') as f:
+                    json.dump({'em': time.time(), 'contas': {p.pid: n for p, n in ((a, balls.get('a')), (b, balls.get('b'))) if n is not None}, 'feitas': []}, f)
+                e.step()
+            self.assertEqual(await ma.block('BALLS', 'BALLS'), ['BALLS 0|-1|0|0|0||0|0'])
+            self.assertEqual(await a.wait('QUEUE E1'), 'NO HUNTOFF')
+            bot(a=3, b=7)
+            self.assertEqual(await ma.block('BALLS', 'BALLS'), ['BALLS 1|3|0|0|0||0|0'])
+            self.assertEqual([await p.wait('QUEUE E2') for p in (b, c)], ['NO SEVEN', 'NO NOLINK'])
+            bot(a=1, b=5)
+            self.assertEqual([await p.wait('QUEUE ' + k) for p, k in ((a, 'E2'), (b, 'E3'))], ['NO FEWBALLS', 'NO MANYBALLS'])
+            bot(a=3, b=3)
+            x, y = await self.queue(a, b, 'E2')
+            self.assertEqual((x.flags & 7, sorted(e.held)), (5, sorted((a.pid, b.pid))))       # (uma luta so, menu so com as saidas, sem RP)
+            await self.fight(x, y, x.side)
+            for s in (x, y):
+                s.send(partida.BYE), s.w.close()
+            while x.mid in self.s.matches:
+                await asyncio.sleep(.01)
+            self.assertEqual((e.have(a.pid), e.have(b.pid), e.held), (5, 1, {}))
+            with open(os.path.join(folder, 'cacas', x.mid + '.json'), encoding='utf-8') as f:
+                self.assertEqual(json.load(f), {'id': x.mid, 'de': b.pid, 'para': a.pid, 'n': 2})
+            self.assertEqual((await mb.block('BALLS', 'BALLS'))[0].split('|')[1:7], ['1', '0', '0', '0', 'P0', '-2'])
+            x, y = await self.queue(a, b, 'E1')                   # (quem sai no meio perde)
+            for s in (x, y):
+                s.begin(), s.play(10), s.fight()
+            await asyncio.sleep(.1)
+            x.send(partida.BYE)
+            await y.until('END')
+            self.assertEqual((e.have(a.pid), e.have(b.pid)), (4, 2))
+            for s in (x, y):
+                s.w.close()
+            x, y = await self.queue(a, b, 'E1')                   # (empate: ninguem perde)
+            await self.fight(x, y, -1)
+            for s in (x, y):
+                s.send(partida.BYE), s.w.close()
+            await asyncio.sleep(.1)
+            self.assertEqual((e.have(a.pid), e.have(b.pid)), (4, 2))
+            self.s.bank.run('INSERT INTO hunts VALUES(?,?,?,1,?,1)', 'OUTRA', a.pid, b.pid, self.s.bank.now())
+            both = [asyncio.ensure_future(p.wait('QUEUE E1')) for p in (a, b)]
+            await asyncio.sleep(.3)
+            self.s.matchmake()
+            self.assertEqual(sum(s.kind == 'E1' for s in self.s.queue), 2)                      # (os mesmos dois, tres vezes no dia: chega)
+            for f in both:
+                f.cancel()
+
+    async def test_previa_rosto_e_treino(self):
+        (a, ma), (b, mb), (c, mc) = await self.people(3, None)
+        ma.say('LMAKE 0|4|DOJO')
+        await ma.until('LE')
+        code = ma.lobby[0][3:].split('|')[0]
+        self.assertEqual(sum(l.startswith('S ') for l in ma.lobby), 2)      # (4 lugares: 2 mesas)
+        self.assertEqual(await mc.ask('FRIEND 1 ' + a.pid), 'OK FRIEND')
+        row = next(l for l in await mc.block('LOBBIES', 'LOBBIES') if '|DOJO|' in l).split('|')
+        self.assertEqual(row[6:], ['P0', '1', '0'])                             # (o dono, e um amigo la dentro)
+        see = await mc.block('LSEE ' + code, 'LSEE')
+        self.assertEqual(see[0], 'LSEE %s|DOJO|1|4|0' % code)
+        self.assertTrue(see[1].startswith('U P0|'))
+        self.assertEqual(await ma.ask('SIT 1 D 0 0'), 'OK SIT')
+        self.assertEqual(await ma.ask('TRAIN 1'), 'OK TRAIN')
+        await ma.until('LE')
+        while next(l for l in ma.lobby if l.startswith('U ')).split('|')[4] != '5':
+            await ma.until('LE')
+        mb.say('LMAKE 1|2|SECRETO')
+        await mb.until('LE')
+        self.assertEqual((await mc.block('LSEE ' + mb.lobby[0][3:].split('|')[0], 'LSEE'))[0], 'LSEE')      # (privada: nada)
+        mb.say('LLEAVE')
+        mb.say('LJOIN ' + code)
+        self.assertEqual(await mb.ask('SIT 1 D 0 0'), 'OK SIT')
+        x, y = await asyncio.gather(self.enter(a, ma), self.enter(b, mb))
+        self.assertIn('F P0|', '\n'.join(await mc.block('LSEE ' + code, 'LSEE')))
+        while next(l for l in ma.lobby if l.startswith('U ')).split('|')[4] == '5':      # (a luta acaba com o treino)
+            await ma.until('LE')
 
     async def test_king_of_the_hill(self):
         ps = await self.people(4)
@@ -1473,7 +1695,8 @@ class Baus(Base):
             for k, r in self.shop.prizes(c):
                 self.assertTrue(k in ids and r in ((1, 2) if k == 'DRIVER' else (1,)) or k[0] == 'Z' and k[1:].isdigit() or self.shop.key(k) and r == (3 if c is free else 2), k)
                 self.assertFalse((self.shop.key(k) or {}).get('evento') or k == 'KDRAGON')
-        l = {**l, 'baus': l['baus'][3:-1]}
+        ids = {k: i for k, i in ids.items() if k not in {p for c in l['baus'] if c.get('so_codigo') for p in c.get('pacotes', [])}}
+        l = {**l, 'baus': [c for c in l['baus'][3:-1] if not c.get('so_codigo')]}      # (um bau de colecao que ainda nao saiu fica de fora)
         self.assertTrue(all(c['preco'] == 0 and c['valor'] > 0 and c['chave'] for c in CFG['loja']['baus'][3:-1]))      # (os outros: so com a chave)
         odds, by = coin['chances'], [[int(k[1:]) if k[0] == 'Z' else coin['repetida'] if k in ids else 0 for k, r in self.shop.prizes(coin) if r == q] for q in range(4)]
         self.assertLess(sum(o * sum(x) / len(x) for o, x in zip(odds, by)) / 1000, coin['preco'] * .6)      # (nem o de moedas da lucro)
@@ -1488,6 +1711,44 @@ class Baus(Base):
             self.assertTrue(all(ids[k.partition(':')[0]]['cat'] == c['cat'] for k, _ in prizes))
         s = l['sorteio']                                                            # (abrir nunca da lucro, nem com tudo repetido)
         self.assertLess(sum(a * b for a, b in zip(s['chances'], s['repetida'])) / 1000 + s['repetida'][2] / s['garantia'][0] + s['repetida'][3] / s['garantia'][1], 100)
+
+    async def test_bau_escondido(self):
+        a, shop = self.a, self.shop
+        c = next(c for c in self.chests if c['id'] == 'XOLIMPO')
+        def out(): return {k for x in shop.chests() for k in x.get('itens', {})} | {k for x in shop.chests() for k, _ in shop.prizes(x)}
+        self.assertNotIn('KOLIMPO', out())                         # (a chave de um bau escondido nao sai de lugar nenhum)
+        self.assertFalse(any(shop.any_key() == 'KOLIMPO' for _ in range(300)))
+        self.assertEqual(await self.ma.ask('OPEN XOLIMPO|2500'), 'NO GONE')
+        self.assertFalse(any('XOLIMPO' in x or 'Y10' in x for x in await self.ma.block('CHESTS', 'CHESTS')))
+        self.assertFalse(any(x[:2] == 'I ' and 'OLIMPO' in x for x in await self.ma.block('SHOP', 'SHOP')))
+        c['so_codigo'] = False                                     # (o dono o mostra: ele e a chave aparecem juntos)
+        self.assertTrue(any(x.startswith('I LOLIMPO|') for x in await self.ma.block('SHOP', 'SHOP')))
+        self.assertEqual(len(shop.prizes(c)), 27 * 2 + 15)
+        self.assertIn('KOLIMPO', out())
+        self.assertTrue(any(shop.any_key() == 'KOLIMPO' for _ in range(300)))
+        shop.adjust(a.pid, 6000, 'x')
+        self.assertTrue((await self.ma.ask('OPEN XOLIMPO|2500')).startswith('OK OPEN XOLIMPO|'))
+        self.assertEqual(shop.keys(a.pid)['KOLIMPO'], 998)
+
+    async def test_fila_dos_baus(self):
+        shop, items, DAY = self.shop, {}, 86400
+        self.s.control.get, was = lambda k, d=None: items if k == 'items' else was(k, d), self.s.control.get
+        def line(): return [c['id'] for c in shop.chests()]
+        now, l = shop.b.now(), self.cfg['loja']
+        l['eventos'] = [{'id': 'E', 'nome': 'E', 'chave': 'KNATAL', 'de': now - 9, 'ate': now + 999}]
+        self.assertEqual(line()[:3], ['XFREE', 'XNATAL', 'XCOIN'])     # (o do evento: em destaque enquanto dura)
+        self.assertIn('N XNATAL', await self.ma.block('CHESTS', 'CHESTS'))
+        l['eventos'] = []
+        first = line()
+        self.assertEqual(first, [c['id'] for c in self.chests if c['id'] != 'XNATAL'] + ['XNATAL'])      # (depois dele: o fim da fila)
+        items.update(XOLIMPO={'hide': False, 'born': shop.b.now() - DAY}, XCYBER={'born': shop.b.now() - 3 * DAY})
+        self.assertEqual(line()[:4], ['XFREE', 'XOLIMPO', 'XCYBER', 'XCOIN'])
+        self.assertEqual([x for x in await self.ma.block('CHESTS', 'CHESTS') if x[0] == 'N'], ['N XOLIMPO', 'N XCYBER'])
+        items['XCYBER']['born'] -= 20 * DAY                         # (acabou o destaque dele: fim da fila)
+        self.assertEqual((line()[:3], line()[-2]), (['XFREE', 'XOLIMPO', 'XCOIN'], 'XCYBER'))
+        items['XOLIMPO']['born'] -= 14 * DAY                        # (e quem sai depois fica atras)
+        self.assertEqual((line()[:2], line()[-3:-1]), (['XFREE', 'XCOIN'], ['XCYBER', 'XOLIMPO']))
+        self.assertEqual(sorted(line()), sorted(first))
 
     async def test_abrir(self):
         a, shop = self.a, self.shop
@@ -1792,11 +2053,16 @@ class Painel(Base):
         await a.session()
         await self.pair()
         d = await self.ok('chests')
-        self.assertEqual((d['odds'], len(d['chests']), len(d['keys']), d['days'], d['today']), ([719, 210, 70, 1], 13, 10, [], [0, 0, 0]))
+        self.assertEqual((d['odds'], len(d['chests']), len(d['keys']), d['days'], d['today']), ([719, 210, 70, 1], 14, 11, [], [0, 0, 0]))
         self.assertIn('no', await self.ask('setodds', chest='XSPACE', odds=[700, 200, 95, 5]))
         await self.ok('setodds', chest='XFREE', odds=[800, 150, 49, 1])
         self.assertEqual(next(c for c in (await self.ok('chests'))['chests'] if c['id'] == 'XFREE')['odds'], [800, 150, 49, 1])
         self.assertEqual(l['sorteio']['chances'], [719, 210, 70, 1])
+        for hide in (False, True, False):                          # (uma colecao estreia uma vez so: o destaque conta da primeira)
+            await self.ok('setitem', item='XOLIMPO', hide=hide)
+        chest = next(c for c in self.s.bank.shop.chests() if c['id'] == 'XOLIMPO')
+        self.assertTrue(self.s.bank.shop.fresh(chest) and not chest['so_codigo'])
+        await self.ok('setitem', item='XOLIMPO', hide=True)
         await self.ok('setodds', chest='XFREE', odds=None)
         await self.ok('setodds', chest='XDRAGON', odds=[0, 700, 300, 0])
         for bad in ([1, 700, 299, 0], [0, 1000, 0, 0], [0, 700, 299, 1]):
@@ -2115,7 +2381,7 @@ class Painel(Base):
         await m.until('LE')
         self.assertEqual(await self.ok('say', text='Volto em 5 minutos'), {'people': 1})
         self.assertRegex(await m.until('CH '), r'CH \d\d:\d\d\|SERVER\|SERVIDOR\|Volto em 5 minutos')
-        for bad in ('', 'x' * 251, 'a|b', 'a\nb', 'oi \U0001F525'):
+        for bad in ('', 'x' * 251, 'a|b', 'a\nb', 'oi \U0001F355'):
             self.assertIn('no', await self.ask('say', text=bad))
         longo = ('Atenção, lutadores! Amanhã às 20h começa o torneio de Natal: quem vencer ganha uma chave de presente. ' * 3)[:250].strip()
         self.assertEqual(await self.ok('say', text=longo), {'people': 1})
@@ -2415,6 +2681,81 @@ class Painel(Base):
             self.assertEqual(await self.ok('giftall', who=who, coins=50, ref='presente-' + who), {'people': 0})
         self.assertEqual(self.s.bank.shop.wallet(b.pid)['coins'], 100)
 
+    async def test_automaticos(self):
+        await self.pair()
+        x, y = self.who("ANA"), self.who("BIA")
+        await x.session()
+        await y.session()
+        pa, pb = x.pid, y.pid
+        p = self.s.panel
+        await self.ok('schedule', kind='letter', at=self.s.bank.now(), id=pa, text='Oi \U0001F525', gifts=[{'coins': 5}])
+        await self.ok('setdaily', on=True, gifts=[{'coins': 7}])
+        await self.ok('addmission', name='Vença uma', wins=1, days=7, gifts=[{'coins': 9}], tell=True)
+        await self.ok('savemodel', name='Natal', text='Feliz Natal', gifts=[])
+        self.assertEqual([m['name'] for m in await self.ok('models')], ['Natal'])
+        await self.ok('newtourney', name='Copa', people=[pa, pb], gifts=[{'coins': 100}])
+        self.s.bank.run("INSERT INTO matches(id,fight,kind,season,p0,p1,c0,c1,winner,reason,at,secs,steps) VALUES('z',1,'C',1,?,?,0,1,0,'',?,60,1)", pa, pb, self.s.bank.now())
+        p.tick()
+        p.tick()
+        got = [r[0] for r in self.s.bank.all('SELECT coins FROM mails WHERE player=? AND coins>0 ORDER BY coins', pa)]
+        self.assertEqual(got, [5, 7, 9, 100])
+        self.assertEqual((await self.ok('tourney'))['champion'], pa)
+        self.assertEqual(await self.ok('scheduled'), [])
+        self.assertEqual((await self.ok('missions'))[0]['got'], 1)
+        self.assertEqual(len((await self.ok('chart', days=7))['hours']), 24)
+        self.assertIn('no', await self.ask('newtourney', name='X', people=[pa]))
+        await self.ok('setmonth', on=True, gifts=[{'coins': 11}])
+        self.s.bank.run('UPDATE players SET created=? WHERE id=?', self.s.bank.now() - 30 * 86400, pa)
+        for n in range(8):
+            self.s.bank.run("INSERT INTO matches(id,fight,kind,season,p0,p1,c0,c1,winner,reason,at,secs,steps) VALUES('w',?,'C',1,?,?,0,1,0,'',?,60,1)", n, pa, pb, self.s.bank.now())
+        p.tick()
+        p.tick()
+        self.assertEqual(self.s.bank.one('SELECT COUNT(*) FROM mails WHERE player=? AND coins=11', pa)[0], 1)
+        self.assertEqual(sum('lutas em um dia' in e['title'] for e in self.s.alerts.since(0)['rows']), 1)
+
+    async def test_automaticos_2(self):
+        await self.pair()
+        x, y = self.who('ANA'), self.who('BIA')
+        await x.session()
+        m = await y.session()
+        pa, pb, p, b = x.pid, y.pid, self.s.panel, self.s.bank
+        g = [{'coins': 3}]
+        await self.ok('setback', on=True, gifts=[{'coins': 21}])
+        await self.ok('setnewgift', on=True, gifts=[{'coins': 22}])
+        await self.ok('setstreak', zeni=100)
+        await self.ok('setpodium', on=True, prizes=[31, 32, 33])
+        await self.ok('newgoal', fights=1, days=7, gifts=[{'coins': 41}])
+        await self.ok('newbounty', id=pb, days=7, gifts=[{'coins': 42}])
+        await self.ok('newpoll', question='Qual mapa?', options=['NEVE', 'ILHA'], days=3)
+        await self.ok('setswitch', name='dayshop', value=30)
+        await self.ok('setswitch', name='weekend', value=True)
+        await self.ok('setswitch', name='summary', value=False)
+        b.run('INSERT OR REPLACE INTO panel_visit VALUES(?,?,1)', pa, b.shop.today() - 9)
+        b.run('DELETE FROM panel_visit WHERE player=?', pb)
+        b.run('UPDATE players SET created=? WHERE id=?', b.now() + 1, pa)
+        week = b.shop.week()
+        c = self.s.control.get('podium')
+        self.s.control.put('podium', {**c, 'week': week - 1})
+        start = b.shop.day_start(week * 7 - 10)
+        b.run("INSERT INTO matches(id,fight,kind,season,p0,p1,c0,c1,winner,reason,at,secs,steps) VALUES('old',1,'C',1,?,?,0,1,0,'',?,60,1)", pa, pb, start + 10)
+        b.run("INSERT INTO matches(id,fight,kind,season,p0,p1,c0,c1,winner,reason,at,secs,steps) VALUES('now',1,'C',1,?,?,0,1,0,'',?,60,1)", pa, pb, b.now())
+        p.tick()
+        p.tick()
+        coins = [r[0] for r in b.all('SELECT coins FROM mails WHERE player=? AND coins>0 ORDER BY coins', pa)]
+        self.assertEqual(coins, [21, 22, 31, 41, 42, 100])
+        item = self.s.control.get('dayitem')['item']
+        i = next(i for i in b.shop.items() if i['id'] == item)
+        self.assertLess(self.s.control.price(i), i['preco'])
+        m.say('LJOIN Z0001')
+        await m.until('LE')
+        m.say('CHAT ADM 2')
+        await asyncio.sleep(.2)
+        self.assertEqual((await self.ok('poll'))['votes'], [0, 1])
+        await self.ok('setreplies', texts=['OI'])
+        self.assertEqual(await self.ok('replies'), ['OI'])
+        for q in ('back', 'newgift', 'streak', 'podium', 'goal', 'bounty', 'switches', 'announce'):
+            await self.ok(q)
+
     async def test_correio(self):
         await self.pair()
         a, b = self.who('ANA'), self.who('BIA')
@@ -2433,9 +2774,19 @@ class Painel(Base):
         self.assertIn('RESGATE', await m.until('CH '))
         got = self.s.mail.box(a.pid).split('\n')
         mid = int(got[1].split('|')[1])
-        self.assertEqual((got[1].split('|')[2:], got[2]), (['1', '500 ZENI'], 'T|Seja bem-vinda ao servidor!'))
+        self.assertEqual((got[1].split('|')[2:8], got[2]), (['1', '500 ZENI', 'Z', '500', '', '0'], 'T|Seja bem-vinda ao servidor!'))
         self.assertFalse(self.s.mail.claim(b.pid, mid))                                  # (so quem recebeu)
         self.assertEqual((self.s.mail.claim(a.pid, mid), self.s.mail.claim(a.pid, mid), self.s.bank.shop.wallet(a.pid)['coins']), (True, False, 500))
+        shop, was = self.s.bank.shop, self.s.bank.shop.key
+        self.s.bank.cfg['loja']['itens'].append({'id': 'ROUPA', 'cat': 'SKINS', 'nome': 'Roupa', 'preco': 1, 'icone': 'S7', 'raridade': 2})
+        shop.key = lambda k: {'id': k, 'nome': k} if k == 'KX' else was(k)
+        for item in ('KX*20', 'ROUPA:12'):
+            self.s.mail.send(b.pid, 'oi', item, '', 0, item)
+        self.s.mail.send(b.pid, 'so texto')
+        self.assertEqual([l.split('|')[4:8] for l in self.s.mail.box(b.pid).split('\n') if l[:1] == 'M'], [['S7', '1', '12', '2'], ['KX', '20', '', '0'], ['', '1', '', '0']])
+        self.assertEqual((self.s.mail.claim_all(b.pid), self.s.mail.claim_all(b.pid)), (2, 0))
+        shop.key = was
+        self.s.bank.run('DELETE FROM mails WHERE player=?', b.pid)
         self.assertGreater((await self.ok('letters', id=a.pid))['rows'][0]['read'], 0)
         m.say('CHAT adm queria uma skin azul')
         self.assertIn('CHEGOU', await m.until('CH '))
@@ -2450,7 +2801,7 @@ class Painel(Base):
         self.assertEqual(await self.ok('letter', who='all', text='x' * 200, ref='ref-000002'), {'people': 2})
         self.assertEqual([(r['people'], r['read']) for r in await self.ok('sentall')], [(2, 2)])
         self.assertEqual((await self.ok('inbox'))['total'], 1)
-        for bad in ({'text': 'a|b'}, {'text': 'x' * 251}, {'text': 'oi \U0001F525'}, {'text': 'oi', 'ref': 'x'}, {'text': 'oi', 'coins': -5}, {'text': 'oi', 'item': 'NADA'}):
+        for bad in ({'text': 'a|b'}, {'text': 'x' * 251}, {'text': 'oi \U0001F355'}, {'text': 'oi', 'ref': 'x'}, {'text': 'oi', 'coins': -5}, {'text': 'oi', 'item': 'NADA'}):
             self.assertIn('no', await self.ask('letter', **{'id': a.pid, 'ref': 'ref-000003', **bad}), bad)
         for i in range(12):
             self.s.mail.receive(self.s.players[a.pid], 'oi')
@@ -2487,6 +2838,15 @@ class Painel(Base):
         await asyncio.sleep(1.5)
         self.assertEqual(self.s.bank.season, n + 1)
 
+    async def test_so_salas_dos_jogadores(self):
+        self.assertEqual(FIXOS, [])
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            cfg = copy.deepcopy(CFG)
+            cfg['lobby']['fixos'] = []
+            s = salas.Server(cfg, os.path.join(d, 'online.db'))
+            self.assertEqual(s.lobbies, {})
+            s.bank.db.close()
+
     async def test_ajustes_voltam_ao_ligar(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             path = os.path.join(d, 'online.db')
@@ -2505,7 +2865,7 @@ class Painel(Base):
         a, b = self.who('ANA'), self.who('BIA')
         x, y = await self.queue(a, b, kind)
         for s in (x, y):
-            s.begin(), s.play(10), s.fight()
+            s.begin(), s.play(10), s.fight(), s.play(3)
         await asyncio.sleep(.1)
         return a, b, x, y
 
@@ -2528,25 +2888,66 @@ class Painel(Base):
         await asyncio.sleep(.1)
         got = await self.ok('inputs', match=x.mid, fight=0)
         one = {r['name']: r for r in got['rows']}[a.name if x.side == 0 else a.name]
-        self.assertEqual((one['counts'][0], one['counts'][4], one['counts'][7], one['bad']), (3, 1, 1, {'botao': 3}))
+        self.assertEqual((one['counts'][0], one['counts'][4], one['counts'][7], one['bad']), (3, 1, 1, {'l2': 3}))
         self.assertEqual([r['name'] for r in (await self.ok('commands'))['rows']], [one['name']])
         await asyncio.sleep(1.2)
-        self.assertEqual(self.s.bank.player(a.pid)['banned'], 0)                                 # (a primeira vez e um aviso)
-        self.assertIn('BANIDA POR UM TEMPO', (await self.ok('letters', id=a.pid))['rows'][-1]['text'])
-        for i, days in ((1, 1), (2, 2), (3, 4)):
+        self.assertEqual((self.s.bank.player(a.pid)['banned'], self.s.bank.player(b.pid)['banned']), (1, 0))      # (o L2 bane na primeira vez)
+        self.assertIn('BANIDO POR 30 MINUTOS: USOU O L2', (await self.ok('letters', id=a.pid))['rows'][-1]['text'])
+        self.s.bank.run('UPDATE players SET banned=0')
+        for i, minutes in ((1, 30), (2, 60), (3, 120)):
             self.s.bank.run('INSERT INTO inputs SELECT ?,0,player,other,at,steps,presses,counts,bad FROM inputs WHERE player=? AND match=?', 'X%d' % i, a.pid, x.mid)
             self.s.watch.punish(a.pid, 'botao')
-            self.assertEqual((self.s.bank.player(a.pid)['banned'], self.s.control.mark(a.pid)['ban_until'] - self.clock.t), (1, days * 86400))
+            self.assertEqual((self.s.bank.player(a.pid)['banned'], self.s.control.mark(a.pid)['ban_until'] - self.clock.t), (1, minutes * 60))
             self.s.bank.run('UPDATE players SET banned=0')
         self.assertEqual((await self.ok('account', id=a.pid))['mark']['strikes'], 4)
         await self.ok('ban', id=a.pid, on=False)
         self.assertEqual((await self.ok('account', id=a.pid))['mark']['strikes'], 0)
         self.assertEqual((await self.ok('account', id=b.pid))['mark']['strikes'], 0)
 
+    async def test_l2_fora_da_luta_nao_bane(self):
+        await self.pair()
+        a, b = self.who('ANA'), self.who('BIA')
+        x, y = await self.queue(a, b, 'C')
+        for s in (x, y):
+            s.begin()
+        self.press(x, 1, 1), self.press(x, 1, hold=6), y.play(39)                                # (antes da luta, e segurado na hora em que ela comeca)
+        x.fight(), y.fight()
+        x.play(60), y.play(60)
+        end = x.step - 1
+        x.result(0, 50, step=end), y.result(0, 50, step=end)
+        self.press(x, 1, 1, 1), self.press(y, 1), y.play(22)
+        await asyncio.sleep(1.4)
+        self.assertEqual([self.s.bank.player(p.pid)['banned'] for p in (a, b)], [0, 0])
+        self.assertEqual((await self.ok('commands'))['total'], 0)
+
+    async def test_lista_de_banimento(self):
+        await self.pair()
+        self.assertEqual({r['k']: r['mode'] for r in (await self.ok('commands'))['list']}, {k: v[2] for k, v in comandos.LIST.items()})
+        for bad in ({'k': 'x', 'mode': 'ban'}, {'k': 'l2', 'mode': 'x'}):
+            self.assertIn('no', await self.ask('setban', **bad), bad)
+        w, pid = self.s.watch, self.s.bank.create('ZED', '')
+        self.assertEqual([comandos.lasts(n) for n in (30, 60, 1920, 43200)], ['30 minutos', '1 hora', '1 dia e 8 horas', '30 dias'])
+        self.assertIn('USAR O L2', w.rule())
+        def once(kind):
+            self.s.bank.run('UPDATE players SET banned=0')
+            self.s.bank.run('DELETE FROM inputs')
+            self.s.bank.run("INSERT INTO inputs VALUES('M',0,?,'x',?,9,9,'[]',?)", pid, self.s.bank.now(), json.dumps({kind: 1}))
+            w.punish(pid, kind)
+            return self.s.bank.player(pid)['banned'], self.s.control.mark(pid)['ban_until']
+        self.assertEqual((once('turbo')[0], once('macro')[0]), (0, 0))
+        self.assertEqual((once('l2')[0], once('alterado')[0], once('regras')[0]), (1, 1, 1))
+        await self.ok('setban', k='l2', mode='sempre')
+        self.assertEqual(once('l2'), (1, 0))                                                      # (sem prazo)
+        await self.ok('setban', k='l2', mode='aviso')
+        self.assertEqual(once('l2')[0], 0)
+        await self.ok('setban', k='l2', mode='nao')
+        self.assertEqual((once('l2')[0], w.worst({'l2': 1}), w.worst({'turbo': 1, 'alterado': 1})), (0, None, 'alterado'))
+        self.assertNotIn('USAR O L2', w.rule())
+
     async def test_botao_proibido_acaba_com_a_luta(self):
         await self.pair()
-        rule = {'banned': ['L2'], 'times': 2, 'punish': False, 'warnings': 1, 'days': 1}
-        for bad in ({'banned': ['SELECT']}, {'banned': 'L2'}, {'action': 'x'}, {'times': 0}, {'days': 99}):
+        rule = {'banned': ['L2'], 'times': 2, 'punish': False, 'warnings': 1, 'minutes': 30}
+        for bad in ({'banned': ['SELECT']}, {'banned': 'L2'}, {'action': 'x'}, {'times': 0}, {'minutes': 0}):
             self.assertIn('no', await self.ask('setcommands', **{**rule, 'action': 'perde', **bad}), bad)
         await self.ok('setcommands', action='perde', **rule)
         a, b, x, y = await self.fighting('R')
@@ -2561,7 +2962,7 @@ class Painel(Base):
         await self.ok('setcommands', action='anula', **rule)
         x, y = await self.queue(a, b, 'Q'[:0] + 'C')
         for s in (x, y):
-            s.begin(), s.play(10), s.fight()
+            s.begin(), s.play(10), s.fight(), s.play(3)
         await asyncio.sleep(.1)
         self.press(y, 1, 1)
         x.play(40)
@@ -2578,15 +2979,18 @@ class Painel(Base):
         x.hash(1), y.hash(2)
         await self.gone(x.mid)
         await asyncio.sleep(.1)
-        self.assertEqual([(r['name'], r['bad']) for r in (await self.ok('commands'))['rows']], [('ANA', {'suspeito': 1})])
+        self.assertEqual([(r['name'], r['bad']) for r in (await self.ok('commands'))['rows']], [('ANA', {'l2': 1, 'suspeito': 1})])
 
     async def test_jogo_fora_das_regras(self):
-        cheat, *rivals = [SimpleNamespace(pid=self.s.bank.create(n, '')) for n in ('ZED', 'ANA', 'BIA', 'CID', 'DAN')]
+        cheat, *rivals = [SimpleNamespace(pid=self.s.bank.create(n, ''), version='1.9.5') for n in ('ZED', 'ANA', 'BIA', 'CID', 'DAN')]
+        for i, r in enumerate(rivals):                                                           # (nos jogos de antes nao conta)
+            self.s.watch.parted(SimpleNamespace(mid='V%d' % i, players=[SimpleNamespace(pid=cheat.pid, version='1.9.3'), r]), 0)
+        self.assertEqual(self.s.bank.one('SELECT COUNT(*) FROM flags')[0], 0)
         for i, r in enumerate(rivals):
             self.s.watch.parted(SimpleNamespace(mid='R%d' % i, players=[cheat, r]), 0)
             await asyncio.sleep(1.2)
             flagged = self.s.bank.one("SELECT COUNT(*) FROM inputs WHERE player=? AND bad LIKE '%regras%'", cheat.pid)[0]
-            self.assertEqual((flagged, self.s.bank.player(cheat.pid)['banned']), (max(0, i - 1), int(i == 3)))
+            self.assertEqual((flagged, self.s.bank.player(cheat.pid)['banned']), (max(0, i - 1), int(i >= 2)))
         self.assertEqual(self.s.bank.one("SELECT COUNT(*) FROM inputs WHERE player=?", rivals[0].pid)[0], 0)
 
     def test_leitura(self):
@@ -2608,7 +3012,7 @@ class Painel(Base):
         for _ in range(30):
             self.assertEqual(read([(1 << g.choice((4, 5, 6, 7, 12, 13, 14, 15)), g.randint(3, 20)) for _ in range(3000)]), {})
         self.assertEqual(read([(0x100, 9)]), {'alterado': 1})
-        self.assertEqual(read([(1, 9)] * 3 + [(0x10000, 9)]), {'botao': 3, 'alterado': 1})
+        self.assertEqual(read([(1, 9)] * 3 + [(0x10000, 9)]), {'l2': 3, 'alterado': 1})
 
     async def test_denuncias(self):
         await self.pair()

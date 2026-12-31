@@ -52,7 +52,7 @@ class Client:
         return await self.go(r, w, ready, seconds)
 
     async def go(self, r, w, ready=True, seconds=20):
-        go = None
+        go, rules = None, ''
         while True:
             l = await get(r, seconds)
             if l.startswith('T '):
@@ -66,10 +66,14 @@ class Client:
                 w.write(b'READY\n')
             elif l.startswith('SKINS '):
                 self.skins = l
+            elif l.startswith('RULES '):
+                rules = l
             elif l.startswith('MAGIC '):
                 self.magics = l
             elif l == 'START':
-                return Side(r, w, go)
+                side = Side(r, w, go)
+                side.rules = rules
+                return side
             elif l.startswith(('NO', 'ERR')):
                 return l
 

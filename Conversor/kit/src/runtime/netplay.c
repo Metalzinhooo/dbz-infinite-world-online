@@ -48,10 +48,12 @@
 #include <string.h>
 #include <time.h>
 #include "rt.h"
+#include "tune.h"
 #include "netplay.h"
 #include "skins.h"
 #include "replay.h"
 #include "stagevote.h"
+#include "select.h"
 
 #ifndef _WIN32
 #include <arpa/inet.h>
@@ -114,7 +116,7 @@ static char s_mid[12], s_token[20], s_names[2][NP_NAME], s_code[8], s_title[16],
 static int s_near, s_srv_delay, s_flags, s_watch, s_wait_s, s_wait_n, s_peer_away, s_watchers;
 static uint64_t s_away_since, s_asked_again, s_wait_at;
 /* a match's fights (np_fight) */
-typedef struct { uint32_t step, steps, hash; float hp[2]; int16_t chars[2]; int8_t winner; uint8_t kind; int16_t stage; } Result;
+typedef struct { uint32_t step, steps, hash; float hp[2]; int16_t chars[2]; int8_t winner; uint8_t kind; int16_t stage; } MatchResult;
 /* (these three as Servidor/decisao.py has them) */
 typedef struct { uint32_t id; uint16_t seq; uint8_t row, ok; } VoteMsg;
 typedef struct { uint32_t id; uint8_t fight, row[2], ok, secs, left, allowed, open; } Board;
@@ -129,8 +131,8 @@ static int s_votes, s_menu_up, s_over;  /* the match has that menu (king of the 
 #define JUDGE_EXIT_MS 15000u            /* (who leaves does not wait for all of it) */
 #define SHOW_STEPS 50u                  /* what was decided is on the screen before it happens */
 static struct { int on; uint32_t id; uint8_t fight, row[2], ok[2], open[2]; uint16_t seq[2]; uint64_t end, said; } s_judge;
-typedef char result_size[sizeof(Result) == 28 ? 1 : -1];   /* (as Servidor/partida.py has it) */
-static Result s_result;
+typedef char result_size[sizeof(MatchResult) == 28 ? 1 : -1];   /* (as Servidor/partida.py has it) */
+static MatchResult s_result;
 static int s_results, s_fight_on, s_start_held;
 static uint32_t s_leave_from, s_leave_at;     /* the step the game's menu after a single fight came up; the same, once the match is gone */
 static uint32_t s_fight_from;
@@ -322,16 +324,55 @@ static int s_peer_sv, s_sv_on;              /* the vote for the stage (stagevote
 /* which rules they are has a number, 1 to 7, raised with any change that a fight would show: with another number there are
    none, and both games play the disc's. The host's answer has it as well, and which of the two sets this match has (they
    who watch are not told that a fight is ranked) */
-#define RULES 4u
+#define RULES 5u
+int np_is_ranked(void);
 #ifdef IW_PC_DEBUG                  /* (the test build may say it has others) */
-static uint32_t try_rules(void) { const char *e = getenv("IW_RULES"); return e ? (uint32_t)atoi(e) : 4u; }
+static uint32_t try_rules(void) { const char *e = getenv("IW_RULES"); return e ? (uint32_t)atoi(e) : 5u; }
 #undef RULES
 #define RULES try_rules()
 #endif
 #define COMP_CAN ((RULES & 3u) << 4 | (RULES & 4u) << 5)      /* (of the low byte: 0x40 is the stages' vote) */
 #define COMP_MARK 0xffffffd0u
-static int s_peer_comp, s_comp_on;
-int np_comp(void) { return s_comp_on; }                        /* 0 none, 1 the mod's (not in use), 2 a tournament's (comp.h) */
+/* 3: a tournament's, but the two capsules that bring a fighter back to life count: any match but a ranked one, when both games know
+   of it. The guest says so in a ping of four bytes after its hello, that a game of before sends back and thinks no more of */
+#define AGAIN_CAN 0x4e494741u
+static int s_peer_comp, s_peer_again, s_comp_on;
+int np_again(void) { return s_active && s_comp_on == 3; }
+int np_comp(void) { return s_comp_on == 3 ? 2 : s_comp_on; }                        /* 0 none, 1 the mod's (not in use), 2 a tournament's (comp.h) */
+/* a room's own rules (netplay.h, NR_): the server gives them to both, the host says them to who watches and to the replay */
+#define RULE_MARK 0xffffffc0u
+static uint32_t s_srv_rules, s_rules;
+#define TUNE_MARK 0xffffffb0u
+static struct { uint32_t mark; Tune t; } s_srv_tune, s_tune;        /* (.mark: set when there is one) */
+const Tune *np_tune(void) { return s_active && s_tune.mark ? &s_tune.t : NULL; }
+/* "TUNE n,n,..." begins it; "TUNE+ a-b,c" and "TUNE- a-b,c" add to the two sets */
+static void tune_read(const char *p) {
+    char *end;
+    if (*p == ' ') {
+        Tune t;
+        memset(&t, 0, sizeof t);
+        for (int i = 0; i < T_N; i++, p = end + (*end == ',')) {
+            t.v[i] = (int16_t)strtol(p, &end, 10);
+            if (end == p) return;
+        }
+        s_srv_tune.t = t, s_srv_tune.mark = TUNE_MARK;
+        return;
+    }
+    if (!s_srv_tune.mark || (*p != '+' && *p != '-')) return;
+    uint8_t *set = *p == '+' ? s_srv_tune.t.on : s_srv_tune.t.off;
+    for (p++; ; p = end + 1) {
+        const long a = strtol(p, &end, 10);
+        if (end == p) return;
+        long b = a;
+        if (*end == '-') b = strtol(end + 1, &end, 10);
+        for (long id = a > 0 ? a : 0; id <= b && id < TUNE_CAPS; id++) set[id >> 3] |= (uint8_t)(1 << (id & 7));
+        if (*end != ',') return;
+    }
+}
+static int s_set[3], s_pts[7], s_pts_in;
+uint32_t np_rules(void) { return s_active ? s_rules : 0; }
+int np_points(int p[7]) { LOCK; const int has = s_pts_in; memcpy(p, s_pts, sizeof s_pts); UNLOCK; return has; }
+int np_score(int won[2]) { won[0] = s_set[0], won[1] = s_set[1]; return s_active ? s_set[2] : 0; }
 static uint32_t start_mark(void) {
     return s_skins_on ? SKINS_BIT | (uint32_t)s_full << 30 | (s_has[0] >> 1 & 0x7FFF) << 15 | (s_has[1] >> 1 & 0x7FFF) : s_full ? FULL_MARK : 0;
 }
@@ -345,6 +386,7 @@ static void say_hello(void) {
     if (!s_hosting && s_by_server) h.delay |= SKINS_BIT | (uint32_t)SKINS << 8;
     if (!s_hosting) h.delay |= SV_CAN | COMP_CAN;
     send_msg(M_HELLO, &h, sizeof h);
+    if (!s_hosting && !getenv("IW_NO_AGAIN")) send_msg(M_PING, &(uint32_t){AGAIN_CAN}, 4);
     if (s_by_server && (s_flags & 32)) send_msg(M_PADS, (const uint8_t[5]){0}, 5);     /* (none: the server knows we can read them) */
     s_heard = now_ms();
 }
@@ -379,6 +421,8 @@ static void server_says(const char *t) {
     if (sscanf(t, "AWAY %d", &n) == 1) s_peer_away = n;
     else if (!strcmp(t, "BACK")) s_peer_away = 0;
     else if (sscanf(t, "SPEC %d %d", &n, &m) == 2) s_watchers = n;
+    else if (!strncmp(t, "PTS ", 4)) { int w[7]; if (sscanf(t + 4, "%d %d %d %d %d %d %d", &w[0], &w[1], &w[2], &w[3], &w[4], &w[5], &w[6]) == 7) memcpy(s_pts, w, sizeof s_pts), s_pts_in = 1; }
+    else if (!strncmp(t, "SET ", 4)) { int w[3]; if (sscanf(t + 4, "%d %d %d", &w[0], &w[1], &w[2]) == 3) memcpy(s_set, w, sizeof s_set); }
     else if (!strncmp(t, "END ", 4)) {
         if (s_watch) { s_spec_end = 1; return; }
         const char *w = t + 4;
@@ -442,13 +486,18 @@ static void judge_hear(int side, const VoteMsg *q) {
    Each game asks a STUN server by what address the internet sees its UDP socket, tells it to the other through the
    match's connection (M_PEER, if the server passes it on: flag 8 of its GO) with a key made for this match, and both
    send to each other's addresses until something comes: a router lets in what answers what went out. A packet without
-   our key is nobody's. No step depends on this way: what it does not bring, the connection does. */
+   our key is nobody's. No step depends on this way: what it does not bring, the connection does.
+   IPv6 too, by a socket of its own: no router gives a house's IPv6 address to somebody else, so it opens where many
+   houses share one IPv4 address (CGNAT). Its address is a second M_PEER, a Peer6: other in size than a Peer, so a game
+   of before does not look at it, and small enough for the servers of before to pass on. */
 #define DIRECT_MAX 48u                  /* pads in a packet, at most */
 #define AHEAD 30u                       /* steps a game may go beyond the pads the server has: less than SHOW_STEPS, so that what it decides still comes in time */
 typedef struct { uint8_t key[8]; uint32_t ip[2]; uint16_t port[2]; } Peer;       /* (in the network's order) the local network's address, the internet's */
-typedef struct { uint8_t key[8]; uint32_t sent, echo, ack, first; uint8_t n, pad[3]; } DirectHead;     /* echo: the other's clock as it was sent, what passed since added */
-typedef char direct_sizes[sizeof(Peer) == 20 && sizeof(DirectHead) == 28 ? 1 : -1];
-static struct { SOCKET s; Peer me, them; struct sockaddr_in at; uint8_t ask[12]; uint32_t ack, echo; uint64_t born, since, sent, asked, heard, told, echoed; int known, up; uint32_t tries, round, rtts; uint16_t rtt[64]; } s_dir = {.s = INVALID_SOCKET};
+typedef struct { uint8_t ip[16]; uint16_t port; } Peer6;
+typedef union { struct sockaddr a; struct sockaddr_in v4; struct sockaddr_in6 v6; } DirectAddr;
+typedef struct { uint8_t key[8]; uint32_t sent, echo, ack, first; uint8_t n, hears, pad[2]; } DirectHead;     /* echo: the other's clock as it was sent, what passed since added; hears: this game hears the other (0 from a game of before) */
+typedef char direct_sizes[sizeof(Peer) == 20 && sizeof(DirectHead) == 28 && sizeof(Peer6) == 18 ? 1 : -1];
+static struct { SOCKET s, s6; Peer me, them; Peer6 me6, them6; DirectAddr at; uint64_t at_heard; uint8_t ask[12]; uint32_t ack, echo; uint64_t born, since, sent, asked, heard, told, echoed; int known, up; uint32_t tries, round, rtts; uint16_t rtt[64]; } s_dir = {.s = INVALID_SOCKET, .s6 = INVALID_SOCKET};
 static struct sockaddr_in s_stun[2];
 static volatile int s_stun_n;
 static int s_direct = 1;
@@ -484,8 +533,38 @@ static void direct_close(void) {
     g_net_nudge_us = 0, s_lead = 0, s_leads = 0, s_hold = 1;
     memset(&s_late, 0, sizeof s_late);
     if (s_dir.s != INVALID_SOCKET) closesocket(s_dir.s);
+    if (s_dir.s6 != INVALID_SOCKET) closesocket(s_dir.s6);
     memset(&s_dir, 0, sizeof s_dir);
-    s_dir.s = INVALID_SOCKET;
+    s_dir.s = s_dir.s6 = INVALID_SOCKET;
+}
+/* a socket and the address the internet knows this device by, if it has IPv6 at all */
+static void direct_socket6(void) {
+#ifndef __SWITCH__
+    struct sockaddr_in6 any = {.sin6_family = AF_INET6}, out = {.sin6_family = AF_INET6, .sin6_port = htons(53)}, me = {0};
+    socklen_t n = sizeof any, k = sizeof me;
+    int on = 1;
+    if (getenv("IW_NET_NO_IPV6")) return;
+    /* (which address goes out: asked of the system, nothing is sent) */
+    SOCKET s = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return;
+    inet_pton(AF_INET6, "2606:4700:4700::1111", &out.sin6_addr);
+    const int no = connect(s, (struct sockaddr *)&out, sizeof out) || getsockname(s, (struct sockaddr *)&me, &k);
+    closesocket(s);
+    const uint8_t *ip = (const uint8_t *)&me.sin6_addr;
+    if (no || (ip[0] & 0xE0) != 0x20 || (ip[0] == 0x20 && (ip[1] == 2 || (ip[1] == 1 && !ip[2] && !ip[3])))) return;     /* (only a real one: no 6to4, no Teredo) */
+    if ((s = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP)) == INVALID_SOCKET) return;
+    setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&on, sizeof on);
+    if (bind(s, (struct sockaddr *)&any, sizeof any) || getsockname(s, (struct sockaddr *)&any, &n)) { closesocket(s); return; }
+    no_block(s);
+    memcpy(s_dir.me6.ip, ip, 16);
+    s_dir.me6.port = any.sin6_port;
+    s_dir.s6 = s;
+#endif
+}
+static int direct_same(const DirectAddr *a, const DirectAddr *b) {
+    if (a->a.sa_family != b->a.sa_family) return 0;
+    if (a->a.sa_family == AF_INET6) return a->v6.sin6_port == b->v6.sin6_port && !memcmp(&a->v6.sin6_addr, &b->v6.sin6_addr, 16);
+    return a->v4.sin_port == b->v4.sin_port && a->v4.sin_addr.s_addr == b->v4.sin_addr.s_addr;
 }
 static SOCKET direct_socket(void) {
     struct sockaddr_in a = {.sin_family = AF_INET};
@@ -506,6 +585,7 @@ static void direct_open(void) {
     s_dir.s = direct_socket();
     s_dir.born = now_ms();
     chance(s_dir.me.key, 8);
+    direct_socket6();
 }
 /* The same two houses meet in one match and not in the next: it goes by the door the router happened to give this socket.
    So another socket, another door, some times; the other is told of it, and the key is the same. */
@@ -516,12 +596,13 @@ static void direct_again(void) {
     s_dir.s = s, s_dir.tries++;
 }
 static void direct_heard(const uint8_t *p, uint32_t n) {
+    if (n == sizeof s_dir.them6) { memcpy(&s_dir.them6, p, n); return; }
     if (n != sizeof s_dir.them) return;
     memcpy(&s_dir.them, p, sizeof s_dir.them);
     s_dir.known = 1;
 }
 /* what the other has not said it has, and what we have of theirs */
-static void direct_send(const struct sockaddr_in *to) {
+static void direct_send(const DirectAddr *to) {
     struct { DirectHead h; Pad pad[DIRECT_MAX]; } q;
     uint32_t n = s_active && s_step > s_dir.ack ? s_step - s_dir.ack : 0;
     uint64_t t = now_ms();
@@ -530,19 +611,23 @@ static void direct_send(const struct sockaddr_in *to) {
     q.h.echo = s_dir.echoed ? s_dir.echo + (uint32_t)(t - s_dir.echoed) : 0;
     q.h.ack = s_got, q.h.first = s_dir.ack, q.h.n = (uint8_t)(n > DIRECT_MAX ? DIRECT_MAX : n);
     memset(q.h.pad, 0, sizeof q.h.pad);
+    q.h.hears = (uint8_t)direct_up();
     for (uint32_t i = 0; i < q.h.n; i++) q.pad[i] = s_mine[(s_dir.ack + i) % RING];
     s_dir.sent = t;
     static int loss = -1;                /* (tests: so many of a hundred do not arrive) */
     if (loss < 0) loss = getenv("IW_NET_LOSS") ? atoi(getenv("IW_NET_LOSS")) : 0;
     if (loss && rand() % 100 < loss) return;
-    sendto(s_dir.s, (const char *)&q, (int)(sizeof q.h + q.h.n * sizeof(Pad)), 0, (const struct sockaddr *)to, sizeof *to);
+    const int six = to->a.sa_family == AF_INET6;
+    if (six && s_dir.s6 == INVALID_SOCKET) return;
+    sendto(six ? s_dir.s6 : s_dir.s, (const char *)&q, (int)(sizeof q.h + q.h.n * sizeof(Pad)), 0, &to->a, six ? sizeof to->v6 : sizeof to->v4);
 }
-static void direct_read(void) {
+static void direct_read(SOCKET s) {
+    if (s == INVALID_SOCKET) return;
     union { DirectHead h; uint8_t b[1500]; } q;
     for (int k = 0; k < 64; k++) {
-        struct sockaddr_in from;
+        DirectAddr from;
         socklen_t fl = sizeof from;
-        int n = (int)recvfrom(s_dir.s, (char *)q.b, sizeof q.b, 0, (struct sockaddr *)&from, &fl);
+        int n = (int)recvfrom(s, (char *)q.b, sizeof q.b, 0, &from.a, &fl);
         if (n < 0) { if (would_block(net_err())) return; continue; }   /* (Windows tells of a packet of ours nobody took) */
         if (n >= 20 && q.b[0] == 1 && q.b[1] == 1 && !memcmp(q.b + 8, s_dir.ask, 12)) {           /* STUN: how we are seen */
             for (int i = 20; i + 12 <= n; i += 4 + ((q.b[i + 2] << 8 | q.b[i + 3]) + 3) / 4 * 4) {
@@ -558,8 +643,11 @@ static void direct_read(void) {
         }
         if (n < (int)sizeof q.h || memcmp(q.h.key, s_dir.me.key, 8) || q.h.n > DIRECT_MAX || n != (int)(sizeof q.h + q.h.n * sizeof(Pad))) continue;
         uint64_t t = now_ms();
-        if (!s_dir.up) rt_log("online: the direct way to the other player is open, after %u ms (try %u)", (unsigned)(t - s_dir.born), s_dir.tries + 1);
-        s_dir.at = from, s_dir.up = 1, s_dir.heard = t;
+        if (!s_dir.up) rt_log("online: the direct way to the other player is open by %s, after %u ms (try %u)", from.a.sa_family == AF_INET6 ? "IPv6" : "IPv4", (unsigned)(t - s_dir.born), s_dir.tries + 1);
+        /* (two ways may be open: both games by the same one, the host's, for as long as the other hears it there) */
+        const int same = s_dir.up && direct_same(&from, &s_dir.at);
+        if (same || !s_dir.up || !s_hosting || !q.h.hears || t - s_dir.at_heard >= 1000u) s_dir.at = from, s_dir.at_heard = t;
+        s_dir.up = 1, s_dir.heard = t;
         s_dir.echo = q.h.sent, s_dir.echoed = t;
         if (q.h.echo) { int d = (int)((uint32_t)t - q.h.echo); if (d >= 0 && d < 5000) { s_ping = s_ping < 0 ? d : (s_ping * 7 + d + 4) / 8; s_dir.rtt[s_dir.rtts++ % 64u] = (uint16_t)d; } }
         if (!s_active && s_state != NP_CONNECTED) continue;
@@ -576,7 +664,7 @@ static void direct_read(void) {
 /* (every 20 ms at most) */
 static void direct_look(uint64_t t) {
     if (s_dir.s == INVALID_SOCKET) return;
-    direct_read();
+    direct_read(s_dir.s), direct_read(s_dir.s6);
     t = now_ms();                        /* (what was just read was heard after the t given) */
     if (!s_dir.me.port[1] && t - s_dir.since < 6000 && t - s_dir.asked >= 300) {
         uint8_t q[20] = {0, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42};
@@ -587,6 +675,7 @@ static void direct_look(uint64_t t) {
     if (s_sock != INVALID_SOCKET && !s_dir.up && t - s_dir.since < 30000 && (!s_dir.told || t - s_dir.told > 2000)) {
         s_dir.told = t;
         send_msg(M_PEER, &s_dir.me, sizeof s_dir.me);
+        if (s_dir.s6 != INVALID_SOCKET) send_msg(M_PEER, &s_dir.me6, sizeof s_dir.me6);
     }
     if (!s_dir.known) return;
     if (s_dir.up && t - s_dir.heard > 3000) {
@@ -597,13 +686,20 @@ static void direct_look(uint64_t t) {
     if (direct_up()) { if (t - s_dir.sent >= 20) direct_send(&s_dir.at); }
     else if (t - s_dir.sent >= (t - s_dir.since < 20000 ? 100u : 1000u)) {
         /* (the third: some routers give each new way the next port) */
+        static int s_no4 = -1;                /* (tests: as if no router let IPv4 through) */
+        if (s_no4 < 0) s_no4 = getenv("IW_NET_NO_IPV4") != NULL;
         const uint16_t next = (uint16_t)(ntohs(s_dir.them.port[1]) + 1u + s_dir.round++ % 8u);
         for (int i = 0; i < 3; i++)
             if (s_dir.them.port[i > 0] && (i < 2 || next > 1024)) {
-                struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = i < 2 ? s_dir.them.port[i] : htons(next)};
-                a.sin_addr.s_addr = s_dir.them.ip[i > 0];
-                direct_send(&a);
+                DirectAddr a = {.v4 = {.sin_family = AF_INET, .sin_port = i < 2 ? s_dir.them.port[i] : htons(next)}};
+                a.v4.sin_addr.s_addr = s_dir.them.ip[i > 0];
+                if (!s_no4) direct_send(&a);
             }
+        if (s_dir.them6.port) {
+            DirectAddr a = {.v6 = {.sin6_family = AF_INET6, .sin6_port = s_dir.them6.port}};
+            memcpy(&a.v6.sin6_addr, s_dir.them6.ip, 16);
+            direct_send(&a);
+        }
     }
 }
 void np_direct(int on) { LOCK; s_direct = on != 0; UNLOCK; }
@@ -621,7 +717,7 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         s_peer_can = h.name[NP_NAME - 1] == CAN_FULL;
         s_peer_skins = s_hosting && h.delay >> 8 == (SKINS_BIT >> 8 | (uint32_t)SKINS);
         s_peer_sv = s_hosting && (h.delay & SV_CAN);
-        s_peer_comp = s_hosting && (h.delay & 0xB0u) == COMP_CAN;
+        s_peer_comp = s_hosting && (h.delay & 0xB0u) == COMP_CAN, s_peer_again = 0;
         if (s_hosting && !s_peer_comp) rt_log("online: the other game has other rules (%x): the disc's for both", h.delay & 0xB0u);
         s_delay = s_hosting ? my_delay() : h.delay;
         if (s_delay < 1 || s_delay > 15) s_delay = 3;
@@ -632,7 +728,13 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
         direct_open();
         break;
     }
-    case M_PING: send_msg(M_PONG, p, n); break;
+    case M_PING: {
+        uint32_t w = 0;
+        if (n == 4) memcpy(&w, p, 4);
+        if (w == AGAIN_CAN) s_peer_again = 1;
+        send_msg(M_PONG, p, n);
+        break;
+    }
     case M_PONG: {
         uint64_t t;
         if (n == 8 && !direct_up()) { memcpy(&t, p, 8); s_ping = (int)(now_ms() - t); }
@@ -654,10 +756,12 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
             for (uint32_t i = 0; i < w[2] && 12 * i + 24 <= n; i++) { const uint32_t *q = &w[3 + 3 * i]; if ((q[0] >> 8) < 2 && (q[0] & 255) <= SKINS) s_some[q[0] >> 8][q[0] & 255] = q[1] | (uint64_t)q[2] << 32; else if ((q[0] >> 9) == 1 && (q[0] & 255) < SUITS / 8) memcpy(&s_suit[q[0] >> 8 & 1][8 * (q[0] & 255)], &q[1], 8), s_suited = 1; }
             break;
         }
+        if (at == RULE_MARK) { if (n == 4) memcpy(&s_rules, p + 4, 4); break; }
+        if (at == TUNE_MARK) { if (n == sizeof s_tune) memcpy(&s_tune, p, sizeof s_tune); break; }
         if (at == COMP_MARK) {
             uint32_t v = 0;
             if (n == 4) memcpy(&v, p + 4, 4);
-            s_comp_on = (v & 255u) == RULES && (v >> 8 == 1u || v >> 8 == 2u) ? (int)(v >> 8) : 0;
+            s_comp_on = (v & 255u) == RULES && (v >> 8 >= 1u && v >> 8 <= 3u) ? (int)(v >> 8) : 0;
             if (!s_comp_on) fail(NP_FAILED, "The other player has\nanother version of the game.");
             break;
         }
@@ -955,6 +1059,7 @@ static void open_find(void) {
 
 static void *net_thread(void *arg) {
     (void)arg;
+    plat_thread_pin("net");
     int lan = !getenv("IW_NET_NO_LAN");      /* (tests: the server's rooms only) */
     for (;;) {
         pthread_mutex_lock(&s_mx);
@@ -964,12 +1069,13 @@ static void *net_thread(void *arg) {
         if (!want_ask) close_asks();
         fd_set rd, wr, ex;
         FD_ZERO(&rd); FD_ZERO(&wr); FD_ZERO(&ex);
-        SOCKET top = 0, ls = s_listen, sk = s_sock, fd = s_find, ds = s_dir.s;
+        SOCKET top = 0, ls = s_listen, sk = s_sock, fd = s_find, ds = s_dir.s, d6 = s_dir.s6;
         int conn = s_connecting;
         if (ls != INVALID_SOCKET) { FD_SET(ls, &rd); if (ls > top) top = ls; }
         if (fd != INVALID_SOCKET) { FD_SET(fd, &rd); if (fd > top) top = fd; }
         if (sk != INVALID_SOCKET) { if (conn) { FD_SET(sk, &wr); FD_SET(sk, &ex); } else FD_SET(sk, &rd); if (sk > top) top = sk; }
         if (ds != INVALID_SOCKET) { FD_SET(ds, &rd); if (ds > top) top = ds; }
+        if (d6 != INVALID_SOCKET) { FD_SET(d6, &rd); if (d6 > top) top = d6; }
         pthread_mutex_unlock(&s_mx);
         struct timeval tv = {0, 20000};
         int some = 0;
@@ -1081,6 +1187,11 @@ static void *bridge_up(void *arg) {          /* the game's bytes to the server; 
 }
 /* two sockets of this machine joined to each other */
 static int sock_pair(SOCKET out[2]) {
+#ifdef __SWITCH__
+    int sv[2] = {-1, -1};
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0) { out[0] = (SOCKET)sv[0]; out[1] = (SOCKET)sv[1]; return 1; }
+    /* fallback below */
+#endif
     struct sockaddr_in a = {.sin_family = AF_INET}, me, peer;
     int n = sizeof a, m = sizeof me, q = sizeof peer;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -1089,7 +1200,7 @@ static int sock_pair(SOCKET out[2]) {
     if (l != INVALID_SOCKET && out[0] != INVALID_SOCKET && !bind(l, (void *)&a, sizeof a) && !getsockname(l, (void *)&a, &n) && !listen(l, 1) &&
         !connect(out[0], (void *)&a, sizeof a)) out[1] = accept(l, (void *)&peer, &q);
     if (l != INVALID_SOCKET) closesocket(l);
-    BOOL on = 1;
+    int on = 1;
     if (out[1] != INVALID_SOCKET && !getsockname(out[0], (void *)&me, &m) && me.sin_port == peer.sin_port) {
         for (int i = 0; i < 2; i++) setsockopt(out[i], IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);
         return 1;
@@ -1127,6 +1238,245 @@ static SOCKET ws_dial(const char *name) {
     return pair[0];
 }
 #endif
+#ifdef __SWITCH__
+#include <switch.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static int s_ssl_inited_sw;
+static void sw_ssl_init(void) {
+    if (s_ssl_inited_sw) return;
+    Result rc = sslInitialize(0x1);
+    if (R_SUCCEEDED(rc)) s_ssl_inited_sw = 1;
+    else rt_log("net: sslInitialize failed: %x", (unsigned)rc);
+}
+
+static void sw_b64(const unsigned char *in, int n, char *out) {
+    static const char t[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    int o = 0;
+    for (int i = 0; i < n; i += 3) {
+        int b0 = in[i], b1 = (i + 1 < n) ? in[i + 1] : 0, b2 = (i + 2 < n) ? in[i + 2] : 0;
+        out[o++] = t[(b0 >> 2) & 63];
+        out[o++] = t[((b0 & 3) << 4) | ((b1 >> 4) & 15)];
+        out[o++] = (i + 1 < n) ? t[((b1 & 15) << 2) | ((b2 >> 6) & 3)] : '=';
+        out[o++] = (i + 2 < n) ? t[b2 & 63] : '=';
+    }
+    out[o] = 0;
+}
+
+typedef struct {
+    int game_fd;
+    int tcp_fd;
+    SslContext ctx;
+    SslConnection conn;
+    int has_ctx;
+    int has_conn;
+} SwWs;
+
+static void sw_ws_close(SwWs *b) {
+    if (!b) return;
+    if (b->has_conn) sslConnectionClose(&b->conn);
+    if (b->has_ctx) sslContextClose(&b->ctx);
+    if (b->game_fd >= 0) close(b->game_fd);
+    if (b->tcp_fd >= 0) close(b->tcp_fd);
+    free(b);
+}
+
+static int sw_ssl_readn(SslConnection *c, void *buf, size_t n) {
+    unsigned char *p = (unsigned char *)buf;
+    size_t got = 0;
+    while (got < n) {
+        u32 out = 0;
+        Result rc = sslConnectionRead(c, p + got, (u32)(n - got), &out);
+        if (R_FAILED(rc) || out == 0) return -1;
+        got += out;
+    }
+    return 0;
+}
+static int sw_ssl_writen(SslConnection *c, const void *buf, size_t n) {
+    const unsigned char *p = (const unsigned char *)buf;
+    size_t sent = 0;
+    while (sent < n) {
+        u32 out = 0;
+        Result rc = sslConnectionWrite(c, p + sent, (u32)(n - sent), &out);
+        if (R_FAILED(rc) || out == 0) return -1;
+        sent += out;
+    }
+    return 0;
+}
+
+/* one game message -> one masked binary frame */
+static int sw_ws_send(SwWs *b, const unsigned char *buf, int k) {
+    unsigned char f[4096 + 8], mask[4] = {0x5a, 0xa5, 0x12, 0x34};
+    int h = 0;
+    f[h++] = 0x82;
+    if (k <= 125) f[h++] = (unsigned char)(0x80 | k);
+    else { f[h++] = 0x80 | 126; f[h++] = (unsigned char)(k >> 8); f[h++] = (unsigned char)k; }
+    memcpy(f + h, mask, 4); h += 4;
+    for (int i = 0; i < k; i++) f[h + i] = (unsigned char)(buf[i] ^ mask[i & 3]);
+    return sw_ssl_writen(&b->conn, f, (size_t)(h + k));
+}
+/* one frame from the server, passed to the game */
+static int sw_ws_recv(SwWs *b) {
+    unsigned char h[2], e[8], mask[4] = {0}, data[4096];
+    if (sw_ssl_readn(&b->conn, h, 2) != 0) return -1;
+    const int op = h[0] & 0x0f, masked = h[1] & 0x80;
+    uint64_t len = h[1] & 0x7f;
+    if (len == 126) { if (sw_ssl_readn(&b->conn, e, 2) != 0) return -1; len = ((uint64_t)e[0] << 8) | e[1]; }
+    else if (len == 127) { if (sw_ssl_readn(&b->conn, e, 8) != 0) return -1; len = 0; for (int i = 0; i < 8; i++) len = (len << 8) | e[i]; }
+    if (masked && sw_ssl_readn(&b->conn, mask, 4) != 0) return -1;
+    if (op == 0x8) return -1;
+    for (uint64_t done = 0; done < len;) {
+        const size_t n = len - done > sizeof data ? sizeof data : (size_t)(len - done);
+        if (sw_ssl_readn(&b->conn, data, n) != 0) return -1;
+        if (masked) for (size_t i = 0; i < n; i++) data[i] ^= mask[(done + i) & 3];
+        if (op <= 0x2)
+            for (size_t off = 0; off < n;) {
+                const ssize_t w = send(b->game_fd, data + off, n - off, 0);
+                if (w <= 0) return -1;
+                off += (size_t)w;
+            }
+        done += n;
+    }
+    if (op == 0x9) { const unsigned char pong[6] = {0x8a, 0x80, 0, 0, 0, 0}; if (sw_ssl_writen(&b->conn, pong, sizeof pong) != 0) return -1; }
+    return 0;
+}
+/* BOTH directions on one thread: the console's ssl service answers one request per connection at a time, so a
+   thread waiting in a read would hold back the write (the login never left) */
+static void *sw_ws_pump(void *arg) {
+    SwWs *b = (SwWs *)arg;
+    unsigned char buf[4096];
+    plat_thread_pin("net");
+    for (;;) {
+        const ssize_t k = recv(b->game_fd, buf, sizeof buf, MSG_DONTWAIT);
+        if (k == 0 || (k < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) break;
+        if (k > 0 && sw_ws_send(b, buf, (int)k) != 0) { rt_log("net: ws write failed"); break; }
+        s32 pending = 0;
+        sslConnectionPending(&b->conn, &pending);
+        if (pending <= 0) {
+            u32 ev = 0;
+            if (R_FAILED(sslConnectionPoll(&b->conn, SslPollEvent_Read, &ev, k > 0 ? 0 : 5))) ev = 0;
+            if (!(ev & SslPollEvent_Read)) continue;
+        }
+        if (sw_ws_recv(b) != 0) { rt_log("net: ws closed"); break; }
+    }
+    shutdown(b->game_fd, SHUT_RDWR);
+    sw_ws_close(b);
+    return NULL;
+}
+
+/* libnx has no socketpair: two sockets joined over this machine's own address */
+static int sw_loop_pair(int out[2]) {
+    struct sockaddr_in a = {0}, me;
+    socklen_t n = sizeof a, m = sizeof me;
+    a.sin_family = AF_INET, a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const int l = socket(AF_INET, SOCK_STREAM, 0);
+    out[0] = socket(AF_INET, SOCK_STREAM, 0), out[1] = -1;
+    if (l >= 0 && out[0] >= 0 && bind(l, (struct sockaddr *)&a, n) == 0 && getsockname(l, (struct sockaddr *)&a, &n) == 0 && listen(l, 1) == 0 &&
+        connect(out[0], (struct sockaddr *)&a, n) == 0) out[1] = accept(l, (struct sockaddr *)&me, &m);
+    if (l >= 0) close(l);
+    if (out[1] >= 0) return 1;
+    if (out[0] >= 0) close(out[0]);
+    return 0;
+}
+
+static SOCKET switch_wss_dial(const char *name) {
+    char host[128];
+    snprintf(host, sizeof host, "%s", name);
+    char *slash = strchr(host, '/');
+    if (slash) *slash = 0; /* host only for SNI/connect */
+
+    sw_ssl_init();
+    if (!s_ssl_inited_sw) return INVALID_SOCKET;
+
+    struct addrinfo hint = {0}, *res = NULL;
+    hint.ai_family = AF_UNSPEC;
+    hint.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, "443", &hint, &res) != 0 || !res) { rt_log("net: dns failed: %s", host); return INVALID_SOCKET; }
+    int fd = -1;
+    for (struct addrinfo *p = res; p; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (fd < 0) continue;
+        struct timeval tv; tv.tv_sec = 8; tv.tv_usec = 0;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
+        close(fd); fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd < 0) { rt_log("net: tcp connect failed: %s:443", host); return INVALID_SOCKET; }
+
+    SwWs *b = (SwWs *)calloc(1, sizeof *b);
+    if (!b) { close(fd); return INVALID_SOCKET; }
+    b->tcp_fd = fd; b->game_fd = -1;
+
+    Result rc = sslCreateContext(&b->ctx, SslVersion_Auto);
+    if (R_FAILED(rc)) { rt_log("net: sslCreateContext %x", (unsigned)rc); free(b); close(fd); return INVALID_SOCKET; }
+    b->has_ctx = 1;
+    rc = sslContextCreateConnection(&b->ctx, &b->conn);
+    if (R_FAILED(rc)) { rt_log("net: sslContextCreateConnection %x", (unsigned)rc); sw_ws_close(b); return INVALID_SOCKET; }
+    b->has_conn = 1;
+
+    u64 verify = SslVerifyOption_DateCheck | SslVerifyOption_PeerCa | SslVerifyOption_HostName;
+    (void)sslConnectionSetVerifyOption(&b->conn, (u32)verify);
+    (void)sslConnectionSetHostName(&b->conn, host, (u32)strlen(host));
+    errno = 0;
+    int outfd = socketSslConnectionSetSocketDescriptor(&b->conn, b->tcp_fd);
+    if (outfd >= 0) {
+        b->tcp_fd = outfd;
+    } else if (errno == ENOENT) {
+        /* no replacement fd returned; keep original */
+    } else {
+        Result lrc = socketGetLastResult();
+        rt_log("net: sslSetSocketDescriptor failed lrc=%x errno=%d", (unsigned)lrc, (int)errno);
+        sw_ws_close(b);
+        return INVALID_SOCKET;
+    }
+    rc = sslConnectionDoHandshake(&b->conn, NULL, NULL, NULL, 0);
+    if (R_FAILED(rc)) { rt_log("net: ssl handshake %x host=%s", (unsigned)rc, host); sw_ws_close(b); return INVALID_SOCKET; }
+
+    unsigned char rnd[16];
+    FILE *ur = fopen("/dev/urandom", "rb");
+    if (ur) { fread(rnd, 1, 16, ur); fclose(ur); }
+    else { for (int i = 0; i < 16; i++) rnd[i] = (unsigned char)(rand() ^ (i * 37)); }
+    char key[32]; sw_b64(rnd, 16, key);
+    char req[512];
+    int rn = snprintf(req, sizeof req,
+        "GET / HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\nngrok-skip-browser-warning: 1\r\n\r\n",
+        host, key);
+    if (sw_ssl_writen(&b->conn, req, (size_t)rn) != 0) { rt_log("net: ws send failed"); sw_ws_close(b); return INVALID_SOCKET; }
+
+    char resp[2048]; int rp = 0; resp[0] = 0;
+    while (rp < (int)sizeof resp - 1) {
+        u32 out = 0; Result rr = sslConnectionRead(&b->conn, resp + rp, 1, &out);
+        if (R_FAILED(rr) || out == 0) { rt_log("net: ws recv failed"); sw_ws_close(b); return INVALID_SOCKET; }
+        rp += (int)out; resp[rp] = 0;
+        if (rp >= 4 && strstr(resp, "\r\n\r\n")) break;
+    }
+    if (strncmp(resp, "HTTP/1.1 101", 12) != 0 && strncmp(resp, "HTTP/1.0 101", 12) != 0) {
+        char line[128]; snprintf(line, sizeof line, "%.120s", resp);
+        for (char *q=line; *q; q++) if (*q=='\r'||*q=='\n') { *q=0; break; }
+        rt_log("net: ws upgrade rejected: %s", line);
+        sw_ws_close(b);
+        return INVALID_SOCKET;
+    }
+
+    int sv[2] = {-1, -1};
+    { int p[2]; if (!sw_loop_pair(p)) { rt_log("net: socket pair failed errno=%d", (int)errno); sw_ws_close(b); return INVALID_SOCKET; } sv[0] = (int)p[0], sv[1] = (int)p[1]; }   /* (libnx has no socketpair: two over loopback) */
+    b->game_fd = sv[1];
+
+    pthread_t th;
+    if (pthread_create(&th, NULL, sw_ws_pump, b) != 0) { close(sv[0]); sw_ws_close(b); return INVALID_SOCKET; }
+    pthread_detach(th);
+
+    no_block(sv[0]);
+    rt_log("net: wss connected: %s", host);
+    return (SOCKET)sv[0];
+}
+#endif
+
 static SOCKET server_dial(void) {
     char host[64], *port;
     LOCK;
@@ -1141,7 +1491,18 @@ static SOCKET server_dial(void) {
         if ((w = android_wss(host + 6)) != INVALID_SOCKET) no_block(w);
         return w;
     }
+#elif defined __SWITCH__
+    if (!strncmp(host, "wss://", 6)) {
+        const char *h = host + 6;
+        while (*h == '/') h++;
+        return switch_wss_dial(h);
+    }
 #endif
+    /* Avoid misparsing wss:// on platforms without WS support. */
+    if (!strncmp(host, "wss://", 6) || !strncmp(host, "ws://", 5)) {
+        rt_log("net: wss not supported on this platform");
+        return INVALID_SOCKET;
+    }
     port = strrchr(host, ':');
     if (port) *port++ = 0;
     struct addrinfo hint = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM}, *r = NULL;
@@ -1340,7 +1701,7 @@ void np_look_latest(void) {
 static const char *login_no(const char *l) {
     static const struct { const char *word, *say; } k[] = {
         {"VERSION", "Your game is out of date.\nUpdate it in the launcher."}, {"BANNED", "This account is banned."}, {"MANY", "Too many new accounts.\nTry again in an hour."},
-        {"TAKEN", "Somebody already has\nthat name."}, {"NAME", "That name won't do."}, {"WEAK", "That password is too easy:\n8 to 24, not your name."},
+        {"TAKEN", "Somebody already has\nthat name."}, {"NAME", "That name won't do."}, {"WEAK", "That password is too easy:\n4 to 24, no spaces."},
         {"WRONG", "Wrong name or password."}, {"LOGIN", "Log in to your account."}, {"BUSY", "The server is full.\nTry again soon."}};
     static char t[64];
     int secs;
@@ -1463,6 +1824,9 @@ static const char *why_not(const char *w, int arg) {
         snprintf(t, sizeof t, "You left ranked fights.\nWait %d min %02d s.", arg / 60, arg % 60);
         return t;
     }
+    static const char *const hunt[][2] = {{"HUNTOFF", "The Sphere Hunt is resting.\nTry again soon."}, {"NOLINK", "Link your account\non Discord first."}, {"SEVEN", "You have the seven!\nMake your wish on Discord."},
+                                          {"FEWBALLS", "You don't have that many\ndragon balls."}, {"MANYBALLS", "That is more than you need\nto have the seven."}};
+    for (int i = 0; i < 5; i++) if (!strcmp(w, hunt[i][0])) return hunt[i][1];
     if (!strcmp(w, "VERSION")) return "Your game is out of date.\nUpdate it in the launcher.";
     return !strcmp(w, "FULL") ? "The room is full." : !strcmp(w, "PASS") ? "Wrong password." : !strcmp(w, "SELF") ? "That room is yours."
            : !strcmp(w, "BUSY") ? "You are already in a\nroom, station or fight." : "The room is not there\nanymore.";
@@ -1510,6 +1874,7 @@ static void take_sock(SOCKET c, int side) {
 
 static void *server_thread(void *arg) {
     (void)arg;
+    plat_thread_pin("session");
     SOCKET c = INVALID_SOCKET;
     uint32_t mine = 0;
     uint64_t dialed = 0, said = 0;
@@ -1563,7 +1928,7 @@ static void *server_thread(void *arg) {
                 strcpy(s_mid, mid), strcpy(s_token, token);
                 memcpy(s_names, names, sizeof names);
                 s_srv_delay = delay, s_flags = flags;
-                if (kind != J_RESUME) s_srv_skins = s_srv_magic = 0, memset(s_srv_some, 0, sizeof s_srv_some), s_srv_look[0] = s_srv_look[1] = -1, memset(s_srv_suit, 0, sizeof s_srv_suit), s_srv_suited = 0;
+                if (kind != J_RESUME) s_srv_rules = 0, s_srv_tune.mark = 0, memset(s_set, 0, sizeof s_set), s_pts_in = 0, s_srv_skins = s_srv_magic = 0, memset(s_srv_some, 0, sizeof s_srv_some), s_srv_look[0] = s_srv_look[1] = -1, memset(s_srv_suit, 0, sizeof s_srv_suit), s_srv_suited = 0;
                 if (s_listen != INVALID_SOCKET) { closesocket(s_listen); s_listen = INVALID_SOCKET; }
                 if (s_sock != INVALID_SOCKET) { closesocket(s_sock); s_sock = INVALID_SOCKET; s_connecting = 0; }
             }
@@ -1581,6 +1946,14 @@ static void *server_thread(void *arg) {
         } else if (ready && !strncmp(l, "SUIT ", 5) && (l[5] == '0' || l[5] == '1')) {
             LOCK;
             if (n == s_job_n && kind != J_RESUME) np_suits_read(l + 7, s_srv_suit[l[5] - '0']), s_srv_suited = 1;
+            UNLOCK;
+        } else if (ready && !strncmp(l, "RULES ", 6)) {
+            LOCK;
+            if (n == s_job_n && kind != J_RESUME) s_srv_rules = (uint32_t)strtoul(l + 6, NULL, 16);
+            UNLOCK;
+        } else if (ready && !strncmp(l, "TUNE", 4)) {
+            LOCK;
+            if (n == s_job_n && kind != J_RESUME) tune_read(l + 4);
             UNLOCK;
         } else if (ready && sscanf(l, "LOOK %d %d", &a, &b) == 2) {
             LOCK;
@@ -1679,7 +2052,7 @@ int np_replay(const char *file) {
     LOCK;
     fresh();
     s_rp.b = b, s_rp.n = n, s_rp.at = 0, s_rp.on = s_watch = s_peer_ready = 1, s_rp.fast = s_hosting = 0;
-    s_by_server = h.by_server != 0, s_flags = (h.flags & 3) | (h.votes ? 4 : 0) | (h.skins & 15) << 8 | (h.skins >> 4) << 16, s_delay = h.delay;
+    s_by_server = h.by_server != 0, s_flags = (h.flags & (3 | 64)) | (h.votes ? 4 : 0) | (h.skins & 15) << 8 | (h.skins >> 4) << 16, s_delay = h.delay;
     s_srv_magic = 0;
     memcpy(s_names, h.names, sizeof s_names);
     watch_fresh();
@@ -1690,6 +2063,8 @@ int np_replay(const char *file) {
 uint32_t rp_version(void) { return NP_VERSION; }
 int np_replaying(void) { return s_rp.on; }
 int np_replay_fast(void) { return s_rp.fast; }
+static volatile int s_rp_show = 3;
+int np_replay_show(void) { return s_rp_show; }
 static void ask_server(int kind, const char *fmt, const char *a, const char *b) {
     LOCK;
     fresh();
@@ -1701,6 +2076,7 @@ static void ask_server(int kind, const char *fmt, const char *a, const char *b) 
 }
 void np_join_net(const char *room, const char *pass) { ask_server(J_JOIN, "JOIN %s|%s\n", room, pass); }
 void np_ranked(void) { ask_server(J_QUEUE, "QUEUE R %s%s\n", s_near ? "1" : "0", ""); }
+void np_hunt(int balls) { ask_server(J_QUEUE, "QUEUE E%s%s\n", balls == 3 ? "3" : balls == 2 ? "2" : "1", ""); }
 void np_enter(const char *mid, const char *token) { ask_server(J_JOIN, "RESUME %s %s\n", mid, token); }
 void np_watch(const char *mid) { ask_server(J_WATCH, "WATCH %s\n", mid, ""); }
 void np_server(const char *host_port) {
@@ -1772,10 +2148,10 @@ void np_vote(NpVote *v) {
     memset(v, 0, sizeof *v);
     v->side = s_watch ? -1 : !s_hosting;
     v->known = s_results && s_board.id && s_board.fight == k;
-    v->left = NV_NONE, v->allowed = 15, v->flow = -1;
+    v->left = NV_NONE, v->allowed = v->other = 15, v->flow = -1;
     if (v->known) {
         for (int i = 0; i < 2; i++) v->row[i] = s_board.row[i] & 3, v->ok[i] = s_board.ok >> i & 1, v->open[i] = s_board.open >> i & 1;
-        v->secs = s_board.secs, v->left = s_board.left, v->allowed = s_board.allowed;
+        v->secs = s_board.secs, v->left = s_board.left, v->allowed = s_board.allowed & 15, v->other = s_board.allowed >> 4 ? s_board.allowed >> 4 : v->allowed;
     }
     if (s_results && d->id && d->fight == k) v->flow = d->flow, v->choice[0] = d->choice[0], v->choice[1] = d->choice[1], v->now = s_step >= d->step;
     UNLOCK;
@@ -1793,7 +2169,7 @@ void np_vote_set(int row, int ok) {
 }
 void np_vote_done(int flow) {
     LOCK;
-    s_menu_up = 0;
+    s_menu_up = s_pts_in = 0;
     s_fight_on = 0;                          /* (another fight may begin) */
     s_over = flow >= NV_LOBBY;
     UNLOCK;
@@ -1851,6 +2227,9 @@ int np_begin(const NpRegion *r, int n) {
     LOCK;
     uint64_t t0 = now_ms();
     s_want = r, s_want_n = n, s_full = s_skins_on = s_sv_on = s_comp_on = 0;
+    s_rules = s_hosting && s_by_server && !s_rp.on ? s_srv_rules : 0;
+    if (s_hosting && s_by_server && !s_rp.on) s_tune = s_srv_tune; else s_tune.mark = 0;
+    if (s_rp.on) memset(s_set, 0, sizeof s_set), s_pts_in = 0;
     memcpy(s_some, s_srv_some, sizeof s_some), memcpy(s_look, s_srv_look, sizeof s_look), memcpy(s_suit, s_srv_suit, sizeof s_suit), s_suited = s_srv_suited;
     if (s_watch) memset(s_some, 0, sizeof s_some), s_look[0] = s_look[1] = -1, memset(s_suit, 0, sizeof s_suit), s_suited = 0;
     sv_reset();
@@ -1866,6 +2245,7 @@ int np_begin(const NpRegion *r, int n) {
     while (s_state == NP_CONNECTED && !s_peer_ready && now_ms() - t0 < 2 * LOST_MS) wait_some();
     if (s_state == NP_CONNECTED && !s_peer_ready) fail(NP_LOST, "The other player's game\ndoes not answer.");
     if (s_state == NP_CONNECTED) tune_delay();
+    if (s_hosting && s_comp_on == 2 && s_peer_again && !np_is_ranked()) s_comp_on = 3;
     if (s_state == NP_CONNECTED && s_hosting) {
         uint32_t most = 0;
         for (int i = 0; i < n; i++) if (r[i].len > most) most = r[i].len;
@@ -1878,6 +2258,8 @@ int np_begin(const NpRegion *r, int n) {
         }
         if (s_sv_on) send_msg(M_REGION, (const uint32_t[2]){SV_MARK, 1}, 8);
         if (s_comp_on) send_msg(M_REGION, (const uint32_t[2]){COMP_MARK, RULES | (uint32_t)s_comp_on << 8}, 8);
+        if (s_rules) send_msg(M_REGION, (const uint32_t[2]){RULE_MARK, s_rules}, 8);
+        if (s_tune.mark) send_msg(M_REGION, &s_tune, sizeof s_tune);
         if (s_skins_on) { uint32_t w[OWN_WORDS]; const int k = own_words(w); send_msg(M_REGION, w, (uint32_t)k); }
         if (!b || !send_msg(M_GO, NULL, 0)) fail(NP_LOST, "The connection was lost.");
         else s_go = 1;
@@ -1909,7 +2291,7 @@ int np_begin(const NpRegion *r, int n) {
         s_state = NP_PLAYING;
         s_active = 1;
         if (!s_rp.on) {
-            RpHead h = {.version = NP_VERSION, .flags = (uint8_t)(s_flags & 3), .delay = (uint8_t)s_delay, .votes = (uint8_t)s_votes, .by_server = (uint8_t)s_by_server, .skins = (uint8_t)((low_look(0) & 15) | (low_look(1) & 15) << 4), .chars = {-1, -1}};
+            RpHead h = {.version = NP_VERSION, .flags = (uint8_t)(s_flags & (3 | 64)), .delay = (uint8_t)s_delay, .votes = (uint8_t)s_votes, .by_server = (uint8_t)s_by_server, .skins = (uint8_t)((low_look(0) & 15) | (low_look(1) & 15) << 4), .chars = {-1, -1}};
             for (int i = 0; i < 2; i++) snprintf(h.names[i], sizeof h.names[i], "%s", np_side_name(i));
             rp_begin(&h);
             for (int i = 0; i < n; i++) {
@@ -1922,9 +2304,12 @@ int np_begin(const NpRegion *r, int n) {
             }
             if (s_sv_on) rp_put(M_REGION, (const uint32_t[2]){SV_MARK, 1}, 8);
             if (s_comp_on) rp_put(M_REGION, (const uint32_t[2]){COMP_MARK, RULES | (uint32_t)s_comp_on << 8}, 8);
+            if (s_rules) rp_put(M_REGION, (const uint32_t[2]){RULE_MARK, s_rules}, 8);
+            if (s_tune.mark) rp_put(M_REGION, &s_tune, sizeof s_tune);
             if (s_skins_on) { uint32_t w[OWN_WORDS]; const int k = own_words(w); rp_put(M_REGION, w, (uint32_t)k); }
             rp_put(M_GO, (const uint8_t[3]){(uint8_t)low_look(0), (uint8_t)low_look(1), (uint8_t)(s_magics[0] | s_magics[1] << 4)}, 3);
         }
+        if (s_rules) rt_log("online: the room's own rules: %x", s_rules);
         rt_log("online: the match begins (%d regions %s%s)", s_hosting ? n : (int)s_regions_in, s_hosting ? "sent" : "received", s_full ? ", every skill" : "");
     }
     UNLOCK;
@@ -1956,6 +2341,9 @@ static void watch_step(uint32_t raw) {
     if (s_rp.on) {                           /* (R1 held: fast, one picture in so many steps) */
         s_rp.fast = (raw & 8u) != 0;
         g_start_fast = s_rp.fast && n % 6u;
+        static uint32_t before;
+        if (raw & ~before & 4u) s_rp_show = s_rp_show ? s_rp_show - 1 : 3;      /* (L1: both, the meter, the commands, neither) */
+        before = raw;
     }
     s_start_held = raw & 0x0800u ? s_start_held + 1 : 0;
     if (s_start_held > 20) fail(NP_LOST, "You stopped watching.");
@@ -2070,10 +2458,12 @@ void netplay_step(void) {
     PadMsg q = {s_step, {plat_pad_buttons(), {0}}};
     plat_pad_sticks(q.pad.sticks);
     const uint32_t raw = q.pad.buttons;
+    if (!s_watch) select_net(&q.pad.buttons, q.pad.sticks, (int)s_delay);      /* (select.c: the port's own choice of the fighter and the stage) */
     LOCK;
     /* What would stop the other player's game too never leaves this one: SELECT, the guide to a screen's buttons, and
        in a fight START, the pause, and L2, the Aura Burst that no longer exists (balance.c): the server takes one for a
        changed game's (Servidor/comandos.py). (as the pad is sent, not as it is used: games of before 1.4 stay level with this one) */
+    if (s_fight_on == 1 && s_perf_state < 3 && q.pad.buttons & 0x0800u) q.pad.buttons |= 0x40u;      /* (START asks to leave out the entrances too: rematch.c) */
     if (!s_watch) q.pad.buttons &= ~(s_fight_on == 1 ? 0x0901u : 0x0100u);
     if (s_active && s_watch) watch_step(raw);
     else if (s_active) {
@@ -2130,9 +2520,13 @@ void netplay_step(void) {
    Both games come to the same end at the same step and tell the server, which compares what they say. */
 static int s_state_now = -1;
 int np_results(void) { return s_active ? s_results : 0; }
+static int s_end[3] = {-1};
+int np_fight_end(int chr[2]) { chr[0] = s_end[1], chr[1] = s_end[2]; return s_end[0] == 0 || s_end[0] == 1 ? s_end[0] : -1; }      /* (of any fight) who won it, once decided */
+int np_can_skip(void) { return s_active && s_flags >> 6 & 1; }      /* (64: both games know that the entrances can be left out) */
 int np_after_fight(void) { return !s_active || s_state_now == 6 || s_state_now < 0; }      /* the winner's scene is over */
 void np_fight(int on, int state, int winner, int kind, int c0, int c1, int stage, float hp0, float hp1, uint32_t hash) {
     s_perf_state = on ? state : -1;
+    s_end[0] = on && state >= 4 ? winner : -1, s_end[1] = c0, s_end[2] = c1;
     if (!s_active) return;
     static int last = -1;
     if (on && state != last) rt_log("online: step %u, fight state %d (winner %d, kind %d, health %.0f %.0f, fighters %d %d, stage %d)", s_step, state, winner, kind, hp0, hp1, c0, c1, stage);
@@ -2147,7 +2541,7 @@ void np_fight(int on, int state, int winner, int kind, int c0, int c1, int stage
         rp_fight(c0, c1);
         if (!s_watch && s_by_server && s_active && s_sock != INVALID_SOCKET) send_msg(M_FIGHT, &f, sizeof f);
     } else if (s_fight_on == 1 && state == 5) {
-        s_result = (Result){s_step, s_step - s_fight_from, hash, {hp0, hp1}, {(int16_t)c0, (int16_t)c1}, (int8_t)(winner < 0 || winner > 1 ? -1 : winner), (uint8_t)kind, (int16_t)stage};
+        s_result = (MatchResult){s_step, s_step - s_fight_from, hash, {hp0, hp1}, {(int16_t)c0, (int16_t)c1}, (int8_t)(winner < 0 || winner > 1 ? -1 : winner), (uint8_t)kind, (int16_t)stage};
         s_fight_on = 2, s_results++;
         rp_won(s_result.winner);
         rt_log("online: the fight's end at step %u: winner %d, health %.0f %.0f, state %08x", s_step, winner, hp0, hp1, hash);
@@ -2158,6 +2552,7 @@ void np_fight(int on, int state, int winner, int kind, int c0, int c1, int stage
 }
 int np_winner(void) { return s_result.winner; }
 int np_in_fight(void) { return s_fight_on == 1; }
+int np_fight_state(void) { return s_fight_on ? s_perf_state : -1; }
 int np_giving_up(void) { return s_start_held > 20 ? 3 - s_start_held / 60 : 0; }
 uint32_t netplay_buttons(int port) { return s_active ? s_now[port & 1].buttons : 0; }
 void netplay_sticks(int port, uint8_t out[4]) {
@@ -2343,3 +2738,6 @@ void np_presence_tick(void) {
 #else
 void np_presence_tick(void) {}
 #endif
+
+/* (sfhud.h) the name over a player's bars: online or watched, the server's; else only the one this player gave */
+const char *np_hud_name(int side) { return s_active || s_watch ? np_side_name(side) : side ? "" : s_name; }

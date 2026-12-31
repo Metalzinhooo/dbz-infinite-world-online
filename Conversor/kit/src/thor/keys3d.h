@@ -2,7 +2,7 @@
    (light in three steps and a dark line about them). (only ui.c includes it; of the UI it takes dot() and mix() alone) */
 typedef struct { float x, y, z; } K3;
 typedef struct { K3 p[3], n[3]; uint32_t c; int shine; } KTri;   /* shine: 0 dull, 1 metal, 2 gives light */
-enum { KEYS_ = 10, KMOST = 9000, KBIG = 840 };
+enum { KEYS_ = 11, KMOST = 9000, KBIG = 840 };
 static KTri *s_ktri[KEYS_], *s_kto;
 static int s_kn[KEYS_], s_kat;
 static K3 k3(float x, float y, float z) { return (K3){x, y, z}; }
@@ -262,6 +262,29 @@ static void key_make(int theme) {
         kball(k3(0, -1.87f, 0), .17f, .17f, .17f, ball, 2);
         break;
     }
+    case 10: {                                              /* the bolt of Zeus in a laurel wreath, on a column; its teeth are the Greek key */
+        static const float q[7][2] = {{-.13f, -.52f}, {.27f, .09f}, {.05f, .05f}, {.30f, .52f}, {-.08f, .52f}, {-.30f, -.09f}, {-.07f, -.05f}};
+        const uint32_t marble = KC(0xfbf6ea), sea = KC(0x1f56b4), pale = KC(0xffe48c), light = KC(0x9cecff);
+        kcut(q, 7, 0, 1.16f, 0, 1.08f, 0, .13f, .05f, light, 2);
+        for (int d = -1; d <= 1; d += 2) {
+            K3 c[13]; float r[13];
+            for (int i = 0; i < 13; i++) { const float g = -KPI / 2 + (float)d * (.06f + 2.72f * (float)i / 12); c[i] = k3(cosf(g) * .78f, 1.16f + sinf(g) * .78f, 0), r[i] = .060f - .032f * (float)i / 12; }
+            ktube(c, r, 13, 7, gold, 1, 0);
+            for (int i = 1; i < 12; i++) {                 /* (its leaves: out, in, to the front) */
+                const float g = -KPI / 2 + (float)d * (.06f + 2.72f * (float)i / 12), way = (float)d > 0 ? g : g + KPI, l = .40f - .012f * (float)i;
+                ktongue(c[i].x, c[i].y, .03f, l, .17f, way - (float)d * .62f, 0, .06f, i & 1 ? gold : pale, 1);
+                if (i & 1) ktongue(c[i].x, c[i].y, .03f, l * .72f, .14f, way + (float)d * .50f, 0, .05f, pale, 1);
+            }
+        }
+        kball(k3(0, .38f, .05f), .13f, .13f, .13f, sea, 1), kring(k3(0, .38f, .05f), k3(.15f, 0, 0), k3(0, .15f, 0), .035f, 6, 18, gold, 1);
+        kbox(k3(0, .16f, 0), .30f, .055f, .26f, marble, 1), kbox(k3(0, .06f, 0), .22f, .055f, .19f, gold, 1);
+        krod(k3(0, .02f, 0), k3(0, -1.72f, 0), .125f, .150f, 12, marble, 1);
+        for (int i = 0; i < 8; i++) { const float g = KPI / 4 * ((float)i + .5f); krod(k3(cosf(g) * .118f, -.06f, sinf(g) * .118f), k3(cosf(g) * .132f, -.98f, sinf(g) * .132f), .020f, .020f, 4, KC(0xb9bfd6), 0); }
+        krod(k3(0, -.02f, 0), k3(0, -.08f, 0), .165f, .165f, 12, sea, 1), krod(k3(0, -.98f, 0), k3(0, -1.05f, 0), .185f, .185f, 12, gold, 1);
+        kbox(k3(.38f, -1.17f, 0), .32f, .062f, .10f, gold, 1), kbox(k3(.64f, -1.42f, 0), .062f, .30f, .10f, gold, 1), kbox(k3(.45f, -1.66f, 0), .24f, .062f, .10f, gold, 1), kbox(k3(.27f, -1.53f, 0), .062f, .17f, .10f, gold, 1), kbox(k3(.38f, -1.42f, 0), .13f, .055f, .10f, gold, 1);
+        kbox(k3(0, -1.76f, 0), .20f, .05f, .20f, gold, 1), kbox(k3(0, -1.86f, 0), .26f, .055f, .26f, marble, 1);
+        break;
+    }
     default: {                                              /* stones of every ki, about a white one */
         static const uint32_t hue[6] = {0xff4c5c, 0xffa82c, 0x6ee04c, 0x30d8f0, 0x5a7cff, 0xd860ff};
         for (int i = 0; i < 6; i++) { const float g = KPI / 3 * (float)i + KPI / 6; kgem(k3(cosf(g) * .58f, 1.16f + sinf(g) * .58f, 0), k3(cosf(g), sinf(g), 0), .46f, .22f, .20f, 6, KC(hue[i]), 2); }
@@ -274,76 +297,69 @@ static void key_make(int theme) {
     }
     }
 }
-/* the small ones (the shelf, the gifts) are made once for each of a few turns, and kept */
-enum { KSMALL = 64, KKEPT = 192 };
-typedef struct { uint32_t *px; int8_t theme, w, h, turn; } KKept;
+/* those that sway in their places are made once for each of a few turns, and kept (only the box round what there is of
+   them): the shelf's and the gifts' small ones, the cards of a chest */
+enum { KSMALL = 64, KCARD = 200, KKEPT = 640, KROOM = 24 << 20 };
+typedef struct { uint32_t *px; short w, h, x, y, pw, ph; int8_t theme, turn; } KKept;
 static KKept s_kkept[KKEPT];
-static int s_kkept_n, s_kkept_at;
-/* the key in w x h dots from x, y, its middle in the middle; turn: about itself */
-static void key_picture(int theme, int x, int y, int w, int h, float turn) {
-    static float z[KBIG * KBIG];
-    static uint32_t c[KBIG * KBIG];
-    if (theme < 0 || theme >= KEYS_) return;
-    uint32_t *keep = NULL;
-    if (w <= KSMALL && h <= KSMALL) {
-        const int step = (int)floorf(turn / .1f + .5f);
-        turn = (float)step * .1f;
-        KKept *q = NULL;
-        for (int i = 0; i < s_kkept_n && !q; i++) if (s_kkept[i].theme == theme && s_kkept[i].w == w && s_kkept[i].h == h && s_kkept[i].turn == (int8_t)step) q = &s_kkept[i];
-        if (q) {
-            for (int j = 0; j < h; j++) for (int k = 0; k < w; k++) { const uint32_t o = q->px[j * w + k]; if (o >> 24) dot(x + k, y + j, o | 0xFF000000u, o >> 24); }
-            return;
-        }
-        q = &s_kkept[s_kkept_n < KKEPT ? s_kkept_n : s_kkept_at];
-        if (!q->px) q->px = malloc(sizeof(uint32_t) * KSMALL * KSMALL);
-        if (q->px) {
-            if (s_kkept_n < KKEPT) s_kkept_n++; else s_kkept_at = (s_kkept_at + 1) % KKEPT;
-            keep = q->px, q->theme = (int8_t)theme, q->w = (int8_t)w, q->h = (int8_t)h, q->turn = (int8_t)step;
-            memset(keep, 0, sizeof(uint32_t) * KSMALL * KSMALL);
-        }
+static int s_kkept_n, s_kkept_at, s_kkept_all;            /* s_kkept_all: bytes in them */
+static void kkeep(KKept q, const uint32_t *px) {          /* px: q.w x q.h, only a part of it with anything in it */
+    int x0 = q.w, x1 = -1, y0 = q.h, y1 = -1;
+    for (int j = 0; j < q.h; j++) for (int k = 0; k < q.w; k++) if (px[j * q.w + k]) { if (k < x0) x0 = k; if (k > x1) x1 = k; if (j < y0) y0 = j; y1 = j; }
+    if (x1 < 0) return;
+    q.x = (short)x0, q.y = (short)y0, q.pw = (short)(x1 - x0 + 1), q.ph = (short)(y1 - y0 + 1);
+    const int size = q.pw * q.ph * 4;
+    while (s_kkept_n && (s_kkept_n == KKEPT || s_kkept_all + size > KROOM)) {      /* (no room: the oldest goes) */
+        KKept *o = &s_kkept[s_kkept_at %= s_kkept_n];
+        s_kkept_all -= o->pw * o->ph * 4;
+        free(o->px);
+        *o = s_kkept[--s_kkept_n], s_kkept_at++;
     }
-    if (!s_ktri[theme]) {
-        if (!(s_ktri[theme] = s_kto = malloc(sizeof(KTri) * KMOST))) return;
-        s_kat = 0, key_make(theme), s_kn[theme] = s_kat;
-    }
-    const int W = w * 2 > KBIG ? KBIG : w * 2, H = h * 2 > KBIG ? KBIG : h * 2;
-    const float big = fminf((float)H / 4.75f, (float)W / 3.6f), ct = cosf(turn), st = sinf(turn), cr = cosf(-.42f), sr = sinf(-.42f), cp = cosf(.20f), sp = sinf(.20f);
+    if (!(q.px = malloc((size_t)size))) return;
+    for (int j = 0; j < q.ph; j++) memcpy(q.px + j * q.pw, px + (y0 + j) * q.w + x0, (size_t)q.pw * 4);
+    s_kkept_all += size, s_kkept[s_kkept_n++] = q;
+}
+/* one being made: its triangles as they are seen, then its dots, rows of them at a time */
+typedef struct { float x[3], y[3], z[3]; K3 n[3]; uint32_t lit, mid, dark, hi; int x0, x1, y0, y1, kind; float area; } KSeen;
+static struct { KSeen t[KMOST]; int n, W, H, w, h, e; float z[KBIG * KBIG]; uint32_t c[KBIG * KBIG]; uint32_t *out; } s_kv;
+static void key_fill(int j0, int j1, const void *a_) {
+    (void)a_;
+    const int W = s_kv.W;
     const K3 sun = kunit(k3(-.42f, .66f, .62f)), half = kunit(k3(-.24f, .38f, .92f));
-    for (int i = 0; i < W * H; i++) z[i] = -1e9f, c[i] = 0;
-    for (int i = 0; i < s_kn[theme]; i++) {
-        const KTri *t = &s_ktri[theme][i];
-        K3 p[3], n[3];
-        for (int q = 0; q < 6; q++) {
-            K3 v = q < 3 ? t->p[q] : t->n[q - 3];
-            if (q < 3) v.y -= .22f;
-            v = k3(v.x * ct + v.z * st, v.y, v.z * ct - v.x * st);
-            v = k3(v.x * cr - v.y * sr, v.x * sr + v.y * cr, v.z);
-            v = k3(v.x, v.y * cp - v.z * sp, v.y * sp + v.z * cp);
-            if (q < 3) { const float k = big * 9 / (9 - v.z); p[q] = k3((float)W / 2 + v.x * k, (float)H / 2 - v.y * k, v.z); } else n[q - 3] = v;
-        }
-        const float area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (p[1].y - p[0].y);
-        if (fabsf(area) < 1e-3f) continue;
-        int x0 = (int)floorf(fminf(p[0].x, fminf(p[1].x, p[2].x))), x1 = (int)ceilf(fmaxf(p[0].x, fmaxf(p[1].x, p[2].x))), y0 = (int)floorf(fminf(p[0].y, fminf(p[1].y, p[2].y))), y1 = (int)ceilf(fmaxf(p[0].y, fmaxf(p[1].y, p[2].y)));
-        x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0, x1 = x1 >= W ? W - 1 : x1, y1 = y1 >= H ? H - 1 : y1;
-        for (int j = y0; j <= y1; j++) for (int k = x0; k <= x1; k++) {
-            const float u = (float)k + .5f, v = (float)j + .5f;
-            const float a = ((p[1].x - u) * (p[2].y - v) - (p[2].x - u) * (p[1].y - v)) / area, b = ((p[2].x - u) * (p[0].y - v) - (p[0].x - u) * (p[2].y - v)) / area, g = 1 - a - b;
-            if (a < 0 || b < 0 || g < 0) continue;
-            const float d = p[0].z * a + p[1].z * b + p[2].z * g;
-            if (d <= z[j * W + k]) continue;
-            K3 m = kunit(kadd(kmul(n[0], a), kadd(kmul(n[1], b), kmul(n[2], g))));
-            if (m.z < 0) m = kmul(m, -1);
-            const float l = kdot(m, sun), s = kdot(m, half);
-            const uint32_t dark = mix(t->c, RGB(26, 14, 52), t->shine == 2 ? 60 : 128), mid_ = mix(t->c, RGB(26, 14, 52), t->shine == 2 ? 0 : 54);
-            uint32_t o = l > .52f ? t->c : l > .14f ? mid_ : dark;
-            if (t->shine == 2 && l > .62f) o = mix(o, C_WHITE, 96);
-            if (t->shine == 1 && s > .955f) o = mix(o, C_WHITE, 190);
-            z[j * W + k] = d, c[j * W + k] = o;
+    for (int i = j0 * W; i < j1 * W; i++) s_kv.z[i] = -1e9f, s_kv.c[i] = 0;
+    for (int i = 0; i < s_kv.n; i++) {
+        const KSeen *t = &s_kv.t[i];
+        if (t->y1 < j0 || t->y0 >= j1) continue;
+        const float by = 1 / t->area, ax = (t->y[1] - t->y[2]) * by, bx = (t->y[2] - t->y[0]) * by;      /* (what a and b gain with each dot) */
+        const float u0 = (float)t->x0 + .5f;
+        for (int j = t->y0 < j0 ? j0 : t->y0, jn = t->y1 < j1 ? t->y1 : j1 - 1; j <= jn; j++) {
+            const float v = (float)j + .5f;
+            const float a0 = ((t->x[1] - u0) * (t->y[2] - v) - (t->x[2] - u0) * (t->y[1] - v)) * by, b0 = ((t->x[2] - u0) * (t->y[0] - v) - (t->x[0] - u0) * (t->y[2] - v)) * by;
+            float *z = s_kv.z + j * W; uint32_t *c = s_kv.c + j * W;
+            int in = 0;
+            for (int k = t->x0; k <= t->x1; k++) {
+                const float a = a0 + ax * (float)(k - t->x0), b = b0 + bx * (float)(k - t->x0), g = 1 - a - b;
+                if (a < 0 || b < 0 || g < 0) { if (in) break; continue; }
+                in = 1;
+                const float d = t->z[0] * a + t->z[1] * b + t->z[2] * g;
+                if (d <= z[k]) continue;
+                K3 m = kunit(kadd(kmul(t->n[0], a), kadd(kmul(t->n[1], b), kmul(t->n[2], g))));
+                if (m.z < 0) m = kmul(m, -1);
+                const float l = kdot(m, sun);
+                uint32_t o = l > .52f ? t->lit : l > .14f ? t->mid : t->dark;
+                if (t->kind == 2 && l > .62f) o = t->hi;
+                if (t->kind == 1 && kdot(m, half) > .955f) o = mix(o, C_WHITE, 190);
+                z[k] = d, c[k] = o;
+            }
         }
     }
-    const int e = W > 500 ? 3 : W > 240 ? 2 : 1;
+}
+static void key_edge(int j0, int j1, const void *a_) {    /* its line round it, four dots to one */
+    (void)a_;
+    const int W = s_kv.W, H = s_kv.H, e = s_kv.e, w = s_kv.w, h = s_kv.h;
+    const float *z = s_kv.z; const uint32_t *c = s_kv.c;
     const uint32_t ink = RGB(20, 12, 30);
-    for (int j = 0; j + 1 < H; j += 2) for (int k = 0; k + 1 < W; k += 2) {
+    for (int j = j0 * 2; j + 1 < H && j < j1 * 2; j += 2) for (int k = 0; k + 1 < W; k += 2) {
         uint32_t s[3] = {0}, on = 0;
         for (int q = 0; q < 4; q++) {
             const int X = k + (q & 1), Y = j + (q >> 1), at = Y * W + X;
@@ -359,8 +375,56 @@ static void key_picture(int theme, int x, int y, int w, int h, float turn) {
         }
         if (!on) continue;
         const int X = (w - W / 2) / 2 + k / 2, Y = (h - H / 2) / 2 + j / 2;
-        const uint32_t o = RGB(s[0] / on, s[1] / on, s[2] / on);
-        dot(x + X, y + Y, o, on * 255 / 4);
-        if (keep && X >= 0 && Y >= 0 && X < w && Y < h) keep[Y * w + X] = (o & 0xFFFFFFu) | (on * 255 / 4) << 24;
+        if (X >= 0 && Y >= 0 && X < w && Y < h) s_kv.out[Y * w + X] = (RGB(s[0] / on, s[1] / on, s[2] / on) & 0xFFFFFFu) | (on * 255 / 4) << 24;
     }
+}
+/* the key in w x h dots from x, y, its middle in the middle; turn: about itself */
+static void key_picture(int theme, int x, int y, int w, int h, float turn) {
+    static uint32_t out[KBIG / 2 * KBIG / 2];
+    if (theme < 0 || theme >= KEYS_ || w < 1 || h < 1 || w > KBIG / 2 || h > KBIG / 2) return;
+    const float each = w <= KSMALL && h <= KSMALL ? .1f : .04f;
+    const int keep = w <= KCARD && h <= KCARD && fabsf(turn) < 1, step = (int)floorf(turn / each + .5f);
+    if (keep) {
+        turn = (float)step * each;
+        for (int i = 0; i < s_kkept_n; i++) {
+            const KKept *q = &s_kkept[i];
+            if (q->theme != theme || q->w != w || q->h != h || q->turn != step) continue;
+            for (int j = 0; j < q->ph; j++) for (int k = 0; k < q->pw; k++) { const uint32_t o = q->px[j * q->pw + k]; if (o >> 24) dot(x + q->x + k, y + q->y + j, o | 0xFF000000u, o >> 24); }
+            return;
+        }
+    }
+    if (!s_ktri[theme]) {
+        if (!(s_ktri[theme] = s_kto = malloc(sizeof(KTri) * KMOST))) return;
+        s_kat = 0, key_make(theme), s_kn[theme] = s_kat;
+    }
+    const int W = w * 2, H = h * 2;
+    const float big = fminf((float)H / 4.75f, (float)W / 3.6f), ct = cosf(turn), st = sinf(turn), cr = cosf(-.42f), sr = sinf(-.42f), cp = cosf(.20f), sp = sinf(.20f);
+    s_kv.n = 0, s_kv.W = W, s_kv.H = H, s_kv.w = w, s_kv.h = h, s_kv.e = W > 500 ? 3 : W > 240 ? 2 : 1, s_kv.out = out;
+    for (int i = 0; i < s_kn[theme]; i++) {
+        const KTri *t = &s_ktri[theme][i];
+        KSeen *o = &s_kv.t[s_kv.n];
+        for (int q = 0; q < 6; q++) {
+            K3 v = q < 3 ? t->p[q] : t->n[q - 3];
+            if (q < 3) v.y -= .22f;
+            v = k3(v.x * ct + v.z * st, v.y, v.z * ct - v.x * st);
+            v = k3(v.x * cr - v.y * sr, v.x * sr + v.y * cr, v.z);
+            v = k3(v.x, v.y * cp - v.z * sp, v.y * sp + v.z * cp);
+            if (q < 3) { const float k = big * 9 / (9 - v.z); o->x[q] = (float)W / 2 + v.x * k, o->y[q] = (float)H / 2 - v.y * k, o->z[q] = v.z; } else o->n[q - 3] = v;
+        }
+        o->area = (o->x[1] - o->x[0]) * (o->y[2] - o->y[0]) - (o->x[2] - o->x[0]) * (o->y[1] - o->y[0]);
+        if (fabsf(o->area) < 1e-3f) continue;
+        o->x0 = (int)floorf(fminf(o->x[0], fminf(o->x[1], o->x[2]))), o->x1 = (int)ceilf(fmaxf(o->x[0], fmaxf(o->x[1], o->x[2])));
+        o->y0 = (int)floorf(fminf(o->y[0], fminf(o->y[1], o->y[2]))), o->y1 = (int)ceilf(fmaxf(o->y[0], fmaxf(o->y[1], o->y[2])));
+        if (o->x0 < 0) o->x0 = 0;
+        if (o->y0 < 0) o->y0 = 0;
+        if (o->x1 >= W) o->x1 = W - 1;
+        if (o->y1 >= H) o->y1 = H - 1;
+        o->kind = t->shine, o->lit = t->c, o->hi = mix(t->c, C_WHITE, 96);
+        o->dark = mix(t->c, RGB(26, 14, 52), t->shine == 2 ? 60 : 128), o->mid = mix(t->c, RGB(26, 14, 52), t->shine == 2 ? 0 : 54);
+        s_kv.n++;
+    }
+    memset(out, 0, (size_t)(w * h) * 4);
+    sl_share(key_fill, NULL, H, W * H), sl_share(key_edge, NULL, h, W * H);
+    for (int j = 0; j < h; j++) for (int k = 0; k < w; k++) { const uint32_t o = out[j * w + k]; if (o >> 24) dot(x + k, y + j, o | 0xFF000000u, o >> 24); }
+    if (keep) { const KKept q = {.w = (short)w, .h = (short)h, .theme = (int8_t)theme, .turn = (int8_t)step}; kkeep(q, out); }
 }

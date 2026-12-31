@@ -21,9 +21,12 @@ import time
 import unicodedata
 import re
 
+import agenda
+import tune
 import avisos
 import comandos
 import controle
+import emoji
 from banco import ALPHABET, digest, hash_pass
 from lobby import Lobby
 from rede import line
@@ -150,11 +153,11 @@ PLAIN = str.maketrans({'‘': "'", '’': "'", '“': '"', '”': '"', '–': '-
 
 
 def spoken(v, most=250):
-    """Um texto que o jogo sabe mostrar: a letra dele tem os acentos (Latin-1), mas não tem emoji."""
+    """Um texto que o jogo sabe mostrar: os acentos (Latin-1) e os emojis de emoji.py."""
     t = unicodedata.normalize('NFC', v).translate(PLAIN) if isinstance(v, str) else v
     t = text(t, most)
-    if not t or not t.isprintable() or any(ord(c) > 255 for c in t) or '|' in t:
-        raise No('Escreva até %d letras, sem emoji.' % most)
+    if not t or not t.replace('\ufe0f', '').isprintable() or any(ord(c) > 255 and c not in emoji.CHARS for c in t.replace('\ufe0f', '')) or '|' in t:
+        raise No('Escreva até %d letras; emoji, só os do jogo.' % most)
     return t
 
 
@@ -170,13 +173,14 @@ def number(v, low, high):
     return v
 
 
-class Panel:
+class Panel(agenda.jobs(No, spoken, text, number)):
     def __init__(self, server, path):
         self.s, self.b, self.path, self.since = server, server.bank, path, time.time()
-        self.b.db.executescript(SCHEMA)
+        self.b.db.executescript(SCHEMA + agenda.SCHEMA)
         self.memory, self.stats, self.stats_at, self.copied = Memory(), None, -99, -99
         self.pack, self.packing = None, asyncio.Lock()            # (a copia que o app esta levando)
         self.restart = None                                       # (salas.main poe aqui como parar)
+        self.seed_visits()
         log.addHandler(self.memory)
 
     # ---- a conexao
@@ -360,7 +364,7 @@ class Panel:
         if p.match:
             return 'fight', ' x '.join(p.match.names())
         if p.seat:
-            return {'C': 'casual', 'R': 'ranked', 'H': 'room', 'J': 'room'}[p.seat.kind], ''
+            return {'C': 'casual', 'R': 'ranked', 'H': 'room', 'J': 'room'}.get(p.seat.kind, 'casual'), ''
         if p.watching:
             return 'watch', ' x '.join(p.watching.names())
         return ('lobby', p.lobby.name) if p.lobby else ('menu', '')
@@ -746,6 +750,8 @@ class Panel:
             mine.pop('hide', None)
             if bool(q['hide']) != bool(i.get('so_codigo')):
                 mine['hide'] = bool(q['hide'])
+            if not q['hide'] and i.get('so_codigo'):               # (uma colecao que estreia: Shop.fresh)
+                mine.setdefault('born', self.b.now())
             self.note('%s %s' % ('escondeu da loja' if q['hide'] else 'mostrou na loja', i['nome']))
         if not mine:
             del items[i['id']]
@@ -1125,6 +1131,44 @@ class Panel:
         self.s.control.noticed = time.monotonic()
         self.note('deixou %d recado(s) a cada %d min' % (len(texts), every) if texts else 'tirou os recados automáticos')
 
+    # ---- as regras do server (tune.py): o dano e as capsulas do online
+    def q_serverrules(self, q):
+        c = self.s.control
+        return {'numbers': [{'id': k, 'name': n, 'low': low, 'high': high, 'first': first, 'unit': unit, 'what': what, 'value': tune.number(c, k)}
+                            for k, n, low, high, first, unit, what in tune.NUMBERS],
+                'who': tune.WHO,
+                'caps': [{'id': i, 'name': n, 'color': color, 'kind': kind, 'what': what, 'who': who, 'state': c.get('caps', {}).get(str(i), 'padrao')}
+                         for i, n, color, _, kind, what, who in tune.ALL]}
+
+    def q_setrule(self, q):
+        c, k = self.s.control, q['id']
+        if k not in tune.KNOWN:
+            raise No('Essa regra não existe.')
+        _, name, low, high, first, unit, _ = tune.KNOWN[k]
+        v = first if q['value'] is None else number(q['value'], low, high)
+        mine = dict(c.get('tune', {}))
+        mine.pop(k, None) if v == first else mine.update({k: v})
+        c.put('tune', mine)
+        self.note('regra %s: %d %s' % (name, v, unit))
+        return {'value': v}
+
+    def q_setcap(self, q):
+        c, state = self.s.control, q['state']
+        ids = [number(i, 1, 2000) for i in (q['ids'] if isinstance(q['ids'], list) else [q['ids']])]
+        if state not in tune.STATES or not ids or any(i not in tune.CAPS for i in ids):
+            raise No('Essa cápsula não existe.')
+        mine = dict(c.get('caps', {}))
+        for i in ids:
+            mine.pop(str(i), None) if state == 'padrao' else mine.update({str(i): state})
+        c.put('caps', mine)
+        self.note('cápsulas: %d como %s' % (len(ids), state))
+        return {'state': state}
+
+    def q_rulesreset(self, q):
+        self.s.control.put('tune', None)
+        self.s.control.put('caps', None)
+        self.note('voltou as regras do server ao original')
+
     def q_knobs(self, q):
         return self.s.control.knobs()
 
@@ -1162,16 +1206,26 @@ class Panel:
         w, page = self.s.watch, number(q.get('p', 0), 0, 100000)
         rows = self.b.all("SELECT i.*, p.name, o.name rival FROM inputs i LEFT JOIN players p ON p.id=i.player LEFT JOIN players o ON o.id=i.other WHERE i.bad<>'{}' "
                           'ORDER BY i.at DESC, i.rowid DESC LIMIT ? OFFSET ?', PAGE, page * PAGE)
-        return {'buttons': comandos.CAN, 'banned': w.buttons, 'action': w.action, 'times': w.times, 'punish': w.punishes, 'warnings': w.warnings, 'days': w.days,
+        return {'buttons': comandos.CAN, 'banned': w.buttons, 'action': w.action, 'times': w.times, 'punish': w.punishes, 'warnings': w.warnings, 'minutes': w.minutes,
+                'list': [{'k': k, 'name': n, 'text': t, 'mode': w.list[k]} for k, (n, t, _) in comandos.LIST.items()],
                 'read': self.b.one('SELECT COUNT(*) FROM inputs')[0], 'total': self.b.one("SELECT COUNT(*) FROM inputs WHERE bad<>'{}'")[0],
                 'rows': [{**self.reads(r), 'match': r['match'], 'fight': r['fight'], 'rival': r['rival'] or '?', 'at': r['at']} for r in rows]}
+
+    def q_setban(self, q):
+        """A lista de banimento: o que uma das coisas vale."""
+        k, mode = q['k'], q['mode']
+        if k not in comandos.LIST or mode not in comandos.MODES:
+            raise No('Pedido inválido.')
+        self.s.control.put('banlist', {**self.s.watch.list, k: mode})
+        self.s.watch.renew()
+        self.note('lista de banimento: %s, %s' % (comandos.LIST[k][0], {'sempre': 'bane sem prazo', 'ban': 'bane na hora', 'aviso': 'avisa antes', 'nao': 'só anota'}[mode]))
 
     def q_setcommands(self, q):
         names, action, times = q['banned'], q['action'], number(q['times'], 1, 100)
         if not isinstance(names, list) or any(n not in comandos.CAN for n in names) or action not in comandos.ACTIONS:
             raise No('Pedido inválido.')
         names = [b for b in comandos.CAN if b in names]
-        self.s.control.put('commands', {'botoes': names, 'acao': action, 'vezes': times, 'castigo': bool(q['punish']), 'avisos': number(q['warnings'], 0, 5), 'dias': number(q['days'], 1, 30)})
+        self.s.control.put('commands', {'botoes': names, 'acao': action, 'vezes': times, 'castigo': bool(q['punish']), 'avisos': number(q['warnings'], 0, 5), 'minutos': number(q.get('minutes', self.s.watch.minutes), 1, comandos.MOST_MIN)})
         self.s.watch.renew()
         self.note('regras dos comandos: %s, %s a partir de %d, banimento %s' % (', '.join(names) or 'nenhum botão', {'avisa': 'só avisa', 'anula': 'anula a luta', 'perde': 'dá a derrota'}[action],
                                                                                  times, 'ligado' if q['punish'] else 'desligado'))
@@ -1258,11 +1312,61 @@ class Panel:
         i = self.thing(q, True) if q.get('item') else None
         return 0, i, i['nome'].upper() if i else ''
 
+    def gifts(self, q):
+        """Os presentes de uma carta, ate 10: moedas, item (chaves: varias) ou surpresa. Sem a lista: o presente unico de antes."""
+        many = q.get('gifts')
+        if many is None:
+            many = [{'coins': q['coins']}] if q.get('coins') else [{'item': q['item']}] if q.get('item') else []
+        if not isinstance(many, list) or len(many) > 10:
+            raise No('São até 10 presentes por carta.')
+        out = []
+        for g in many:
+            if not isinstance(g, dict):
+                raise No('Pedido inválido.')
+            if g.get('coins'):
+                out.append(('coins', number(g['coins'], 1, 100000)))
+            elif g.get('luck'):
+                low, high = number(g['luck'][0], 1, 100000), number(g['luck'][1], 1, 100000)
+                out.append(('luck', (min(low, high), max(low, high))))
+            elif g.get('random') in ('KEYS', 'SKINS', 'AURAS', 'MAGICS', 'ANY'):
+                out.append(('random', g['random']))
+            else:
+                i = self.thing(g, True)
+                key = bool(self.b.shop.key(i['id']))
+                out.append(('item', (i, number(g.get('count', 1), 1, 100) if key else 1)))
+        return out
+
+    def one_gift(self, pid, kind, what, taken):
+        """O presente desta pessoa -> (moedas, item, como o jogo o chama). taken: o que ela ja leva nesta carta."""
+        if kind == 'luck':
+            kind, what = 'coins', what[0] + secrets.randbelow(what[1] - what[0] + 1)
+        if kind == 'coins':
+            return what, '', '%d ZENI' % what
+        if kind == 'random':
+            pool = [i for i in self.b.shop.items() if i['cat'] in (('SKINS', 'AURAS', 'MAGICS') if what == 'ANY' else (what,))
+                    and i['id'] not in taken and not self.b.shop.has(pid, i['id'])]
+            if what == 'KEYS':
+                pool = [k for k in self.b.cfg['loja'].get('chaves', []) if not k.get('evento') and not k.get('esferas')]
+            if not pool:                                          # (ja tem tudo: leva Zeni)
+                return 1000, '', '1000 ZENI'
+            i, n = secrets.choice(pool), 1
+        else:
+            i, n = what
+        if not self.b.shop.key(i['id']):
+            if i['id'] in taken or self.b.shop.has(pid, i['id']):
+                return 0, '', ''
+            taken.add(i['id'])
+        name = i['nome'].upper()
+        return 0, i['id'] + ('*%d' % n if n > 1 else ''), '%dX %s' % (n, name) if n > 1 else name
+
     def q_letter(self, q):
-        """Uma carta, para uma pessoa (id) ou muitas (who). ref: um nome sorteado pelo app; o mesmo pedido repetido nao manda de novo."""
-        t, ref, (coins, item, name) = spoken(q['text']), text(q['ref'], 24), self.gift(q)
+        """Uma carta, para uma pessoa (id) ou muitas (who), com ate 10 presentes (cada um resgatado na caixa).
+        ref: um nome sorteado pelo app; o mesmo pedido repetido nao manda de novo."""
+        ref, gifts = text(q['ref'], 24), self.gifts(q)
         if len(ref) < 8:
             raise No('Pedido inválido.')
+        written = q.get('text') or ''
+        t = spoken(written) if (not isinstance(written, str) or written.strip() or not gifts) else 'UM PRESENTE PARA VOCÊ!'
         one = self.person(q) if q.get('id') else None
         ids, n = [one['id']] if one else self.many(q['who']), 0
         with self.b:
@@ -1271,16 +1375,19 @@ class Panel:
             self.b.run('INSERT OR IGNORE INTO panel_refs VALUES(?,?)', ref, self.b.now())
             self.b.run('DELETE FROM panel_refs WHERE at<?', self.b.now() - 7 * DAY)
             for pid in ids:
-                has = item and self.b.shop.has(pid, item['id'])
-                if not self.s.mail.send(pid, t, '' if has else name, '' if one else ref, coins, item['id'] if item and not has else ''):
-                    continue
-                n += 1                                             # (o presente so entra quando a pessoa resgata na caixa)
+                taken = set()
+                got = [g for g in (self.one_gift(pid, k, w, taken) for k, w in gifts) if g[2]] or [(0, '', '')]
+                sent = False
+                for x, (coins, item, name) in enumerate(got):
+                    batch = '' if one else ref if not x else '%s.%d' % (ref, x)
+                    sent |= self.s.mail.send(pid, t if not x else 'MAIS UM PRESENTE!', name, batch, coins, item)
+                n += sent                                          # (o presente so entra quando a pessoa resgata na caixa)
         for pid in ids:
             if p := self.s.players.get(pid):
                 self.s.mail.deliver(p)
-        self.note('mandou uma carta para %s%s' % (one['name'] if one else '%d conta(s)' % n, ' com ' + name if name else ''))
+        self.note('mandou uma carta para %s%s' % (one['name'] if one else '%d conta(s)' % n,
+                                                  ' com %d presente(s)' % len(gifts) if gifts else ''))
         return {'people': n}
-
     def q_dropmail(self, q):
         p = self.person(q)
         self.b.run('DELETE FROM mails WHERE player=?', p['id'])
@@ -1317,8 +1424,6 @@ class Panel:
     def q_droplobby(self, q):
         """Fecha um lobby. Quem esta nele volta ao menu; as lutas dele continuam ate o fim."""
         l = self.lobby(q)
-        if l.fixed and sum(x.fixed for x in self.s.lobbies.values()) == 1:
-            raise No('Deixe pelo menos um lobby fixo.')
         fixed, l.fixed = l.fixed, False
         l.size = 0                                                # (ninguem mais entra)
         for m in list(l.members.values()):

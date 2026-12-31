@@ -7,7 +7,7 @@ enum { NP_IDLE, NP_HOSTING, NP_JOINING, NP_CONNECTED, NP_PLAYING, NP_FAILED, NP_
 #define NP_PORT 7777
 #define NP_NAME 12            /* a player's name, its end included */
 #define NP_ROOMS 32
-#define GAME_VERSION "1.9.3"    /* this game's, as VERSION in launcher.py */
+#define GAME_VERSION "2.0"      /* this game's, as VERSION in launcher.py */
 void np_look_latest(void);                /* asks the server now and then which version is the newest */
 const char *np_latest(void);              /* the one that is out and newer than this, "": none that is known */
 int np_must_update(void);                 /* ... and the server takes only that one */
@@ -36,11 +36,24 @@ int np_watching(void);
 int np_replay(const char *file);                         /* sees a kept fight (replay.h), as if watching it; 0: it cannot be */
 int np_replaying(void);
 int np_replay_fast(void);
+int np_replay_show(void);                                /* what L1 chose of a replay: bit 0 the commands, bit 1 the frame meter */
+int np_fight_state(void);                                /* 3: the fighting itself; -1 none */
 int np_watchers(void);
 int np_by_server(void);      /* the match goes by the server */
 int np_one_fight(void);                                  /* the match is a single fight: after it, the main menu */
 int np_is_ranked(void);
+int np_again(void);                                      /* the two capsules that bring a fighter back to life count in this match (balance.c) */
 int np_comp(void);                                       /* the rules of ours in this match: 0 none, 1 the mod's (not in use), 2 a tournament's */
+/* a room's own rules, in one number (Servidor/regras.py): 0 the tournament's of every match */
+enum { NR_LIFE, NR_TIME, NR_CAPS, NR_FORMS, NR_SHIPS, NR_STAGE, NR_WINS, NR_STYLE, NR_KI, NR_N };
+static inline uint32_t nr_mask(int i, int *at) { static const uint8_t k[NR_N][2] = {{0, 3}, {3, 3}, {6, 1}, {7, 1}, {8, 1}, {9, 4}, {13, 2}, {15, 1}, {16, 1}}; *at = k[i][0]; return (1u << k[i][1]) - 1u; }
+static inline int nr_get(uint32_t w, int i) { int at; const uint32_t m = nr_mask(i, &at); return (int)(w >> at & m); }
+static inline uint32_t nr_set(uint32_t w, int i, int v) { int at; const uint32_t m = nr_mask(i, &at); return (w & ~(m << at)) | ((uint32_t)v & m) << at; }
+static inline int nr_bars(uint32_t w) { const int v = nr_get(w, NR_LIFE); return v ? v : 5; }
+static inline int nr_secs(uint32_t w) { static const short k[8] = {180, 60, 90, 120, 300, 180, 180, 180}; return k[nr_get(w, NR_TIME)]; }
+uint32_t np_rules(void);                                 /* those of this match */
+int np_score(int won[2]);                                /* a table's set: the wins of each side; how many decide it, 0 none */
+void np_hunt(int balls);                                 /* the Sphere Hunt's queue: so many of the Discord's dragon balls at stake */
 #define ONLINE_BARS 5                                    /* the health every fighter has in a match (runtime/balance.c, secret.c) */
 int np_leaving(void);
 uint32_t np_leave_buttons(int menu);
@@ -53,13 +66,16 @@ enum { NV_REMATCH, NV_CHANGE, NV_LOBBY, NV_MAIN, NV_NONE = 255 };
 typedef struct {
     int known;                                           /* this menu's board came: the rest is the judge's word */
     int side, row[2], ok[2], open[2];                    /* side: this game's, -1 who watches */
-    int secs, left, allowed;                             /* left: rematches, NV_NONE no limit; allowed: a bit for each row */
+    int secs, left, allowed, other;                      /* left: rematches, NV_NONE no limit; allowed: a bit for each row; other: what the other
+                                                            player may choose (who watches: allowed the first one's, other the second's) */
     int flow, now, choice[2];                            /* flow -1: not decided yet; now: this is the step it takes effect */
 } NpVote;
 int np_votes(void);
 void np_vote(NpVote *v);
 void np_vote_set(int row, int ok);                       /* this player's arrow, each step: told when it changes */
 void np_vote_done(int flow);                             /* the decision is carried out */
+int np_points(int p[7]);                                 /* a ranked fight's points, told once it is counted: each side's, how much of it is a
+                                                            bonus, its placement fights (0: placed), and how many there are. 0: not told */
 int np_winner(void);                                     /* 0, 1, -1 (none) of the last fight */
 int np_in_fight(void);
 int np_giving_up(void);                                  /* START held in a fight: the seconds until it is given up */

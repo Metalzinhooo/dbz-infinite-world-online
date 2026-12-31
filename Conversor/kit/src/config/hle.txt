@@ -164,6 +164,7 @@ site 00132ab8 hle_mpk_lookup2
 0020f000 hle_fight_capsules asguest
 # (its competitive rules, runtime/comp.h)
 00223f50 hle_step_go asguest
+00231740 hle_struck asguest
 00221a20 hle_blow asguest
 0022f7e0 hle_fx_blow asguest
 002353b0 hle_damage asguest
@@ -185,6 +186,15 @@ site 00132ab8 hle_mpk_lookup2
 00255cb0 hle_training_stats asguest
 00246f60 hle_training_damage asguest
 00247900 hle_training_damage2 asguest
-00231740 hle_punch_boxes asguest
-00231eb0 hle_grab_boxes asguest
-00225560 hle_shot_boxes asguest
+# training pause: the port draws the menu and has a page of its own (trainhud.c)
+0024e690 hle_train_pause asguest
+0024af60 hle_train_pause_draw asguest
+0024aac0 hle_train_psdrw asguest
+0024a720 hle_train_ask_draw asguest
+0024c950 hle_pause_draw asguest
+0024c4d0 hle_pause_ask_draw asguest
+00248430 hle_pause_question asguest
+00248de0 hle_pause_moves asguest
+00247e00 hle_pause_window asguest
+002506d0 hle_pause_keys asguest
+002035d0 hle_player_commands asguest

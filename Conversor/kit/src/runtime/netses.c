@@ -26,11 +26,13 @@ static char s_error[96];
 static char s_ask[ASKS][160], s_said[SAIDS][64], s_chat[CHATS][128];
 static uint32_t s_ask_in, s_ask_out, s_said_in, s_said_out;
 static SesBlock s_have[SES_N], s_new, s_mine[SES_N];
-static char s_mid[12], s_token[20], s_inv[64];
+static char s_mid[12], s_token[20], s_inv[4][160];
+static uint32_t s_inv_in, s_inv_out;
+static volatile int s_yield;                 /* the account went to another game while this one only listened */
 static const struct { const char *word; int block; } k_heads[] = {
     {"PROF ", SES_PROF}, {"TOP ", SES_TOP}, {"SEASON ", SES_SEASON}, {"FRIENDS", SES_FRIENDS}, {"ROOMS", SES_ROOMS},
     {"MATCHES", SES_MATCHES}, {"LOBBIES", SES_LOBBIES}, {"THRONES ", SES_THRONES}, {"LB ", SES_LOBBY},
-    {"CARD ", SES_CARD}, {"FOUND", SES_FOUND}, {"SHOP ", SES_SHOP}, {"GOALS ", SES_GOALS}, {"CHESTS ", SES_CHESTS}, {"BOX", SES_BOX}};
+    {"CARD ", SES_CARD}, {"FOUND", SES_FOUND}, {"SHOP ", SES_SHOP}, {"GOALS ", SES_GOALS}, {"CHESTS ", SES_CHESTS}, {"BOX", SES_BOX}, {"LSEE", SES_LSEE}, {"BALLS ", SES_BALLS}};
 
 static uint64_t now_ms(void) { return plat_time_us() / 1000u; }
 int ses_field(const char *l, int i, char *out, int max) {
@@ -54,7 +56,7 @@ static void said(const char *l) {
 /* (s_mx held) a line of the server's; in: the block it is in the middle of, -1: none */
 static int heard(const char *l, int in) {
     if (!strncmp(l, "CH ", 3)) { snprintf(s_chat[s_chats++ % CHATS], sizeof s_chat[0], "%.127s", l + 3); return in; }
-    if (!strncmp(l, "INV ", 4)) { snprintf(s_inv, sizeof s_inv, "%.63s", l + 4); return in; }
+    if (!strncmp(l, "INV", 3)) { if (s_inv_in - s_inv_out < 4) snprintf(s_inv[s_inv_in++ & 3], sizeof s_inv[0], "%.159s", l); return in; }
     if (!strncmp(l, "MATCH ", 6)) { if (sscanf(l + 6, "%11s %19s", s_mid, s_token) != 2) s_mid[0] = 0; return in; }
     if (in >= 0) {
         if (!strcmp(l, in == SES_LOBBY ? "LE" : "END")) { keep(in); return -1; }
@@ -91,6 +93,7 @@ static void account_job(void) {
 
 static void *ses_thread(void *arg) {
     (void)arg;
+    plat_thread_pin("session");
     char l[400], err[96];
     for (;;) {
         if (s_acc == 1) account_job();
@@ -107,7 +110,7 @@ static void *ses_thread(void *arg) {
         }
         uint64_t spoke = now_ms(), heard_at = spoke;
         uint64_t timed = 0, timed_next = 0;    /* this game's ping to the server, by a P and its answer: told to it for the lobby */
-        int ms_told = -100;
+        int ms_told = -100, knows = 0;
         int in = -1, elsewhere = 0, ok = np_say(c, "P\n");   /* (the first line makes this connection the session) */
         LOCK;
         s_ask_out = s_ask_in;                /* (asked of a connection that is gone) */
@@ -122,9 +125,11 @@ static void *ses_thread(void *arg) {
             if (ok < 0) { ok = np_say(c, l); spoke = now_ms(); }
             else {
                 LOCK;
-                char on[4];    /* (a server that shows the pings says so: the eighth word of its lobby's head) */
-                ses_field(s_have[SES_LOBBY].head, 7, on, sizeof on);
+                char on[4], ru[12];    /* (and one that has rooms with rules of their own, by a ninth: it is told that this game knows them)
+                                   (a server that shows the pings says so: the eighth word of its lobby's head) */
+                ses_field(s_have[SES_LOBBY].head, 7, on, sizeof on), ses_field(s_have[SES_LOBBY].head, 8, ru, sizeof ru);
                 UNLOCK;
+                if (ru[0] && !knows) knows = 1, ok = np_say(c, "KNOWS 1\n");
                 const uint64_t t = now_ms();
                 if (on[0] == '1' && t >= timed_next && !timed) { ok = np_say(c, "P\n"); spoke = timed = t; timed_next = t + 5000; }
                 else if (t - spoke > 10000) { ok = np_say(c, "P\n"); spoke = t; }
@@ -150,6 +155,7 @@ static void *ses_thread(void *arg) {
             UNLOCK;
         }
         np_hang_up(c);
+        if (elsewhere == 1 && s_want == 2) { s_yield = 1, s_want = 0; rt_log("online: the account is in use in another game: this one only listened"); }
         if (!s_want || s_acc == 1) continue;
         rt_log("online: the menus' connection fell%s", elsewhere == 2 ? ": this version is not the newest" : elsewhere ? ": the account is in use in another game" : "");
         LOCK;
@@ -163,6 +169,8 @@ static void *ses_thread(void *arg) {
 
 static void ses_start(void);
 void ses_on(int on) {
+    if (on == 1) s_yield = 0;
+    if (on == 2 && s_yield) on = 0;
     s_want = on;
     if (on) ses_start();
 }
@@ -241,11 +249,10 @@ int ses_match(char mid[12], char token[20]) {
     UNLOCK;
     return ok;
 }
-int ses_invite(char code[8], char from[12], char lobby[16]) {
+int ses_call(char *out, int max) {
     LOCK;
-    int ok = s_inv[0] != 0;
-    if (ok) ses_field(s_inv, 0, code, 8), ses_field(s_inv, 1, from, 12), ses_field(s_inv, 2, lobby, 16);
-    s_inv[0] = 0;
+    int ok = s_inv_in != s_inv_out;
+    if (ok) snprintf(out, (size_t)max, "%s", s_inv[s_inv_out++ & 3]);
     UNLOCK;
     return ok;
 }
@@ -283,12 +290,14 @@ int ses_hud(char *out, int max) {
     else if (np_watching()) {
         if (!np_in_fight()) from = np_step();
         uint32_t s = (np_step() - from) / 60u;
-        if (np_replaying()) snprintf(out, (size_t)max, tr("%s   %s VS %s   %u:%02u   R1: FASTER   HOLD START TO LEAVE"), np_replay_fast() ? "REPLAY >>" : "REPLAY", np_player(0), np_player(1), s / 60u, s % 60u);
+        if (np_replaying()) snprintf(out, (size_t)max, tr("%s   %s VS %s   %u:%02u   R1: FASTER   HOLD START TO LEAVE"), np_replay_fast() ? "REPLAY >>" : "REPLAY", np_player(0), np_player(1), s / 60u, s % 60u), at = (int)strlen(out), snprintf(out + at, (size_t)(max - at), "   %s", tr("L1: COMMANDS"));
         else snprintf(out, (size_t)max, tr("%s VS %s   %u:%02u   %d WATCHING   HOLD START TO LEAVE"), np_player(0), np_player(1), s / 60u, s % 60u, n);
     } else if (np_giving_up()) snprintf(out, (size_t)max, tr("KEEP HOLDING TO LEAVE THE FIGHT: YOU LOSE IT  %d"), np_giving_up());
     else {
         if (g_ses_show_ping && np_ping_ms() >= 0) at = snprintf(out, (size_t)max, "%d MS", np_ping_ms());
         if (np_slow_rival()) at += snprintf(out + at, (size_t)(max - at), "%s%s", at ? "   " : "", tr("YOUR RIVAL'S GAME IS RUNNING SLOW"));
+        int won[2]; const int need = np_score(won);
+        if (need > 1) at += snprintf(out + at, (size_t)(max - at), "%s%d X %d", at ? "   " : "", won[0], won[1]);
         if (n > 0) snprintf(out + at, (size_t)(max - at), tr(("%s%d WATCHING")), at ? "   " : "", n);
     }
     return out[0] != 0;

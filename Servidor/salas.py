@@ -41,7 +41,7 @@ from comandos import Watch
 from controle import Control
 from correio import Mail
 from decisao import MAIN
-from esferas import Spheres
+from esferas import PAIR_DAY, Spheres
 from legado import Legacy
 from lobby import Lobby
 from painel import Panel, copy
@@ -88,6 +88,7 @@ class Player:
         self.session = self.lobby = self.match = self.seat = self.watching = None
         self.blocked, self.rank, self.level, self.rtt, self.conns = set(), -1, 0, 0, 0
         self.last_rival, self.last_at, self.seen, self.links, self.version = '', 0, [], set(), ''
+        self.knows = False                                        # (o jogo dele sabe das regras de sala)
 
     def occupied(self):
         return bool(self.match or self.seat or self.watching)
@@ -128,6 +129,7 @@ class Server:
         self.saved = {}                                            # (quando cada conta mandou o save pela ultima vez)
         self.hashing = asyncio.Semaphore(2)
         self.players, self.rooms, self.queue, self.matches, self.lobbies = {}, {}, [], {}, {}
+        self.calls = {}                                           # (quem chamou, quem foi chamado) -> (quando, ainda vale)
         self.legacy, self.played = Legacy(), 0
         self.control = Control(self)                               # (o que o dono mudou pelo app: antes de tudo o que le os ajustes)
         self.mail, self.watch, self.alerts, self.reports = Mail(self), Watch(self), Alerts(self), Reports(self)
@@ -328,7 +330,7 @@ class Server:
             made = self.new_ip[ip] = [t for t in self.new_ip.get(ip, ()) if now - t < 3600]
             if not good_name(name):
                 return None, 'NAME'
-            if not PASSWORD.match(password) or password.upper() == name or len(set(password)) < 4:
+            if not PASSWORD.match(password):
                 return None, 'WEAK'
             if self.bank.taken(name):
                 return None, 'TAKEN'
@@ -370,7 +372,7 @@ class Server:
             if go and await go[0].run(go[1], conn):
                 return
             # (o outro sumiu antes do comeco: quem estava na fila volta para ela)
-            if seat.kind not in 'CR' or conn.raw.is_closing():
+            if seat.kind[0] not in 'CRE' or conn.raw.is_closing():
                 conn.write(b'NO GONE\n')
                 await conn.drain()
                 return
@@ -407,8 +409,10 @@ class Server:
         finally:
             reading.cancel()
 
-    def pair(self, a, b, kind, delay=0, private=False, where=None, title=''):
-        m = Match(self, kind, [a.p, b.p], self.delay_for(a.p, b.p, delay), private, where, title)
+    def pair(self, a, b, kind, delay=0, private=False, where=None, title='', stake=0):
+        m = Match(self, kind, [a.p, b.p], self.delay_for(a.p, b.p, delay), private, where, title, stake=stake)
+        if stake:
+            self.spheres.hold([a.p.pid, b.p.pid], True)
         for i, x in enumerate((a, b)):
             x.go.set_result((m, i))
             x.p.seat = None
@@ -484,7 +488,10 @@ class Server:
 
     async def do_queue(self, conn, p, rest):
         rest, _, near = rest.partition(' ')                        # (1: so rivais da mesma regiao)
-        if rest not in ('C', 'R'):
+        if rest not in ('C', 'R', 'E1', 'E2', 'E3'):
+            return
+        if rest[0] == 'E' and (no := self.spheres.why_not(p.pid, int(rest[1]))):
+            conn.write(('NO %s\n' % no).encode())
             return
         if rest == 'R' and (wait := self.bank.locked(p.pid)):
             conn.write(b'NO LOCKED %d\n' % wait)
@@ -545,10 +552,13 @@ class Server:
         self.played += 1
         pids = [p.pid for p in m.players]
         if m.kind == 'R':
-            self.bank.ranked(m.mid, k, pids, chars, winner, reason, m.seconds(), steps, left)
+            if out := self.bank.ranked(m.mid, k, pids, chars, winner, reason, m.seconds(), steps, left):
+                m.points(out)
         else:
             self.bank.casual(m.mid, k, m.kind, pids, chars, winner, reason, m.seconds(), steps)
         self.bank.shop.fight(m.mid, k, m.kind, pids, winner, steps, left)
+        if m.stake and winner >= 0:
+            self.spheres.won(m.mid, pids[winner], pids[1 - winner], m.stake)
         for p in m.players:
             self.refresh(p)
 
@@ -556,8 +566,10 @@ class Server:
         for i, p in enumerate(m.players):
             if p.match is m:
                 p.match = None
-            if m.kind == 'R':
+            if m.kind in 'RE':
                 p.last_rival, p.last_at = m.players[1 - i].pid, time.monotonic()
+        if m.stake:
+            self.spheres.hold([p.pid for p in m.players], False)
         if m.kind in 'LK':
             m.where[0].ended(m, left, reason)
         for i, p in enumerate(m.players):                         # (quem escolheu o menu principal deixa o lobby)
@@ -572,7 +584,7 @@ class Server:
         c, wait = self.cfg['busca'], now - max(a.since, b.since)
         if a.p is b.p or b.p.pid in a.p.blocked or a.p.pid in b.p.blocked:
             return None
-        if a.kind == 'R' and a.p.ip == b.p.ip and not c['mesmo_ip_ranqueada']:
+        if a.kind[0] in 'RE' and a.p.ip == b.p.ip and not c['mesmo_ip_ranqueada']:
             return None
         if a.p.rtt + b.p.rtt > c['ping_max'] and wait < c['ping_livre_s']:
             return None
@@ -587,6 +599,12 @@ class Server:
                 known[s.p.pid] = self.bank.rating(s.p.pid)
         ra, rb = known[a.p.pid], known[b.p.pid]
         diff = abs(ra['mmr'] - rb['mmr'])
+        if a.kind[0] == 'E':
+            n = int(a.kind[1])
+            if any(self.spheres.why_not(x.p.pid, n) for x in (a, b)) or self.spheres.met(a.p.pid, b.p.pid) >= PAIR_DAY:
+                return None
+            if a.p.last_rival == b.p.pid and now - max(a.p.last_at, b.p.last_at) < c['repetir_rival_s']:
+                return None
         if a.kind == 'R':
             if diff > c['janela_mmr'] + c['mmr_por_s'] * wait + (ra['rd'] + rb['rd']) / 4:
                 return None
@@ -598,7 +616,7 @@ class Server:
 
     def matchmake(self):
         now, known = time.monotonic(), {}
-        for kind in 'RC':
+        for kind in ('R', 'C', 'E1', 'E2', 'E3'):
             waiting = [s for s in self.queue if s.kind == kind and s.p.rtt and not s.go.done()]
             pairs = sorted((c, i, k) for i, a in enumerate(waiting) for k, b in enumerate(waiting[:i]) if (c := self.cost(a, b, now, known)) is not None)
             for _, i, k in pairs:
@@ -606,7 +624,7 @@ class Server:
                 if a in self.queue and b in self.queue:
                     self.queue.remove(a)
                     self.queue.remove(b)
-                    self.pair(b, a, 'R' if kind == 'R' else 'Q')
+                    self.pair(b, a, {'R': 'R', 'C': 'Q'}.get(kind, 'E'), stake=int(kind[1]) if kind[0] == 'E' else 0)
         for a in [s for s in self.queue if s.kind == 'C' and s.p.rtt]:     # (e as salas abertas, publicas e sem senha)
             for room in self.rooms.values():
                 h = room.seat
@@ -620,6 +638,18 @@ class Server:
             log.info('temporada %d comecou', self.bank.season)
             for p in self.players.values():
                 self.refresh(p)
+
+    def note_queue(self):
+        """Quantos esperam em cada fila (sem nomes), para o aviso do Discord."""
+        now = tuple(sum(s.kind == k for s in self.queue) for k in 'CR')
+        if now != getattr(self, 'queue_noted', None):
+            here = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dados')
+            if os.path.isdir(here):
+                path = os.path.join(here, 'fila.json')
+                with open(path + '.tmp', 'w') as f:
+                    f.write('{"casual": %d, "ranqueada": %d}' % now)
+                os.replace(path + '.tmp', path)
+            self.queue_noted = now
 
     async def clock(self):
         n = 0
@@ -644,11 +674,14 @@ class Server:
                 if n % 4 == 0:
                     self.control.beat()
                     self.release.beat()
+                    self.note_queue()
                 if n % 40 == 0:
                     self.sweep(now)
                 if n % 20 == 0:
                     self.spheres.step()
                     self.robot.step()
+                if n % 40 == 0:
+                    self.panel.tick()
                 if n % 240 == 0:
                     self.panel.sample()
                 if n % 2400 == 0 and not any(m.kind == 'R' and not m.over for m in self.matches.values()):

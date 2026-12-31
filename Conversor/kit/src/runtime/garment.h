@@ -34,6 +34,7 @@ static void sew(Strip *s, Hang hang) {
 }
 /* a surface told by a function of a and b (0 to 1), n strips of SEG along a; hang: NULL when it is fixed to the bone at hand */
 static int s_round;                                         /* the surface goes on past its edges: its two ends are one seam */
+static float s_lining;                                       /* how far within the cloth its other side lies: the game draws both sides of all, and two in one place fight */
 static void sheets(Surface f, int n, int rows, int color, float side, Hang hang) {
     for (int r = 0; r < rows; r++)
         for (int c = 0; c < n; c++) {
@@ -45,6 +46,7 @@ static void sheets(Surface f, int n, int rows, int color, float side, Hang hang)
                 const V3 da = sub(f(a0 + e, b0).p, f(a0 - e, b0).p), db = sub(f(a0, b0 + e).p, f(a0, b0 - e).p);
                 s->p[k] = q.p;
                 s->n[k] = mul(unit(cross(da, db)), side);
+                s->p[k] = add(s->p[k], mul(s->n[k], s_lining));
                 s->uv[k][0] = q.u;
                 s->uv[k][1] = q.v;
             }
@@ -97,6 +99,7 @@ typedef struct { float x, ahead, behind, side_y, ahead_y, behind_y; } Ring;
 #define RINGS 13
 static const Ring k_ring[RINGS] = {
     {1.84f, 1.40f, 1.54f, -1.36f, -1.48f, -1.50f}, {1.79f, 1.38f, 1.50f, -.90f, -.94f, -.94f}, {1.69f, 1.35f, 1.42f, -.25f, -.25f, -.25f}, {1.62f, 1.32f, 1.28f, .55f, .55f, .55f}, {1.66f, 1.38f, 1.26f, 1.40f, 1.40f, 1.40f}, {1.82f, 1.57f, 1.43f, 2.30f, 2.25f, 2.30f}, {1.95f, 1.63f, 1.50f, 3.05f, 2.95f, 3.00f}, {2.04f, 1.61f, 1.50f, 3.65f, 3.38f, 3.55f}, {2.05f, 1.54f, 1.41f, 4.16f, 3.70f, 4.00f}, {1.90f, 1.45f, 1.28f, 4.60f, 3.96f, 4.36f}, {1.56f, 1.34f, 1.09f, 4.84f, 4.18f, 4.66f}, {1.12f, 1.22f, .91f, 4.96f, 4.36f, 4.88f}, {.80f, 1.10f, .79f, 5.03f, 4.48f, 5.01f}};
+static float s_girth;                                       /* a shirt tucked into jeans: how much fuller its waist is (0: it hangs out over them) */
 static float s_hem, s_open, s_ease, s_neck;                         /* where the hem is, in rings; the V's foot (0: a round neck); how much closer to the body; how much wider his neck is */
 static float ring_at(int field, float t) {                  /* (Catmull-Rom between the rings) */
     int i = (int)t;
@@ -107,6 +110,7 @@ static float ring_at(int field, float t) {                  /* (Catmull-Rom betw
 #undef R
     return b + .5f * q * (c - a + q * (2 * a - 5 * b + 4 * c - d + q * (3 * (b - c) + d - a)));
 }
+static float s_box;                                         /* a shirt worn out over jeans: it falls straight from the chest, no waist (0: cut to him) */
 static float s_slim = 1;                                    /* how close the whole clothes are cut (natal.h): 1 as a shirt, loose */
 static V3 body_at(float th, float t) {                      /* th from ahead (0) to his left */
     const float c0 = cosf(th), s0 = sinf(th), e = .80f + .2f * smooth(8, 12, t), c = spow(c0, e), s = spow(s0, e);
@@ -114,7 +118,9 @@ static V3 body_at(float th, float t) {                      /* th from ahead (0)
     const float pull = .035f * hump(t, 7, 1.3f) * sinf(fabsf(s0) * 9 + t * 3) * fabsf(c0);
     const float nk = s_neck * smooth(8, 11.2f, t), x = ring_at(0, t) - s_ease + fold + pull + nk, z = ring_at(c0 > 0 ? 1 : 2, t) - s_ease + fold + pull + (c0 > 0 ? 0 : nk);
     const float cut_ = 1 - (1 - s_slim) * (.35f + .45f * hump(t, 2.6f, 2.6f)), cutz = 1 - (1 - s_slim) * (.20f + .30f * hump(t, 2.6f, 2.6f));
-    return (V3){s * x * cut_, ring_at(3, t) * s0 * s0 + ring_at(c0 > 0 ? 4 : 5, t) * c0 * c0, c * z * cutz};
+    const float fat = s_girth * hump(t, 4.0f, 2.6f) - s_girth * 1.6f * smooth(3.45f, 2.9f, t);   /* (its waist is the narrowest ring; under the jeans' edge it goes in) */
+    const float box = s_box * smooth(7.5f, 4.0f, t), bx = x + box * fmaxf(0, 2.02f - x), bz = z + box * fmaxf(0, (c0 > 0 ? 1.56f : 1.50f) - z);
+    return (V3){s * bx * cut_ * (1 + fat), ring_at(3, t) * s0 * s0 + ring_at(c0 > 0 ? 4 : 5, t) * c0 * c0, c * bz * cutz * (1 + .7f * fat)};
 }
 static float neck_ring(float th) {                          /* how far up the cloth goes there: the open neck's V */
     if (s_open <= 0 || cosf(th) <= 0) return RINGS - 1;
@@ -218,7 +224,7 @@ static Spot sleeve_at(float a, float b) {
     const float u = g->out + (g[1].out - g->out) * q;
 #define M(x) (g->x + (g[1].x - g->x) * k)
     const float elbow = s_arm.n > 7 ? .055f * hump(u, 4.3f, .75f) * sinf(u * 11 + 1.5f * s) + .035f * hump(u, 5.8f, .5f) * sinf(u * 14 + c) : .035f * smooth(2.8f, 3.9f, u) * sinf(3 * th + 1);
-    const float y = c > 0 ? M(up) : M(down), z = M(wide);
+    const float loose = s_girth > 0 ? .18f * smooth(1.8f, 2.6f, u) : 0, y = (c > 0 ? M(up) : M(down)) + loose, z = M(wide) + loose;      /* (his arm, bent, fills it) */
 #undef M
     return (Spot){{s_arm.way * u, 3.95f + c * (y + elbow), s * (z + elbow)}, s_arm.u0 + (s_arm.u1 - s_arm.u0) * a, s_arm.v0 + (s_arm.v1 - s_arm.v0) * b};
 }
@@ -242,6 +248,7 @@ typedef struct { float y, mid, out, in, ahead, behind; } Leg;
 static const Leg k_leg[LEGS] = {
     {.95f, .00f, 1.40f, .00f, 1.18f, 1.16f}, {.55f, .00f, 1.43f, .00f, 1.20f, 1.20f}, {-.10f, .00f, 1.50f, .00f, 1.21f, 1.32f}, {-.80f, .00f, 1.62f, .00f, 1.21f, 1.40f}, {-1.45f, .03f, 1.70f, .03f, 1.19f, 1.40f}, {-1.95f, .55f, 1.23f, .53f, 1.17f, 1.32f}, {-2.50f, .95f, .90f, .89f, 1.13f, 1.22f}, {-3.30f, 1.00f, .87f, .86f, 1.06f, 1.10f}, {-4.10f, 1.00f, .82f, .79f, 1.00f, 1.00f}, {-4.75f, 1.00f, .80f, .77f, .97f, .93f}, {-5.40f, 1.00f, .79f, .76f, .92f, .96f}, {-6.30f, 1.00f, .81f, .79f, .91f, 1.02f}, {-7.20f, 1.00f, .87f, .84f, .97f, 1.08f}, {-8.00f, 1.00f, .94f, .89f, 1.05f, 1.10f}, {-8.70f, 1.00f, .93f, .88f, 1.05f, 1.07f}, {-9.20f, 1.00f, .87f, .83f, 1.00f, .96f}, {-9.50f, 1.00f, .88f, .83f, 1.03f, .97f}, {-9.78f, 1.00f, .88f, .83f, 1.05f, .97f}};
 static float s_way, s_jeans_v[2];                           /* 1 his left, -1 his right */
+static float s_jeans_hem;                                       /* the hem of what goes over them: above it they are drawn in, not to show through */
 static float leg_at(int field, float t) {
     int i = (int)t;
     i = i > LEGS - 2 ? LEGS - 2 : i;
@@ -254,7 +261,8 @@ static Spot jeans_at(float a, float b) {                    /* a from ahead, out
     float w = .060f * hump(y, -5.0f, .9f) * sinf(y * 8 + s0) * (.35f + .65f * back) + .055f * hump(y, -8.9f, .75f) * sinf(y * 9.5f + 1.3f * s0 + .8f * s_way);
     w += .040f * hump(y, -2.6f, .8f) * sinf(y * 6 + 3 * th) + .030f * hump(y, -6.8f, 1.2f) * sinf(3 * th + y * 2 + s_way);
     const float x = leg_at(1, t) + (s0 > 0 ? leg_at(2, t) + w : leg_at(3, t) + w * top) * s, z = (leg_at(c0 > 0 ? 4 : 5, t) + w) * c;
-    return (Spot){{s_way * (x < .004f ? .004f : x), y, z}, (.95f - y) / 10.73f * .996f + .002f, s_jeans_v[0] + (s_jeans_v[1] - s_jeans_v[0]) * (.01f + .98f * a)};
+    const float fat = 4.5f * s_girth * smooth(-1.9f, .5f, y) - (s_jeans_hem < 0 ? .08f * smooth(s_jeans_hem, s_jeans_hem + .5f, y) : 0);     /* (as wide as the shirt in them) */
+    return (Spot){{s_way * (x < .004f ? s_girth > 0 ? -.006f : .004f : x * (1 + fat)), y, z * (1 + .8f * fat)}, (.95f - y) / 10.73f * .996f + .002f, s_jeans_v[0] + (s_jeans_v[1] - s_jeans_v[0]) * (.01f + .98f * a)};
 }
 static Spot jeans_inside(float a, float b) {
     const Spot s = jeans_at(a, 1 - .10f * b);

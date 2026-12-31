@@ -3,7 +3,7 @@
 #define CONFIG_H
 #include <stdint.h>
 enum { CF_LANG, CF_FULL, CF_SIZE, CF_VSYNC, CF_FPS, CF_WIDE, CF_RES, CF_MIP, CF_SHARP, CF_DEFLICK, CF_GRADE, CF_BRIGHT, CF_CONTRAST, CF_COLOUR,
-       CF_MASTER, CF_MUSIC, CF_FX, CF_BACKMUTE, CF_DEAD, CF_RUMBLE, CF_OTHERPADS, CF_MOUSE, CF_BURST, CF_SMOOTH, CF_N };
+       CF_MASTER, CF_MUSIC, CF_FX, CF_BACKMUTE, CF_DEAD, CF_RUMBLE, CF_OTHERPADS, CF_MOUSE, CF_BURST, CF_SMOOTH, CF_LIGHT, CF_SOFTSHADOW, CF_ICONS, CF_METER, CF_INPUTS, CF_TEX, CF_SKINFX, CF_N };
 extern volatile int g_cfg[CF_N];
 extern volatile uint32_t g_cfg_serial;              /* goes up with each change */
 void config_load(void);                             /* once, before the game reads its environment */
@@ -23,6 +23,11 @@ enum { PB_UP, PB_RIGHT, PB_DOWN, PB_LEFT, PB_Y, PB_B, PB_A, PB_X, PB_LB, PB_RB, 
 enum { PK_XBOX, PK_SONY, PK_OTHER, PK_N };
 extern uint8_t g_key_map[512];                      /* a key's scancode: the input it gives, plus 1 */
 extern uint8_t g_pad_map[PK_N][PB_N];               /* a controller's button: the same */
+/* the buttons' pictures: those of what was used last, or the player's choice (CF_ICONS) */
+enum { IK_KEYS, IK_XBOX, IK_SONY, IK_SWITCH, IK_N };
+int input_kind(void);                               /* IK_* */
+int input_button(int in);                           /* the controller's button (PB_*, below PB_RAW) that gives an input, -1 none */
+int input_key(int in);                              /* the key's scancode, 0 none */
 void config_bind_key(int in, int scancode);         /* the input gets that key; what the key gave before gets the old one */
 void config_bind_pad(int kind, int in, int button);
 void config_binds_default(int kind);                /* -1 the keyboard */

@@ -445,7 +445,8 @@ static V3 spin(int wave, V3 p, float now, int dir) {
 static V3 drift(const float uv[][2], V3 p, float now, int dir) {
     const V3 c = {uv[0][0], uv[0][1], uv[1][0]};
     const float at = now * uv[2][1] + uv[1][1], q = at - floorf(at), n = floorf(at), kind = uv[2][0];
-    const float big = kind > 2 ? 1 : kind > 1 ? .25f + .75f * fabsf(sinf(PI * q * 2)) : q < .15f ? q / .15f : q > .6f ? (1 - q) / .4f : 1;
+    const float sw = sinf(PI * q * 2), in_ = q < .2f ? q / .2f : q > .55f ? (1 - q) / .45f : 1;      /* (eased: none pops or turns sharp) */
+    const float big = kind > 2 ? 1 : kind > 1 ? .25f + .75f * sw * sw : in_ * in_ * (3 - 2 * in_);
     const float a = now * (kind > 1 ? .5f : .8f) + uv[1][1] * 9, ca = cosf(a), sa = sinf(a), g = uv[1][1] * 33.3f + (kind > 1 ? now * .35f : 1.3f * q + n * 2.4f), r = c.x * (kind > 1 ? 1 : kind > 0 ? 1 + .15f * sinf(5 * q + g) : 1.12f - .3f * q);
     if (!dir) p = sub(p, c);
     p = (V3){p.x * ca + p.z * sa, p.y, p.z * ca - p.x * sa};       /* (it turns) */

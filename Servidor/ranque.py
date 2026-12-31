@@ -79,6 +79,18 @@ def rp_change(c, rp, mmr, rd, omr, ord_, score):
     return round(max(-c['perda_max'], min(c['ganho_max'], base)))
 
 
+def bonus(c, d, rp, score, fight, streak):
+    """O que se soma ao RP de uma luta. d: o que rp_change deu; fight: 0 a primeira do confronto, 1 a revanche;
+    streak: vitorias seguidas, com esta. Quem vence a revanche ganha mais; a perda dela e a de sempre, para valer a pena
+    aceitar. Quem embala ganha um pouco mais, e quem esta comecando perde menos."""
+    if score == 1:
+        more = d * c['revanche_mais'] / 100 if fight else 0
+        return round(more) + max(0, min(c['sequencia_max'], (streak - c['sequencia_de'] + 1) * c['sequencia_mais']))
+    if score == 0 and rp < c['iniciante_rp']:
+        return round(-d * c['iniciante_alivio'] / 100)
+    return 0
+
+
 def rank(ranks, rp):
     """(patente 0-12, nivel 0-2, RP em que o nivel comeca, RP do proximo nivel ou -1)"""
     flat = [(r, l, at) for r, (_, levels) in enumerate(ranks) for l, at in enumerate(levels)]

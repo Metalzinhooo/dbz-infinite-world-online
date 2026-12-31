@@ -1,10 +1,11 @@
 /* Made by _natal/teste from the models: the meshes of their first costumes, by their first strip (its vertices, its s t). kind: 1 clothes, not
-   drawn under the Christmas ones; 2 what is on his head, for the hat */
+   drawn under the Christmas ones; 2 what is on his head, for the hat; 0 drawn as it is
+   (the Goku of the fourth's jaw and mouth, made as a shirt is by the list) */
 static const struct { uint32_t n; uint64_t hash; uint8_t kind; } k_natal_under[] = {
 {7,0x3cb0d67a68b41bf1ull,2}, {7,0xd1136275e42d0390ull,1}, {7,0xd5e4fdf39414932eull,1}, {9,0x04810b771e3a90daull,2}, {10,0x6764c747bca78e0eull,1}, {10,0x91e47af620944095ull,1}, {11,0x21d33f7c6cac44dbull,1}, {11,0x83a79fca5bc030f4ull,1},
 {11,0xd76910414c8f87f0ull,1}, {12,0xc84da17f165bf954ull,2}, {12,0xd876d8bb65f95ddcull,1}, {13,0x268a62ef52879ac3ull,1}, {13,0x33d0e35b8116b41eull,1}, {13,0xd0c2e7bffb14ada1ull,1}, {13,0xe35a63e9ca515bf2ull,2}, {14,0x11149d87c90b6832ull,1},
 {15,0xe674ef112cffbd8cull,1}, {17,0xb380d15bf297b8c4ull,1}, {19,0x21cd5f3f79c4a0caull,1}, {19,0xc5c94648d8bd6966ull,1}, {19,0xf638998621cb0288ull,1}, {20,0x8269ffaee5c9a253ull,1}, {21,0x305f631193d8aaacull,2}, {23,0x18b0874f273dca31ull,1},
-{23,0x1d7f3f3ce551d637ull,2}, {26,0x91b95a16a55d0eacull,2}, {27,0x4d790299d571147bull,2}, {27,0x4e31968a6c7934fcull,1}, {27,0xb5f22acc60b68a2aull,1}, {28,0x5cbe48dad3ac51eaull,2}, {30,0x8db813b8ca886862ull,2}, {35,0xc81032d9c6d45be6ull,2},
+{23,0x1d7f3f3ce551d637ull,2}, {26,0x91b95a16a55d0eacull,2}, {27,0x4d790299d571147bull,2}, {27,0x4e31968a6c7934fcull,0}, {27,0xb5f22acc60b68a2aull,1}, {28,0x5cbe48dad3ac51eaull,2}, {30,0x8db813b8ca886862ull,2}, {35,0xc81032d9c6d45be6ull,2},
 {35,0xd1aa1ed1a2f381d8ull,1}, {36,0xf160a07cf9428713ull,1}, {38,0xf5f4c59070e61d58ull,1}, {41,0x9f5492bfc55d1ac8ull,1}, {49,0x19cd07c258cf9d8cull,1}, {50,0x63f44612ae45a961ull,1}, {51,0xce6c6573e78592bdull,2}, {66,0xbaeabe0e3bbe911bull,2},
 {8,0x20760688162e2b66ull,2}, {8,0x357f397cb96cd974ull,1}, {9,0x8b297bf6eb3d0c67ull,2}, {10,0xb3e06db2abc84861ull,1}, {11,0xebf6ea3cd00838a0ull,1}, {12,0x249204682fd9450cull,2}, {12,0x3b16e0a29b7a9cb5ull,1}, {13,0xcf99a4cfaaf9ef2cull,1},
 {13,0xe4c10e1cd7f06249ull,1}, {15,0x9dbe122f99c56c86ull,1}, {19,0x623a1787d104ce43ull,2}, {20,0xea0c3f4232be7808ull,1}, {23,0x5c0c3dd882b2dacaull,2}, {24,0xcb8af536e822668aull,2}, {27,0xd474ce0e679abe1cull,2}, {39,0x7595658273ad4146ull,1},

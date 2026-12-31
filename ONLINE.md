@@ -72,6 +72,11 @@ o que chegar primeiro. Os endereços se descobrem por STUN (Cloudflare e Google)
 (`M_PEER`, só se o servidor disser que repassa: bit 8 do GO). Roteadores que não deixam: continua só pelo servidor.
 Um jogo nunca passa mais de 30 passos do que o servidor já tem, para as decisões dele chegarem a tempo.
 
+A ligação direta usa também o IPv6, quando os dois aparelhos têm (no Switch, não): muitas operadoras dividem um IPv4 entre
+várias casas, e aí por ele ela pode não abrir. O endereço vai num segundo `M_PEER`, de 18 bytes, que jogos antigos ignoram e
+servidores antigos repassam. Se um dos caminhos cai na luta, o outro assume. No fim de cada partida, o registro do servidor diz em
+quantos % dos passos houve ligação direta. Para testes: `IW_NET_NO_IPV4`, `IW_NET_NO_IPV6`.
+
 O atraso do servidor vale para o caminho por ele. Se a ligação direta abre antes da luta, o dono da partida mede o ping dela e diz
 o HELLO de novo com um atraso menor (metade do ping de 9 em 10 medidas, mais 12 ms; no mínimo 2 passos), se o servidor
 aceitar (bit 16 do GO); o do servidor vale para quem assiste. Exemplo medido: ping 76 ms, de 6 passos para 4. Se ela não abre, ou
@@ -207,7 +212,7 @@ resumo comparado; em ranqueada, com 30 s de atraso. Lobby vazio some; quem cai d
 
 Antes do menu principal o jogo pede LOG IN, CREATE ACCOUNT ou PLAY OFFLINE. Depois de entrar uma vez, aquele PC lembra.
 
-- O nome é a conta: único, e o mesmo que os outros veem (troca uma vez por dia em PLAYER PROFILE). Senha de 8 a 24
+- O nome é a conta: único, e o mesmo que os outros veem (troca uma vez por dia em PLAYER PROFILE). Senha de 4 a 24
   caracteres. Conta, patente, RP, histórico e amigos ficam só no servidor (SQLite, no celular).
 - A senha nunca é gravada: o servidor guarda um scrypt com sal. Ao entrar, o PC recebe uma chave própria; o servidor
   guarda só o SHA-256 dela, e o PC a guarda em `online-id.txt` cifrada pelo Windows (DPAPI): o arquivo não serve em
@@ -234,7 +239,7 @@ Antes do menu principal o jogo pede LOG IN, CREATE ACCOUNT ou PLAY OFFLINE. Depo
 | Travar na seleção de personagens | 180 s em ranqueada |
 | Perder de propósito para um amigo | mesmo par vale inteiro em 3 lutas por dia, metade até a 5ª, depois nada; mesmo endereço não se enfrenta |
 | Adivinhar senha, usar conta alheia | limite de erros; chaves por aparelho |
-| Botão proibido (L2), controle turbo, macro ou jogo alterado | lido dos controles, em toda luta online: um aviso, depois 1 dia banido, o dobro a cada vez (até 30) |
+| Botão proibido (L2), controle turbo, macro ou jogo alterado | lido dos controles, em toda luta online: um aviso, depois 30 minutos banido, o dobro a cada vez (até 30 dias) |
 
 A leitura (`comandos.py`) conta uma luta como trapaça quando há 3 usos de um botão proibido; o mesmo botão 40 vezes
 seguidas a mais de 20 por segundo; a mesma sequência de 12 toques, no quadro exato, 5 vezes; SELECT, que o jogo certo

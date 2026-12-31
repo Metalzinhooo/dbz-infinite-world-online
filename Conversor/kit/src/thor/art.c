@@ -7,13 +7,27 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 #include <unistd.h>
 
 static int s_fd = -1;
+#ifdef __SWITCH__
+static FILE *s_fp;
+#endif
 static uint64_t s_afs[2];
 static uint32_t u32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static uint32_t u16(const uint8_t *p) { return (uint32_t)(p[0] | p[1] << 8); }
-static int rd(void *d, size_t n, uint64_t o) { return pread(s_fd, d, n, o) == (ssize_t)n; }
+static int rd(void *d, size_t n, uint64_t o) {
+#ifdef __SWITCH__
+    if (!s_fp) return 0;
+    if (fseeko(s_fp, (off_t)o, SEEK_SET) != 0) return 0;
+    size_t got = 0;
+    while (got < n) { size_t r = fread((uint8_t *)d + got, 1, n - got, s_fp); if (r == 0) return 0; got += r; }
+    return 1;
+#else
+    return pread(s_fd, d, n, o) == (ssize_t)n;
+#endif
+}
 
 /* a name in an ISO 9660 folder: where it is and its size */
 static int lookup(uint32_t lsn, uint32_t size, const char *name, uint32_t *l, uint32_t *n) {
@@ -40,15 +54,25 @@ static int lookup(uint32_t lsn, uint32_t size, const char *name, uint32_t *l, ui
 int art_open(const char *iso) {
     uint8_t pv[2048];
     uint32_t l, n, ul, un;
+#ifdef __SWITCH__
+    s_fp = fopen(iso, "rb");
+    if (!s_fp) return -1;
+    s_fd = 1;
+#else
     s_fd = thor_open(iso);
     if (s_fd < 0) return -1;
+#endif
     if (rd(pv, 2048, 16 * 2048) && lookup(u32(pv + 158), u32(pv + 166), "USR", &ul, &un)) {
         static const char *const nm[3] = {"DATA_CMN.AFS", "DATA_USA.AFS", "DATA_ENG.AFS"};   /* (ENG: the European game's) */
         for (int i = 0; i < 3; i++)
             if (lookup(ul, un, nm[i], &l, &n)) s_afs[i > 0] = (uint64_t)l * 2048;
         if (s_afs[0] && s_afs[1]) return 0;
     }
+#ifdef __SWITCH__
+    if (s_fp) { fclose(s_fp); s_fp = NULL; }
+#else
     close(s_fd);
+#endif
     s_fd = -1;
     return -1;
 }

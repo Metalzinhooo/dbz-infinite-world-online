@@ -18,13 +18,13 @@ tela diz o quê, e "Ver log" abre a saída completa (pasta "logs").
 
 SUA CONTA
 Ao abrir o jogo: LOG IN (entrar), CREATE ACCOUNT (criar, com nome e senha de
-8 a 24 caracteres) ou PLAY OFFLINE (sem conta). Escreva pelo teclado e aperte
+4 a 24 caracteres) ou PLAY OFFLINE (sem conta). Escreva pelo teclado e aperte
 Enter em cada campo. O PC lembra de você; para sair: ONLINE > PROFILE >
 ACCOUNT > LOG OUT. Patente, RP, histórico e amigos ficam na conta, em qualquer PC. Não
 use a senha de outro site: não há e-mail para recuperar, só quem cuida do
 servidor cria uma nova.
 
-CONFIGURAÇÕES (menu principal > OPÇÕES, ou F1)
+CONFIGURAÇÕES (menu principal > OPÇÕES)
 Vídeo, gráficos, áudio, controles (troque qualquer botão do teclado ou do
 controle), idioma e online. Seis idiomas: português, inglês, espanhol, francês,
 alemão e italiano. A história e as legendas são imagens do disco: em inglês.
@@ -55,7 +55,7 @@ CONFIGURAÇÕES > ONLINE.
 REGRAS: toda luta online, casual ou ranqueada, tem as mesmas regras, as de
 campeonato: 5 barras de vida, sem itens nem cápsulas de equipamento, sem o
 poder do L2 (Aura Burst) e sem o palco World Tournament. Na História o L2 é o
-original; no Versus e no treino você escolhe em CONFIGURAÇÕES (F1).
+original; no Versus e no treino você escolhe nas OPÇÕES.
 
 ATUALIZAÇÃO: quando sai uma versão nova, clique em "Atualizar agora" no
 launcher ou no app. Saves, conta e configurações continuam.
@@ -78,7 +78,7 @@ CONTROLES (teclado)
 Setas = direcional | W A S D = analógico esquerdo
 I / L / K / J = triângulo / círculo / X / quadrado
 Q / E = L1 / R1 | U / O = L2 / R2 | Enter = START | Backspace = SELECT
-F11 = tela cheia | F1 = configurações | Mouse: clique escolhe em todos os menus, direito volta, meio troca a roupa
+F11 = tela cheia | Mouse: clique escolhe em todos os menus, direito volta, meio troca a roupa
 Tudo pode ser trocado em CONFIGURAÇÕES > CONTROLES. Gamepad funciona como controle de PS2
 
 NO CELULAR (Android 9 ou mais novo)

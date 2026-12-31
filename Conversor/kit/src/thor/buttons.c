@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "buttons.h"
+#include "config.h"
 
 int button_mark(char c, float x, float y) {   /* inside it: pixels from its middle (a button 54 high) */
     float t;
@@ -33,6 +34,38 @@ uint32_t button_color(char c) {   /* 0xBBGGRR */
 
 /* ---- the game's sheets of buttons (216 x 168, known by their upload's hash): painted over as the texture is decoded,
    SCALE times bigger. Each button: its place, width, what is on it. */
+/* what is on a button of the player's own: words in the port's letters (font.bin, 48 x 60 a letter, the capitals from row 17 to 45) */
+extern const uint8_t k_thor_font[];
+const char *plat_key_name(int sc);
+static const char *button_word(char c) {                 /* NULL: the PS2's sign */
+    static const char *const xbox[16] = {"", "", "", "", "Y", "B", "A", "X", "LB", "RB", "LT", "RT", "", "", "LS", "RS"};
+    static const char *const ns[16] = {"", "", "", "", "X", "A", "B", "Y", "L", "R", "ZL", "ZR", "", "", "LS", "RS"};
+    const int kind = input_kind(), in = c == 'P' ? IN_SQUARE : c == 'K' ? IN_TRIANGLE : c == 'G' ? IN_CROSS : c == 'E' ? IN_CIRCLE : c == 'l' ? IN_L1 : c == 'L' ? IN_L2 : c == 'R' ? IN_R1 : -1;
+    if (kind == IK_SONY || in < 0) return NULL;
+    const char *s = "";
+    if (kind == IK_KEYS) { const int sc = input_key(in); if (sc && !(sc >= 79 && sc <= 82)) { static char hold[16][24]; static int at; char *o = hold[at = (at + 1) & 15]; strncpy(o, plat_key_name(sc), 23), s = o; } }
+    else { const int b = input_button(in); if (b >= 0) s = (kind == IK_XBOX ? xbox : ns)[b]; }
+    return *s ? s : NULL;
+}
+static uint32_t word_color(char c) {
+    const char *s = button_word(c);
+    if (input_kind() != IK_XBOX || !s || s[1]) return 0xFFFFFFu;
+    return *s == 'A' ? 0x54D670u : *s == 'B' ? 0x4C54FFu : *s == 'X' ? 0xFF9C48u : 0x2CC8FFu;
+}
+static int word_mark(const char *s, float x, float y, float high, float wide) {      /* high: the capitals' height; closed up to wide */
+    float w = 0, k = high / 29;
+    for (const char *p = s; *p; p++) w += (float)k_thor_font[(uint8_t)*p > 32 && (uint8_t)*p < 127 ? *p - 32 : '?' - 32];
+    float kx = w * k > wide ? wide / w : k;
+    x = x / kx + w / 2, y = y / k + 31;
+    if (y < 0 || y >= 60) return 0;
+    for (const char *p = s; *p; p++) {
+        const int g = (uint8_t)*p > 32 && (uint8_t)*p < 127 ? *p - 32 : '?' - 32;
+        const float adv = (float)k_thor_font[g];
+        if (x >= 0 && x < adv) { const int i = (int)(x + 8); return i < 48 && (k_thor_font[95 + g * 48 * 60 + (int)y * 48 + i] >> 4) > 7; }
+        x -= adv;
+    }
+    return 0;
+}
 enum { SCALE = 4, SW = 216, SH = 168 };
 typedef struct { uint8_t x, y, w; const char *t; } Cell;
 static const Cell k_list[] = {
@@ -74,6 +107,9 @@ static void cell(uint32_t *px, uint32_t W, const Cell *c) {
     for (int k = 0; k < n; k++) need += c->t[k] == '+' ? 18 : word ? 20 : 40;
     const float most = word ? 66 : need + 14 + 14 * (float)(n - 1), w = full < most ? full : most;
     const float gap = word || n < 2 ? 0 : (w - 14 - need) / (float)(n - 1);
+    const char *shoulder = word ? button_word(c->t[0] == 'R' ? 'R' : c->t[1] == '1' ? 'l' : 'L') : NULL, *own_word[8] = {0};
+    uint32_t own_color[8] = {0};
+    for (int k = 0; k < n && k < 8 && !word; k++) own_word[k] = button_word(c->t[k]), own_color[k] = word_color(c->t[k]);
     for (int y = 0; y < 24 * SCALE; y++)
         for (int x = 0; x < c->w * SCALE; x++) {
             float R = 0, G = 0, B = 0, cov = 0;
@@ -87,7 +123,14 @@ static void cell(uint32_t *px, uint32_t W, const Cell *c) {
                 for (int k = 0; k < n; k++) {
                     float cw = c->t[k] == '+' ? 18 : word ? 20 : 40;
                     float mx = X - at - cw / 2, my = Y - h / 2;
-                    if (word ? letter(c->t[k], mx, my) : (fabsf(mx) <= 20 && button_mark(c->t[k], mx, my))) {
+                    const char *own = word ? k ? NULL : shoulder : own_word[k];
+                    if (own) {
+                        if (word ? word_mark(own, X - w / 2, my, 27, w - 14) : fabsf(mx) <= 20 && word_mark(own, mx, my, own[1] ? 24 : 32, 38)) {
+                            const uint32_t q_ = word ? 0xFFFFFFu : own_color[k];
+                            cr = (float)(q_ & 255); cg = (float)(q_ >> 8 & 255); cb = (float)(q_ >> 16 & 255);
+                        }
+                    } else if (word && shoulder) {
+                    } else if (word ? letter(c->t[k], mx, my) : (fabsf(mx) <= 20 && button_mark(c->t[k], mx, my))) {
                         uint32_t m = word ? 0xFFFFFFu : button_color(c->t[k]);
                         cr = (float)(m & 255); cg = (float)(m >> 8 & 255); cb = (float)(m >> 16 & 255);
                     }
@@ -126,6 +169,8 @@ static const struct { uint64_t hash; struct { char c; uint8_t x, y, n; } run[4];
     {0xff29b4cfbab5f871ull, {{'K', 1, 0, 4}, {'E', 74, 0, 1}, {'P', 13, 24, 2}, {'E', 72, 24, 1}}},
     {0x8c36ac09b24a4470ull, {{'G', 1, 48, 1}}}};
 static void text_mark(uint32_t *px, uint32_t W, char c, int x0, int y0, int pitch) {   /* over a letter 15 rows high */
+    const char *own = button_word(c);
+    const uint32_t own_color = word_color(c);
     const float u = 54.0f / (10.9f * SCALE);
     for (int y = 3 * SCALE; y < 22 * SCALE; y++)
         for (int x = 0; x < pitch * SCALE; x++) {
@@ -133,7 +178,7 @@ static void text_mark(uint32_t *px, uint32_t W, char c, int x0, int y0, int pitc
             for (int q = 0; q < 16; q++) {
                 float X = ((float)x + (float)(q & 3) / 4 + 0.125f - (float)(pitch * SCALE) / 2) * u * 10.9f / (float)pitch, Y = ((float)y + (float)(q >> 2) / 4 + 0.125f - 12.5f * SCALE) * u;
                 if (hypotf(X, Y) > 27) continue;
-                uint32_t m = button_mark(c, X / 1.25f, Y / 1.25f) ? button_color(c) : 0x281C1Au;
+                uint32_t m = own ? word_mark(own, X, Y, own[1] ? 25 : 32, 44) ? own_color : 0x281C1Au : button_mark(c, X / 1.25f, Y / 1.25f) ? button_color(c) : 0x281C1Au;
                 R += (float)(m & 255); G += (float)(m >> 8 & 255); B += (float)(m >> 16 & 255); cov++;
             }
             px[(uint32_t)(y0 * SCALE + y) * W + (uint32_t)(x0 * SCALE + x)] = cov > 0 ? (uint32_t)(R / cov) | (uint32_t)(G / cov) << 8 | (uint32_t)(B / cov) << 16 | (uint32_t)(cov * 8) << 24 : 0;

@@ -2,6 +2,7 @@
 
 Os dois jogos calculam a mesma luta a partir dos mesmos controles; o servidor le a conversa (nao a luta) e por isso
 pode conferir: os passos sem falhas, os resumos do estado iguais nos dois lados e o resultado que cada lado calculou."""
+import tune
 import asyncio
 import logging
 import secrets
@@ -9,6 +10,7 @@ import struct
 import time
 
 import decisao
+import regras
 from comandos import Reader
 from decisao import CHANGE, REMATCH, Vote
 from rede import CHUNK
@@ -57,18 +59,22 @@ def unpack(p):
 
 
 class Match:
-    """kind: C sala, Q quick match, R ranqueada, L desafio no lobby, K king of the hill"""
-    def __init__(self, server, kind, players, delay=0, private=False, where=None, title=''):
+    """kind: C sala, Q quick match, R ranqueada, L desafio no lobby, K king of the hill, E caca as esferas"""
+    def __init__(self, server, kind, players, delay=0, private=False, where=None, title='', rules=0, stake=0):
         self.s, self.kind, self.players, self.private, self.where, self.title = server, kind, players, private, where, title
         self.mid, self.tokens = secrets.token_hex(4).upper(), [secrets.token_hex(8), secrets.token_hex(8)]
-        self.one_fight = kind in 'RLK'                            # (conta uma luta por vez: quem sai no meio perde)
-        self.votes = kind != 'K'                                  # (depois de cada luta, o menu dos dois; o rei do morro anda sozinho)
+        self.rules, self.stake, self.score = rules, stake, [0, 0]
+        self.need = 1 + regras.part(rules, 'vitorias') if kind == 'L' else 1   # (as vitorias que decidem o confronto)
+        self.one_fight = kind in 'RLKE'                           # (conta uma luta por vez: quem sai no meio perde)
+        self.votes = True                                         # (depois de cada luta, o menu dos dois)
+        self.once = kind in 'KE'                                  # (uma luta so: o menu tem as saidas, sem revanche)
         self.vote, self.rematches, self.fighting, self.choices, self.decided = None, 0, True, None, b''
         self.delay, self.conn = delay, [None, None]
         self.start = asyncio.Event()                              # (os dois entraram, ou acabou antes)
         self.over, self.closed, self.begun, self.opened = False, False, False, 0
         self.moved = [time.monotonic()] * 2                       # (quando cada lado mandou o ultimo controle)
         self.got, self.pads = [0, 0], [[], []]                    # (os controles que o outro lado ainda nao mandou)
+        self.straight = [0, 0]                                    # (controles que vieram juntos: so os manda assim quem esta na ligacao direta)
         self.packs, self.heard = [False, False], [time.monotonic()] * 2   # (quem entende PADS; quando cada conexao falou)
         self.hashes, self.results, self.settled = [{}, {}], [[], []], 0
         self.final = None                                         # (vencedor, motivo) da ultima luta
@@ -83,10 +89,19 @@ class Match:
         # (dos pacotes que so tem em parte, para quais lutadores)
         self.some = ''.join('OWN %d %d %x\n' % (i, *x) for i, p in enumerate(players) for x in server.bank.shop.some(p.pid)) + ('LOOK %d %d\n' % (self.looks[0][0], self.looks[1][0]) if max(s for s, _ in self.looks) > 15 else '')
         self.suits = ''.join('SUIT %d %s\n' % (i, s) for i, p in enumerate(players) for s in [server.bank.shop.suits_line(p.pid)] if s)     # (o de cada lutador)
+        self.tune = tune.line(server.control) if all(tune.knows(p.version) for p in players) else ''     # (as regras do server)
         server.matches[self.mid] = self
         for p in players:
             p.match = self
         asyncio.get_running_loop().call_later(server.cfg['partida']['preparar_s'], self.no_show)
+
+    def champion(self):
+        """Quem ganhou o confronto (-1 empate); so com self.final."""
+        a, b = self.score
+        return self.final[0] if self.need < 2 or a == b else int(b > a)
+
+    def more(self):
+        return self.need > 1 and max(self.score) < self.need
 
     def names(self):
         return [p.name for p in self.players]
@@ -105,7 +120,9 @@ class Match:
         (s0, a0), (s1, a1) = [(s if s < 16 else 0, a) for s, a in self.looks]      # (um traje depois do 15 nao cabe: LOOK o diz)
         # (16: o dono pode dizer HELLO de novo antes do comeco, com um atraso menor: o que mediu na ligacao direta)
         # (32: aceita PADS, varios controles numa mensagem; so os recebe quem ja mandou um, mesmo vazio)
-        return self.one_fight | (self.kind == 'R') << 1 | self.votes << 2 | 8 | 16 | 32 | (s0 | a0 << 4 | s1 << 8 | a1 << 12) << 8
+        # (64: a apresentacao dos lutadores pode ser pulada quando os dois pedem; so se os dois jogos sao novos o bastante)
+        nova = lambda p: tuple(int(x) for x in p.version.split('.') if x.isdigit()) > tuple(self.s.cfg.get('pular_depois_de', (1, 9, 4)))
+        return self.one_fight | (self.kind == 'R') << 1 | self.votes << 2 | 8 | 16 | 32 | all(map(nova, self.players)) << 6 | (s0 | a0 << 4 | s1 << 8 | a1 << 12) << 8
 
     def line_go(self, side):
         o = self.players[1 - side]
@@ -130,7 +147,9 @@ class Match:
         elif self.away[side]:
             self.back(side)
         self.heard[side] = time.monotonic()
-        conn.write(b'SKINS %d %d\nMAGIC %d %d\n%bSTART\n' % (*self.skins, *self.magics, (self.some + self.suits).encode()))
+        conn.write(b'SKINS %d %d\nMAGIC %d %d\n%bSTART\n' % (*self.skins, *self.magics, (self.some + self.suits + ('RULES %x\n' % self.rules if self.rules else '') + self.tune).encode()))
+        if self.need > 1:
+            conn.write(self.score_line())
         if self.decided:                                          # (pode nao ter chegado)
             conn.write(self.decided)
         await conn.drain()
@@ -207,6 +226,8 @@ class Match:
         if first > was and pads:
             raise ValueError('faltou um passo')
         self.pads[side] += pads[was - first:]
+        if len(pads) > 1:
+            self.straight[side] += len(pads)
         self.came(side, was, max(was, first + len(pads)))
         if self.packs[1 - side]:
             return raw
@@ -238,10 +259,12 @@ class Match:
             if its.get(step, h) != h:
                 self.diverged()
         elif kind == FIGHT and len(p) == 8:
-            _, *chars = struct.unpack('<Ihh', p)
+            step, *chars = struct.unpack('<Ihh', p)
             if side == 0 or not self.fight_at:
                 if not self.fight_at:
-                    self.readers = [Reader(), Reader()]
+                    # (o passo e o do jogo: dali em diante o L2 nao sai mais dele. Um jogo alterado nao o empurra para longe)
+                    first = min(step, max(self.got) + 1) + 2
+                    self.readers = [Reader(first), Reader(first)]
                 self.chars, self.fight_at = chars, time.monotonic()
                 self.s.touched(self)
         elif kind == RESULT:
@@ -276,6 +299,7 @@ class Match:
         if step > self.got[side] + 1 or not 0 < steps <= step or winner not in (-1, 0, 1) or early:
             raise ValueError('resultado impossivel')
         self.results[side].append(p)
+        self.readers[side].end = step                             # (acabou para ele: agora o L2 pode passar)
         k = self.settled
         if len(self.results[1 - side]) <= k or len(self.results[side]) <= k:
             return
@@ -288,6 +312,10 @@ class Match:
         _, steps, _, _, _, c0, c1, winner, _, _ = r
         k, self.settled = self.settled, self.settled + 1
         self.final = (winner, reason)
+        if self.need > 1:
+            if winner >= 0:
+                self.score[winner] += 1
+            self.tell(SAY, self.score_line()[4:])
         self.s.record(self, k, winner, reason, (c0, c1), steps, left)
         self.s.watch.keep(self, k, self.readers)
         self.readers = [Reader(), Reader()]
@@ -296,14 +324,29 @@ class Match:
         if self.votes and left < 0 and not self.over:
             self.open_vote(k)
 
+    def score_line(self):
+        return frame(SAY, b'SET %d %d %d' % (*self.score, self.need))
+
     # ---- o menu depois da luta (decisao.py)
     def open_vote(self, k):
         c = self.s.cfg['revanche']
-        limit = c['ranqueada' if self.kind == 'R' else 'casual']
-        self.vote = Vote(k, limit if limit < 0 else max(0, limit - self.rematches), c)
+        limit = 0 if self.once else c['ranqueada' if self.kind == 'R' else 'casual']
+        self.vote = Vote(k, limit if limit < 0 else max(0, limit - self.rematches), c, more=self.more(), once=self.once, keeps=self.final[0] if self.kind == 'R' else -1)
         log.info('partida %s: menu %08X depois da luta %d', self.mid, self.vote.id, k + 1)
-        self.tell(BOARD, self.vote.board())
+        self.tell_board()
         asyncio.ensure_future(self.ballot(self.vote))
+
+    def tell_board(self):
+        for side, conn in enumerate(self.conn):
+            if conn:
+                conn.write(frame(BOARD, self.vote.board(side)))
+        self.spec_chunk(frame(BOARD, self.vote.board()))
+
+    def points(self, out):
+        """O que a luta ranqueada mudou, para o menu de depois dela: pontos, o que veio de bonus, e a colocacao em que cada um esta."""
+        need = self.s.cfg['rating']['colocacao']
+        self.tell(SAY, b'PTS %d %d %d %d %d %d %d' % (*(after - before if before >= 0 else 0 for before, after, *_ in out), *(o[3] for o in out),
+                                                      *(0 if o[0] >= 0 else min(o[2], need) for o in out), need))
 
     def tell(self, kind, data):
         """Aos dois e a quem assiste."""
@@ -319,7 +362,7 @@ class Match:
             if self.vote.due() is not None:
                 self.decide()
             else:
-                self.tell(BOARD, self.vote.board())
+                self.tell_board()
 
     async def ballot(self, vote):
         """O prazo de uma votacao, dito aos dois a cada segundo."""
@@ -330,7 +373,7 @@ class Match:
             if vote.due() is not None:
                 self.decide()
                 return
-            self.tell(BOARD, vote.board())
+            self.tell_board()
 
     def decide(self):
         """Uma vez por votacao. Vale no mesmo passo dos dois jogos: um que nenhum deles pode ja ter passado (cada um so
@@ -340,6 +383,9 @@ class Match:
         log.info('partida %s: menu %08X: %s e %s: %s', self.mid, v.id, *(decisao.NAMES[c] if c < 4 else 'nada' for c in self.choices), decisao.NAMES[v.flow])
         if v.flow in (REMATCH, CHANGE):
             self.rematches += 1
+            if self.need > 1 and not self.more():                 # (outro confronto)
+                self.score = [0, 0]
+                self.tell(SAY, self.score_line()[4:])
             self.fighting, self.opened = True, time.monotonic()
             self.hashes = [{}, {}]
         data = v.decision(max(self.got) + self.delay + 2 + decisao.SHOW)
@@ -360,7 +406,7 @@ class Match:
             # (os dois esperam um pelo outro: o que deve controles e o que mandou menos)
             a, b = self.got
             self.finish(-1 if a == b else int(b < a), 'parado' if a == b else 'saiu')
-        elif self.kind == 'R' and self.fighting and not self.fight_at and now - self.opened > c['escolha_s']:
+        elif self.kind in 'RE' and self.fighting and not self.fight_at and now - self.opened > c['escolha_s']:
             self.finish(-1, 'demora')
 
     def diverged(self):
@@ -448,6 +494,8 @@ class Match:
         self.start.set()
         self.s.ended(self, left, reason)
         log.info('partida %s acabou: %s%s', self.mid, reason, ', vencedor ' + self.players[self.final[0]].name if self.final and self.final[0] >= 0 else '')
+        if begun:                                                 # (quantas lutas dependem do ping do servidor)
+            log.info('partida %s: ligacao direta em %d%% dos passos, atraso %d', self.mid, min(100, 100 * sum(self.straight) // max(1, sum(self.got))), self.delay)
 
     # ---- espectadores: os controles dos dois, passo a passo, so o que mudou
     def spec_chunk(self, data):
@@ -482,7 +530,7 @@ class Match:
     def used(self, side, banned):
         """Um botao proibido, durante a luta. Se a regra acaba com a luta, e fora daqui: a leitura termina antes."""
         w = self.s.watch
-        if w.action != 'avisa' and self.caught < 0 and self.readers[side].uses(banned) >= w.times:
+        if w.action != 'avisa' and self.caught < 0 and (self.readers[side].uses(banned) >= w.times or banned & 1 and self.readers[side].l2):
             self.caught = side
             asyncio.get_running_loop().call_soon(self.stop, side)
 

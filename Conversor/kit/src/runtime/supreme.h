@@ -4,7 +4,7 @@
    Each has a shape of its own too, all from a mount on his back: twin jets; wings of fire; a sun with two long ribbons;
    four jointed arms of light; branches that grow; a crystal of snow with a comet's two tails; the basalt's, a volcano. What
    his pack's clothes have there and they would go through is left out. */
-enum { STREAM = 128 };      /* Strip.wave from here on: which in 4 bits, how far it sways in 3, whether slowly, its axis in 2 */
+enum { SWORD = 126, SHEATH, STREAM = 128 };      /* Strip.wave from here on: which in 4 bits, how far it sways in 3, whether slowly, its axis in 2 */
 typedef struct { V3 o, d, to; float h, r, t; int wave; } Stream;
 static void stream_at(const Stream *s, float q, V3 *c, V3 *dir, V3 *up) {
     const float a = s->t * q, b = s->h / s->t;
@@ -22,8 +22,9 @@ static Stream stream(V3 o, V3 d, V3 to, float h, float r, float t, int which, in
 static V3 stream_move(int wave, V3 p, float l, float now) {
     wave -= STREAM;
     const float g = (float)(wave & 15) * 2.1f, far_ = (float)(wave >> 4 & 7) / 7, k = l * (.25f + .75f * l) * far_, s = wave & 128 ? .42f : 1;
-    const float a = k * (.75f * sinf(7 * l - now * 8 * s + g) + (s < 1 ? 0 : .18f * sinf(19 * l - now * 17 + g)));
-    const float b = k * (.80f * sinf(6 * l - now * 7 * s + g * 1.7f) + (s < 1 ? 0 : .24f * sinf(17 * l - now * 15)));
+    const float breath = .86f + .14f * sinf(now * 1.7f + g);      /* (slow and long waves: the short fast one had three points to a wave, and shook) */
+    const float a = k * breath * (.78f * sinf(6 * l - now * 6.5f * s + g) + (s < 1 ? 0 : .14f * sinf(11 * l - now * 11 + g)));
+    const float b = k * breath * (.82f * sinf(5 * l - now * 5.5f * s + g * 1.7f) + (s < 1 ? 0 : .18f * sinf(10 * l - now * 9.5f)));
     return wave >> 8 == 0 ? (V3){p.x, p.y + b, p.z + a} : wave >> 8 == 1 ? (V3){p.x + a, p.y, p.z + b} : (V3){p.x + a, p.y + b, p.z};
 }
 /* the strips made since first go as one with the place q along it */
@@ -503,12 +504,25 @@ static void legend_seven(float more) {
         for (int k = first; k < s_nstrip; k++) s_strip[k].wave = DRIFT, s_strip[k].uv[0][0] = o.x, s_strip[k].uv[0][1] = o.y, s_strip[k].uv[1][0] = o.z, s_strip[k].uv[1][1] = 2 * PI * (float)i / 7 / 33.3f, s_strip[k].uv[2][0] = 3, s_strip[k].uv[2][1] = .5f;
     }
 }
+static void legend_none(float m) { (void)m; }
 typedef struct { int pack, who; void (*make)(float); int back, pads; } Legend;
 static const Legend k_legends[] = {
-    {PACK_SPACE, 23, legend_worlds, 1, 0}, {PACK_SPACE, 34, legend_rockets, 0, 0}, {PACK_DEMON, CHR_BROLY, legend_blaze, 0, 1}, {PACK_DEMON, 40, legend_cubes, 1, 0},
+    {PACK_SPACE, 23, legend_worlds, 1, 0}, {PACK_SPACE, 34, legend_rockets, 0, 0}, {PACK_TOP, 34, legend_none, 1, 1}, {PACK_DEMON, CHR_BROLY, legend_blaze, 0, 1}, {PACK_DEMON, 40, legend_cubes, 1, 0},
     {PACK_DESERT, CHR_GOHAN, legend_falcon, 1, 0}, {PACK_DESERT, 26, legend_peacock, 1, 0}, {PACK_CYBER, CHR_TRUNKS, legend_edges, 1, 0}, {PACK_CYBER, CHR_CELL, legend_reactor, 1, 0},
-    {PACK_DRUID, 24, legend_grove, 1, 1}, {PACK_DRUID, 31, legend_butterfly, 1, 0}, {PACK_NATAL, 8, legend_ice, 1, 1}, {PACK_NATAL, 29, legend_wreath, 1, 0}, {PACK_DESERT, CHR_GOKU, legend_seven, 1, 0}};
-static const Legend *legend_of(int pack, int who) { for (unsigned i = 0; i < sizeof k_legends / sizeof *k_legends; i++) if (k_legends[i].pack == pack && k_legends[i].who == who) return &k_legends[i]; return NULL; }
+    {PACK_DRUID, 24, legend_grove, 1, 1}, {PACK_DRUID, 31, legend_butterfly, 1, 0}, {PACK_NATAL, 8, legend_ice, 1, 1}, {PACK_NATAL, 29, legend_wreath, 1, 0}, {PACK_DESERT, CHR_GOKU, legend_seven, 1, 0}, {PACK_TOP, 15, legend_none, 1, 1}, {PACK_TOP, 20, legend_none, 1, 1}};
+static const Legend *legend_of(int pack, int who) { static const Legend epic = {PACK_TOP, 0, legend_none, 1, 1}; if (pack == PACK_TOP && olimpo_epic(who)) return &epic; for (unsigned i = 0; i < sizeof k_legends / sizeof *k_legends; i++) if (k_legends[i].pack == pack && k_legends[i].who == who) return &k_legends[i]; return NULL; }
+/* Goku's fourth, in clothes that leave nothing of his own to see: the tail and the fur at his forearms, over them */
+static void ssj4_fur(int color) {
+    joint_(J_HIPS);
+    horn((V3){0, .35f, -1.75f}, unit((V3){.95f, -.55f, -.75f}), UP, 6.6f, 2.9f, .42f, .42f, 14, color);
+    for (int d = -1; d <= 1; d += 2) {
+        side_(J_CUFF, d);
+        for (int i = 0; i < 8; i++) {
+            const float a = 2 * PI * (float)i / 8, c = cosf(a), s = sinf(a);
+            horn(vx(-d, 1.35f + .3f * (float)(i & 1), .95f * c, .95f * s), unit(vx(-d, 1, .7f * c, .7f * s)), UP, 1.6f, .25f, .30f, .30f, 3, color);
+        }
+    }
+}
 /* his pack's pieces but those on his back that would be in the way, and what streams from a mount there */
 static void supreme_make(int pack, int who, int form, const Strip *of, int n) {
     const Legend *const own = legend_of(pack, who);
@@ -523,14 +537,14 @@ static void supreme_make(int pack, int who, int form, const Strip *of, int n) {
             const Way *w = &k_way[pack][i];
             s[streams++] = stream(vx(d, w->o.x, w->o.y, w->o.z), vx(d, w->d.x, w->d.y, w->d.z), vx(d, w->to.x, w->to.y, w->to.z), w->h * more, w->r, w->t, i * 2 + (d > 0), 0);
         }
-    const int gold = pack == PACK_DESERT && who == CHR_GOKU, clad_ = gold || (legend_is(pack, who) && k_wear_make[who]);      /* (the black and gold one goes with the desert's: no other of Goku's is there) */
+    const int gold = pack == PACK_DESERT && who == CHR_GOKU, clad_ = gold || (legend_is(pack, who) && wear_of(pack, who));      /* (the black and gold one goes with the desert's: no other of Goku's is there) */
     if (clad_) {                                             /* (clothes of his own: nothing of his pack's) */
-        s_kit = pack, dressed(), s_who = who, s_form = form, s_hat = 0, s_round = 1, s_knee = k_fit[k_fit_of[who][form]].knee;
+        s_kit = pack_row(pack), dressed(), s_who = who, s_form = form, s_hat = 0, s_round = 1, s_knee = k_fit[k_fit_of[who][form]].knee;
         static const char k_neck[DEMONS + 1] = "0c0k0000000000000000000c00000000000f00000000";      /* (what hangs at his neck: Goku GT, teen Gohan, Frieza, Broly) */
-        s_slim = who == 23 || who == 28 || who == 31 ? .92f : .78f;      /* (a body with plates of its own) */
-        if (gold) w_gold(form); else k_wear_make[who](form), neckwear(k_neck[who]), ascended(pack, who, form);
+        s_slim = who == 15 ? 1.08f : who == 23 || who == 28 || who == 31 ? .95f : .91f;      /* (a body with plates of its own) */
+        if (gold) w_gold(form); else if (pack == PACK_TOP && olimpo_epic(who)) s_slim = 1, wear_of(pack, who)(form); else wear_of(pack, who)(form), neckwear(k_neck[who]), ascended(pack, who, form);
         s_slim = 1;
-        s_hats_l[who][form] = (uint8_t)s_hat, s_round = 0, s_knee = .72f, s_wave = s_glass = 0;
+        s_hats_l[HATS(pack, who)][form] = (uint8_t)s_hat, s_round = 0, s_knee = .72f, s_wave = s_glass = 0;
     }
     for (int i = 0; i < n && !clad_;) {
         int end = i + 1, in_way = 0, ahead = 0, loose = 0;
@@ -548,7 +562,8 @@ static void supreme_make(int pack, int who, int form, const Strip *of, int n) {
         if (own && own->pads && (b == JOINTED + J_SHOULDER_HALF || b == JOINTED + J_SHOULDER_HALF + SIDE)) in_way = 1, ahead = 0;
         for (; i < end; i++) if (!in_way || ahead) { Strip *t = strip_new(0, 0); if (s_nstrip < s_most) *t = of[i]; }
     }
-    drifting(pack);
+    if (pack != PACK_TOP) drifting(pack);
+    if (who == CHR_GOKU && form == 5) ssj4_fur(SK_ACCENT);
     joint_(J_CHEST);
     if (own) { own->make(more); return; }
     joint_(J_CHEST);
@@ -563,11 +578,12 @@ static void supreme_make(int pack, int who, int form, const Strip *of, int n) {
 /* the set of one who wears it: made once, his pack's in another place */
 static int supreme_suit(int pack, int who, int form, int set) {
     enum { MOST = 8000 };
-    static uint8_t tried[PACKS][DEMONS][6];
+    static uint8_t tried[PACKS + 1][DEMONS][6];             /* (the last: PACK_TOP) */
+    const int row = pack == PACK_TOP ? PACKS : pack;
     form = form < 0 ? 0 : form > 5 ? 5 : form;
-    const int i = SUIT_SUPREME + 6 * (DEMONS * pack + who) + form;
-    if (tried[pack][who][form]) return s_suit[i].at ? i : set;
-    tried[pack][who][form] = 1;
+    const int i = SUIT_SUPREME + 6 * (DEMONS * row + who) + form;
+    if (tried[row][who][form]) return s_suit[i].at ? i : set;
+    tried[row][who][form] = 1;
     Strip *to = calloc(MOST, sizeof *to);
     if (!to) return set;
     const int was = s_nstrip, most = s_most;

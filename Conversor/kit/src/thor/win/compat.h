@@ -20,4 +20,5 @@ int thor_rename(const char *from, const char *to);   /* over a file already ther
 long thor_pread(int fd, void *buf, size_t n, uint64_t off);
 #define pread(fd, buf, n, off) thor_pread(fd, buf, n, off)
 int setenv(const char *name, const char *value, int over);
+void thor_crash_note_install(const char *dir);   /* win.c: a crash noted in <dir>/crash.txt */
 #endif

@@ -2,7 +2,7 @@
 import json
 
 DAY = 86400
-KINDS = ('mail', 'report', 'cheat', 'server', 'account')
+KINDS = ('mail', 'report', 'cheat', 'server', 'account', 'wait')
 REASONS = ('Trapaça', 'Foge das lutas', 'Ofensas no chat', 'Nome ofensivo', 'Outro motivo')
 WORD = 'DENUNCIAR'
 PER_DAY = 5

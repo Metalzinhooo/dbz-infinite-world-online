@@ -25,24 +25,28 @@ uint8_t *iop_ram(void);
 #define NPORT 16
 #define NBANK 7
 #define SPU_BYTES (2u << 20)
+/* one bank and port more than the IOP's: the character select's bank, kept for the port's screens (the fight's load takes its
+   place while the VS screen is still up) */
+#define KEPT_BYTES 542720u
 #define HD_IOP(p) (0x020000u + (uint32_t)(p) * 0x4000u)
 #define SQ_IOP(b) (0x060000u + (uint32_t)(b) * 0x8000u)
 #define STREAM0 0x0A0000u
 #define STREAM1 0x0A8000u
 
 static uint8_t *s_spu;                 /* SPU2 memory: the BDs */
-static uint32_t s_spuaddr[NPORT];      /* where each port's BD goes */
+static uint32_t s_spuaddr[NPORT + 1];      /* where each port's BD goes */
 typedef struct {
     uint8_t *hd;                       /* a copy of the HD */
     uint32_t hdsize, base;             /* base: the BD's place in SPU memory */
 } Bank;
-static Bank s_port[NPORT];             /* the bank each HSyn port plays from */
+static Bank s_port[NPORT + 1];             /* the bank each HSyn port plays from */
 static struct { uint8_t *hd; uint32_t hdsize; } s_slot[NPORT];   /* the HD loaded through each port's stream */
-static struct { uint8_t *sq; uint32_t size; int port; uint8_t idport[32][2]; int vol, pan, speed; } s_sq[NBANK];
+static struct { uint8_t *sq; uint32_t size; int port; uint8_t idport[32][2]; int vol, pan, speed; } s_sq[NBANK + 1];
 static struct { int port; uint32_t hdsize, total, off, hdaddr; int32_t status; } s_st = {-1, 0, 0, 0, 0, -1};
 static uint16_t s_master = 0x3fff;
 static PlatMutex *s_lock;
 static int s_dump = -1;
+static int s_selbank;                  /* port 1 has the character select's bank */
 
 static void dump_file(const char *kind, int n, const uint8_t *p, uint32_t len) {
     if (s_dump < 0)
@@ -61,7 +65,7 @@ static void dump_file(const char *kind, int n, const uint8_t *p, uint32_t len) {
 static void ams_init(void) {
     if (s_spu)
         return;
-    s_spu = calloc(1, SPU_BYTES);
+    s_spu = calloc(1, SPU_BYTES + KEPT_BYTES);
     s_lock = plat_mutex_create();
     for (int p = 0; p < NPORT; p++)
         s_spuaddr[p] = (uint32_t)p * 0x1cff8u + 0x5010u;
@@ -109,6 +113,7 @@ static void stream_done(void) {
     s_port[p].hd = s_slot[p].hd;
     s_port[p].hdsize = s_slot[p].hdsize;
     s_port[p].base = s_spuaddr[p];
+    if (p == 1) s_selbank = s_st.hdsize == 2048 && s_st.total == KEPT_BYTES;
     dump_file("hd", p, s_slot[p].hd, s_slot[p].hdsize);
     dump_file("bd", p, s_spu + s_spuaddr[p], s_st.total);
     rt_log("AMSOUND: bank on port %d: HD %u bytes, BD %u bytes at SPU %06x", p, s_st.hdsize, s_st.total, s_spuaddr[p]);
@@ -122,12 +127,26 @@ void ams_stop_se(int bank, int handle);
 int ams_note(int port, uint32_t id, int set, int timbre, int index, int vel, int pan, int pitch);
 static void note_ctl(int port, uint32_t id, int timbre, int index, int type, int ms, int value);
 
+/* (tests) IW_AMS_LOG=1: each effect the game plays, and the task that asked for it */
+extern uint32_t g_task_node;
+extern volatile uint32_t g_task_cur;
+static void ams_log(uint32_t fno, const int32_t *a) {
+    static int on = -1;
+    if (on < 0) on = getenv("IW_AMS_LOG") != NULL;
+    if (!on || (fno != 7 && fno != 0xf)) return;
+    char name[17] = "";
+    const uint32_t n = g_task_node & 0x1FFFFFFu;
+    if (n) memcpy(name, g_ram + n, 16);
+    rt_log("ams: %s %d %d %d %d %d %d %d at %u ms, task %.16s %x", fno == 7 ? "se" : "note", a[0], a[1], a[2], a[3], a[4], a[5], a[6], (unsigned)(plat_time_us() / 1000), name, g_task_cur);
+}
+
 int ams_rpc(uint32_t fno, const uint8_t *send, uint32_t ssize, uint8_t *recv, uint32_t rsize) {
     int32_t a[16] = {0};
     uint32_t ret[4] = {0};
     ams_init();
     if (send)
         memcpy(a, send, ssize < sizeof a ? ssize : sizeof a);
+    ams_log(fno, a);
     plat_mutex_lock(s_lock);
     switch (fno) {
     case 1: rt_log("AMSOUND: init"); break;
@@ -393,7 +412,7 @@ static void voice_release(Voice *v) {
 /* the next ADPCM block into dec */
 static void voice_block(Voice *v) {
     static const int f0[5] = {0, 60, 115, 98, 122}, f1[5] = {0, 0, -52, -55, -60};
-    if (v->addr + 16 > SPU_BYTES) {
+    if (v->addr + 16 > SPU_BYTES + KEPT_BYTES) {
         v->on = 0;
         return;
     }
@@ -506,7 +525,7 @@ static void note_ctl(int port, uint32_t id, int timbre, int index, int type, int
 
 /* an SE note on an HSyn port in SE mode (MODHSYN: the 0x90 / 0xa0 message) */
 static int note_on(int port, int seq, uint32_t id, int set, int timbre, int index, int vel, int pan, int pitch) {
-    if ((uint32_t)port >= NPORT)
+    if ((uint32_t)port > NPORT)
         return -1;
     const Bank *b = &s_port[port];
     const uint8_t *e = setb_entry(b, set, timbre, index);
@@ -516,7 +535,7 @@ static int note_on(int port, int seq, uint32_t id, int set, int timbre, int inde
     if (!vg || rd32(vg) == 0xffffffffu)
         return -1;
     uint32_t start = b->base + rd32(vg), rate = rd16(vg + 4);
-    if (start >= SPU_BYTES || !rate)
+    if (start >= SPU_BYTES + KEPT_BYTES || !rate)
         return -1;
     if (e[7])   /* an exclusive group: the port's other notes of the group stop */
         for (int i = 0; i < NVOICE; i++)
@@ -602,7 +621,7 @@ typedef struct {
     int svol, span, sspeed;    /* its set's */
     uint8_t loop[8][2];
 } Seq;
-static Seq s_seq[NBANK][32];
+static Seq s_seq[NBANK + 1][32];
 
 static uint32_t varlen(Seq *q) {
     uint32_t v = 0;
@@ -755,7 +774,7 @@ static int seq_events(int bank, int slot) {
 }
 
 int ams_play_se(int bank, int set, int seq) {
-    if ((uint32_t)bank >= NBANK || !s_sq[bank].sq || s_sq[bank].size < 0x40)
+    if ((uint32_t)bank > NBANK || !s_sq[bank].sq || s_sq[bank].size < 0x40)
         return -1;
     const uint8_t *sq = s_sq[bank].sq;
     uint32_t size = s_sq[bank].size, qo = rd32(sq + 0x28);
@@ -831,7 +850,7 @@ void ams_mix(int32_t *acc, int frames) {
         return;
     plat_mutex_lock(s_lock);
     /* the sequences: 1000 ticks a second at speed 1000 (MODSESQ's tick on AMSOUND's 4.17 ms timer) */
-    for (int b = 0; b < NBANK; b++)
+    for (int b = 0; b <= NBANK; b++)
         for (int i = 0; i < 32; i++) {
             Seq *q = &s_seq[b][i];
             if (!q->on)
@@ -886,4 +905,32 @@ void ams_mix(int32_t *acc, int frames) {
         }
     }
     plat_mutex_unlock(s_lock);
+}
+
+/* the character select's bank, copied the first time it is wanted */
+static void keep_bank(void) {
+    if (s_sq[NBANK].sq || !s_selbank || !s_port[1].hd || !s_sq[1].sq) return;
+    uint8_t *hd = malloc(s_port[1].hdsize), *sq = malloc(s_sq[1].size);
+    if (!hd || !sq) { free(hd), free(sq); return; }
+    memcpy(hd, s_port[1].hd, s_port[1].hdsize), memcpy(sq, s_sq[1].sq, s_sq[1].size);
+    memcpy(s_spu + SPU_BYTES, s_spu + s_port[1].base, KEPT_BYTES);
+    s_spuaddr[NPORT] = SPU_BYTES;
+    s_port[NPORT] = (Bank){hd, s_port[1].hdsize, SPU_BYTES};
+    s_sq[NBANK] = s_sq[1];
+    s_sq[NBANK].sq = sq, s_sq[NBANK].port = NPORT, s_sq[NBANK].vol = 0x7f, s_sq[NBANK].pan = 0x40, s_sq[NBANK].speed = 1000;
+    memset(s_sq[NBANK].idport, 0xff, sizeof s_sq[NBANK].idport);
+}
+/* (sfx.c) one of the game's own effects, for the port's screens; bank 0: its menus', 1: its character select's. volume: 1 as it is.
+   -1: its bank is not there */
+int ams_play(int bank, int seq, float volume) {
+    if (!s_lock) return -1;
+    plat_mutex_lock(s_lock);
+    if (bank == 1) keep_bank(), bank = NBANK;
+    const int r = ams_play_se(bank, 0, seq);
+    if (r >= 0 && volume < 1) {
+        s_seq[bank][r].svol = (uint8_t)((float)s_seq[bank][r].svol * volume);
+        for (int i = 0; i < NVOICE; i++) if (s_v[i].on && s_v[i].seq == bank * 32 + r) s_v[i].voll = (int32_t)((float)s_v[i].voll * volume), s_v[i].volr = (int32_t)((float)s_v[i].volr * volume);
+    }
+    plat_mutex_unlock(s_lock);
+    return r;
 }

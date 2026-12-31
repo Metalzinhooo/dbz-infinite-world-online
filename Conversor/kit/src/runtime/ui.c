@@ -22,6 +22,9 @@
 #include "netses.h"
 #include "panel.h"
 #include "rt.h"
+#include "sfx.h"
+#include "emoji.h"
+#include "ways.h"
 #include "ui_draw.h"
 #include "emblems.h"
 #include "discord.h"
@@ -36,6 +39,7 @@ void ux_settings_save(void);
 const char *om_fighter(int id);                  /* runtime/online_menu.c */
 const char *om_rank(int k, int level);
 const char *om_region(int i);
+void om_name(char out[12]);
 int om_setting(int which, int by);               /* ... the ONLINE settings: 0 rivals near, 1 ping, 2 direct, 3 delay, 4 port, 5 region */
 
 #define T tr
@@ -49,7 +53,8 @@ static Hot s_hot[160], s_new[160];
 static int s_hots, s_news, s_focus, s_press, s_side, s_held = -1, s_aim;     /* s_side: -1 1 the value's change; s_aim: the focus to the first one */
 static float s_mx_x = -1, s_mx_y;
 /* what came since the last picture (s_in_mx) */
-static struct { float x, y; int moved, down, hit, wheel, n; uint8_t key[16]; char text[32]; } s_in;
+static struct { float x, y; int moved, down, hit, wheel, n; uint8_t key[16]; char text[96]; } s_in;
+static volatile int s_rm_key, s_rm_pad;                  /* ui_rooms.h: the key that starts a line of the chat; the last press came from a controller */
 static int s_down, s_wheel, s_back, s_turn;
 
 static int hot(int id, int x, int y, int w, int h, int how) {
@@ -67,24 +72,68 @@ static const Hot *under(float x, float y) {
     return NULL;
 }
 static const Hot *hot_of(int id) { for (int i = 0; i < s_hots; i++) if (s_hot[i].id == id) return &s_hot[i]; return NULL; }
-static void steer(int dx, int dy) {                      /* to the nearest that way */
-    const Hot *f = hot_of(s_focus), *best = NULL;
-    float least = 1e9f;
+static struct { int first, last, up, down, also; } s_roll;     /* a list longer than its place: its rows' numbers, what there is above and below */
+static volatile int s_page;
+static int s_tab;
+/* the pages' tabs, and what the foot has for a pointer (close, the page before and after: a button and the edges do these) */
+static int is_tab(const Hot *h) { return h->y == 58 && h->id >= 10 && h->id < 20; }
+static int is_foot(const Hot *h) { return h->y == 626 && (h->id == 30 || h->id == 40 || h->id == 41); }
+static struct { int id, x, y, to, dx, dy, page; } s_came;       /* the last step: the way back leads to where it began */
+static struct { int on, dx, y; } s_edge;                         /* a page turned from its edge: the focus comes in by the other one, at the same height */
+/* to the nearest that way; at the end, round to the other side (a button held stops there), or the next page of a shelf */
+static void steer(int dx, int dy, int held) {
+    const Hot *f = hot_of(s_focus), *best = NULL, *far_ = NULL, *aside = NULL, *back = hot_of(s_came.id), *turn = dx ? hot_of(dx < 0 ? 40 : 41) : NULL;
+    float least = 1e9f, most = 4, near_ = 1e9f;
+    const int page = s_page * 100 + s_tab;
     if (!f) { s_aim = 1; return; }
+    const int rolls = s_roll.also && s_focus >= s_roll.first + s_roll.also ? s_focus - s_roll.also : s_focus;      /* (a second button of the rows') */
+    if ((dy < 0 && rolls == s_roll.first && s_roll.up) || (dy > 0 && rolls == s_roll.last && s_roll.down)) { s_wheel = -dy; return; }
+    if (back && s_came.to == s_focus && s_came.page == page && s_came.dx == -dx && s_came.dy == -dy && back->x == s_came.x && back->y == s_came.y) {
+        s_came.id = s_came.to, s_came.to = back->id, s_came.dx = dx, s_came.dy = dy, s_came.x = f->x, s_came.y = f->y, s_focus = back->id;
+        return;
+    }
     for (int i = 0; i < s_hots; i++) {
         const Hot *h = &s_hot[i];
         float ax = (float)(h->x + h->w / 2 - f->x - f->w / 2), ay = (float)(h->y + h->h / 2 - f->y - f->h / 2), on = ax * (float)dx + ay * (float)dy;
-        if (h == f || on < 4) continue;
+        if (h == f || is_foot(h) || (dx && is_tab(h) != is_tab(f))) continue;
         float gap = dx ? fmaxf((float)h->y - (float)(f->y + f->h), (float)f->y - (float)(h->y + h->h)) : fmaxf((float)h->x - (float)(f->x + f->w), (float)f->x - (float)(h->x + h->w));
+        if (gap <= 0 && -on > most && !(dy && is_tab(h))) most = -on, far_ = h;
+        if (on < 4) continue;
+        if (gap > 0 && (dx > 0 ? h->x < f->x + f->w - 8 : dx < 0 ? h->x + h->w > f->x + 8 : dy > 0 ? h->y < f->y + f->h - 8 : h->y + h->h > f->y + 8)) continue;      /* (askew of it: only what is all past it) */
+        if (dx && gap > 0 && on + gap * 3 < near_) near_ = on + gap * 3, aside = h;
         float cost = on + (gap > 0 ? gap * 4 + 60 : 0) + fabsf(dx ? ay : ax) * .3f;
         if (dx && gap > 0) continue;
         if (cost < least) least = cost, best = h;
     }
+    if (!best && dx) best = aside;                       /* (nothing beside it: what is that way at all) */
+    if (dx > 0 && turn && is_foot(turn) && f->id >= 100 && best && best->id < 100) best = NULL;      /* (a shelf's next page, before the button beside it: the thing itself does what that one does) */
+    if (!best && turn && is_foot(turn) && !is_tab(f) && !is_foot(f)) {
+        if (!held) s_press = turn->id, s_edge.on = 1, s_edge.dx = dx, s_edge.y = f->y;
+        return;
+    }
+    if (best) s_came.id = f->id, s_came.x = f->x, s_came.y = f->y, s_came.to = best->id, s_came.dx = dx, s_came.dy = dy, s_came.page = page;
+    else if (!held) best = far_;
     if (best) s_focus = best->id;
+}
+static void edge_in(void) {
+    const Hot *best = NULL;
+    int least = 1 << 30;
+    for (int i = 0; i < s_hots; i++) {
+        const Hot *h = &s_hot[i];
+        const int cost = abs(h->y - s_edge.y) * 8 + (s_edge.dx > 0 ? h->x : 1280 - h->x);
+        if (h->id >= 100 && !is_foot(h) && !is_tab(h) && cost < least) least = cost, best = h;
+    }
+    s_edge.on = 0;
+    if (best) s_focus = best->id, s_aim = 0;
 }
 
 /* ---- what a screen is made of */
-static void lit(int x, int y, int w, int h, float r) { box(x - 3, y - 3, w + 6, h + 6, r + 3, C_GOLD, C_GOLD, 0, C_GOLD, 2.6f); }
+/* the frame about what has the focus. On a page it is drawn last, and goes from one place to the next (ui_glide) */
+static struct { int later, on; float x, y, w, h, r, cx, cy, cw, ch; } s_lit;
+static void lit(int x, int y, int w, int h, float r) {
+    if (s_lit.later) { s_lit.on = 1, s_lit.x = (float)x, s_lit.y = (float)y, s_lit.w = (float)w, s_lit.h = (float)h, s_lit.r = r; return; }
+    box(x - 3, y - 3, w + 6, h + 6, r + 3, C_GOLD, C_GOLD, 0, C_GOLD, 2.6f);
+}
 static int button(int id, int x, int y, int w, int h, const char *s, int on, int live) {
     int r = live ? hot(id, x, y, w, h, 0) : 0, f = r & W_FOCUS;
     box(x, y, w, h, 7, on || f ? RGB(26, 118, 236) : RGB(58, 74, 100), on || f ? RGB(8, 74, 176) : RGB(40, 54, 76), live ? 255 : 120, on || f ? C_SKY : RGB(74, 92, 122), 1.2f);
@@ -126,41 +175,67 @@ static void note(int bad, const char *s) { snprintf(s_note, sizeof s_note, "%s",
 
 enum { PX = 70, PY = 34, PW = 1140, PH = 652, X0 = PX + 26, X1 = PX + PW - 26, Y0 = PY + 24, TOP = 122 };
 static Img *s_room;                                      /* the Warrior's Room, behind the shop */
+static int frame_whole(void);                            /* it is a place of its own, not a window over the fight */
 static void frame(int room) {
+    static uint32_t *kept[4];                            /* (always the same: made once) */
+    static const void *of[4];
+    const int whole = frame_whole(), k = (room && s_room) + 2 * whole;
+    if (kept[k] && of[k] == (k & 1 ? (const void *)s_room : NULL)) { memcpy(U, kept[k], (size_t)UI_W * UI_H * 4); return; }
     for (int i = 0; i < UI_W * UI_H; i++) U[i] = 0xA6000000u;
-    box(PX, PY, PW, PH, 18, RGB(255, 132, 48), C_FRAME, 255, RGB(150, 44, 4), 2);
-    box(PX + 8, PY + 8, PW - 16, PH - 16, 13, C_PANEL, RGB(20, 30, 44), 255, RGB(96, 34, 6), 2);
-    if (room && s_room)
-        for (int y = 0; y < PH - 24; y++)
-            for (int x = 0; x < PW - 24; x++) dot(PX + 12 + x, PY + 12 + y, s_room->px[y * s_room->h / (PH - 24) * s_room->w + x * s_room->w / (PW - 24)], 60);
+    if (whole) box(10, 10, UI_W - 20, UI_H - 20, 18, RGB(255, 132, 48), C_FRAME, 255, RGB(150, 44, 4), 2), box(18, 18, UI_W - 36, UI_H - 36, 13, C_PANEL, RGB(20, 30, 44), 255, RGB(96, 34, 6), 2);
+    else box(PX, PY, PW, PH, 18, RGB(255, 132, 48), C_FRAME, 255, RGB(150, 44, 4), 2), box(PX + 8, PY + 8, PW - 16, PH - 16, 13, C_PANEL, RGB(20, 30, 44), 255, RGB(96, 34, 6), 2);
+    if (room && s_room) {                                /* (as far as the frame goes, its corners round) */
+        const int x0 = whole ? 20 : PX + 10, y0 = whole ? 20 : PY + 10, w = whole ? UI_W - 40 : PW - 20, h = whole ? UI_H - 40 : PH - 20, r = 11;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                const int cx = x < r ? r - x : x >= w - r ? x - w + r + 1 : 0, cy = y < r ? r - y : y >= h - r ? y - h + r + 1 : 0;
+                if (cx * cx + cy * cy <= r * r) dot(x0 + x, y0 + y, s_room->px[y * s_room->h / h * s_room->w + x * s_room->w / w], 60);
+            }
+    }
+    if (!kept[k]) kept[k] = malloc((size_t)UI_W * UI_H * 4);
+    if (kept[k]) memcpy(kept[k], U, (size_t)UI_W * UI_H * 4), of[k] = k & 1 ? (const void *)s_room : NULL;
 }
 static int s_confirm;                                    /* a question is up */
 /* the tabs along the top; L1 and R1 turn them */
+static uint32_t s_tab_dots;                              /* those with something to be had: a mark on them */
 static int tabs(const char *const *name, int n, int at, int x, int w) {
     int each = w / n, was = at;
     box(x - 6, Y0 - 6, w + 6, 52, 8, C_CELL, C_CELL, 255, 0, 0);
     for (int i = 0; i < n; i++) if (button(10 + i, x + i * each, Y0, each - 6, 40, name[i], i == at, 1)) at = i;
+    for (int i = 0; i < n; i++) if (s_tab_dots >> i & 1 && i != at) disc((float)(x + i * each + each - 24), Y0 + 20, 7, RGB(255, 232, 110), RGB(255, 150, 20), C_INK, 1.5f);
+    s_tab_dots = 0;
     if (s_turn && !s_confirm) at = (at + s_turn + n) % n;
     if (at != was) s_aim = 1;
     return at;
 }
-static void foot(const char *hint) {
+static float hint(float x, float y, int in, int in2, const char *s);
+enum { FOOT_ROWS = 1, FOOT_CLOSE = 2 };                    /* its rows change with left and right; it closes */
+static const char *s_foot_do, *s_foot_back;               /* what CROSS and TRIANGLE do here, when it is another thing */
+static void foot(int what) {
+    const char *const does = s_foot_do ? s_foot_do : "Choose", *const back = s_foot_back ? s_foot_back : "Close";
+    s_foot_do = s_foot_back = NULL;
     if (s_note[0] && now_ms() - s_note_at < 3800) {
         box(X0, 630, 620, 36, 8, s_note_bad ? RGB(96, 26, 26) : RGB(22, 84, 44), s_note_bad ? RGB(76, 18, 20) : RGB(16, 66, 34), 255, s_note_bad ? C_RED : C_GREEN, 1.5f);
         text(X0 + 16, 648, s_note, 14, C_WHITE, LEFT, 590);
-    } else text(X0 + 4, 648, hint, 13, C_DIM, LEFT, 620);
+    } else {                                               /* (the buttons of what the player holds) */
+        float x = hint(X0 + 4, 648, IN_L1, IN_R1, T("Other page"));
+        x = what & FOOT_ROWS ? hint(x, 648, IN_LEFT, IN_RIGHT, T("Change")) : hint(x, 648, IN_CROSS, -1, T(does));
+        if (what & FOOT_CLOSE) hint(x, 648, IN_TRIANGLE, -1, T(back));
+    }
 }
 
 /* ------------------------------------------------------------------ the screens */
 static volatile int s_page, s_ask_page, s_ask_tab, s_ask_new, s_wish;
 static char s_who[12], s_ask_who[12];
+static char s_wish_arg[16];
+static volatile int s_from_rooms;                        /* the profile was opened from the rooms: back to them */
 static int s_tab, s_main;                                /* s_main: opened from the main menu, where the game can be asked for its own screens */
 static struct { int on, in; } s_grab;                    /* a key or button asked for: on 1 a key, 2 a button; in: for what */
-static struct { int on, max, raw; char t[40]; } s_edit;  /* on: 1 being written, 2 done; raw: as typed (a password) */
+static struct { int on, max, raw; char t[84]; } s_edit;  /* on: 1 being written, 2 done; raw: as typed, 1 a password, 2 with spaces and accents */
 
 /* ---- settings */
-typedef struct { int key; const char *name, *help; const char *v[6]; } Set;
-enum { S_MENUS = -1, S_HUD = -2, S_PERF = -3 };                       /* (these two are kept by runtime/ux.c) */
+typedef struct { int key; const char *name, *help; const char *v[8]; } Set;
+enum { S_MENUS = -1, S_HUD = -2, S_PERF = -3, S_QUALITY = -4 };                       /* (these two are kept by runtime/ux.c) */
 static const Set k_video[] = {
     {CF_FULL, "Full screen", "The whole screen, or a window. F11 or Alt + Enter also change it.", {"Off", "On"}},
     {CF_SIZE, "Window size", "How big the window is when it is not full screen.", {"Automatic", "960 x 540", "1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440"}},
@@ -168,40 +243,56 @@ static const Set k_video[] = {
     {CF_FPS, "Show frame rate", "Pictures per second, at the bottom of the screen.", {"Off", "On"}},
     {CF_WIDE, "Screen shape", "16:9 shows more of the stage. 4:3 is the PlayStation 2's, with black bars.", {"4:3", "16:9"}},
     {S_MENUS, "Menus in 16:9", "The game's own menus were made for 4:3.", {"Stretched", "Golden border", "Black bars"}},
-    {S_HUD, "Health bars in 16:9", "Where health, ki and time are during a fight.", {"At the edges", "In the middle", "Stretched"}},
+    {S_HUD, "Fight bars", "Health, ki and time: the original ones, the modern ones with faces, or the classic ones, as in the arcades.", {"Original", "Original, centred", "Original, stretched", "Modern bars", "Classic bars"}},
     {CF_BURST, "Aura Burst (L2)", "In versus and training, from the next fight on.", {"Classic", "New", "Off"}},
     {S_PERF, "Automatic performance", "Online: a lighter picture when the device cannot keep up.", {"Off", "On"}},
     {CF_SMOOTH, "Smooth motion", "Extra pictures between the game's 60. The buttons answer a little later.", {"Off", "120 FPS", "Screen rate"}}};
 static const Set k_graphics[] = {
+    {S_QUALITY, "Graphics quality", "Sets the three below at once. Lower it if the game does not hold 60.", {"Light", "Normal", "High", "Ultra", "Custom"}},
     {CF_RES, "Internal resolution", "How many pixels the 3D is drawn with. Less is lighter on the video card.", {"PlayStation 2", "70%", "80%", "90%", "100%", "Maximum"}},
-    {CF_MIP, "Texture filter", "How distant textures are smoothed.", {"None", "Soft", "Sharp"}},
-    {CF_SHARP, "Sharp letters and bars", "The 2D pictures enlarged without blur.", {"Off", "On"}},
-    {CF_DEFLICK, "Television softening", "The slight blur the original used for old televisions.", {"Off", "On"}},
+    {CF_TEX, "Textures", "The clothes, the stages and the game's own menus enlarged with clean lines.", {"Original", "2x", "4x"}},
+    {CF_SHARP, "Sharp menus and bars", "The menus, the letters and the bars enlarged without blur.", {"Off", "On"}},
     {CF_GRADE, "Colours", "Vivid: more contrast and colour than on the PlayStation 2.", {"Original", "Vivid"}},
     {CF_BRIGHT, "Brightness", "How light the picture is.", {0}},
     {CF_CONTRAST, "Contrast", "The distance between light and dark.", {0}},
-    {CF_COLOUR, "Saturation", "How strong the colours are.", {0}}};
+    {CF_COLOUR, "Saturation", "How strong the colours are.", {0}},
+    {CF_LIGHT, "Lighting", "Only changes your screen. It does not affect online fights.", {"From the game", "Soft glow", "Sunset", "Anime", "Night", "Dawn", "Cinema"}},
+    {CF_SOFTSHADOW, "Shadows", "Soft: the fighters' shadows with smooth edges.", {"Original", "Soft"}},
+    {CF_SKINFX, "Skin effects", "The fire, sparks and trails of the skins. Only changes your screen.", {"Off", "On"}}};
 static const Set k_audio[] = {
     {CF_MASTER, "Volume", "Everything.", {0}},
     {CF_MUSIC, "Music", "The music and the films.", {0}},
     {CF_FX, "Effects and voices", "The blows, the menus and the voices of the fights.", {0}},
     {CF_BACKMUTE, "Silent in the background", "No sound while another window is in front.", {"Off", "On"}}};
-static const struct { const Set *set; int n; } k_sets[UT_N] = {[UT_VIDEO] = {k_video, 10}, [UT_GRAPHICS] = {k_graphics, 8}, [UT_AUDIO] = {k_audio, 4}};
+static const struct { const Set *set; int n; } k_sets[UT_N] = {[UT_VIDEO] = {k_video, 10}, [UT_GRAPHICS] = {k_graphics, 10}, [UT_AUDIO] = {k_audio, 4}};
 static const char *s_help;
+#if defined(__ANDROID__) || defined(__SWITCH__)
+enum { TEX_NORMAL = 0 };
+#else
+enum { TEX_NORMAL = 1 };
+#endif
+static const uint8_t k_quality[4][3] = {{2, 0, 0}, {4, TEX_NORMAL, 1}, {5, 1, 1}, {5, 2, 1}};      /* CF_RES, CF_TEX, CF_SHARP */
+static int quality_now(void) {
+    int i = 0;
+    while (i < 4 && (g_cfg[CF_RES] != k_quality[i][0] || g_cfg[CF_TEX] != k_quality[i][1] || g_cfg[CF_SHARP] != k_quality[i][2])) i++;
+    return i;
+}
 static void set_row(int i, const Set *s, int y) {
-    const int k = s->key, v = k == S_MENUS ? ux_menus() : k == S_HUD ? ux_hud() : k == S_PERF ? ux_auto_perf() : g_cfg[k], max = k == S_PERF ? 1 : k < 0 ? 2 : config_max(k);
+    const int k = s->key, v = k == S_MENUS ? ux_menus() : k == S_HUD ? ux_hud() : k == S_PERF ? ux_auto_perf() : k == S_QUALITY ? quality_now() : g_cfg[k], max = k == S_QUALITY ? 3 : k == S_PERF ? 1 : k == S_HUD ? 4 : k < 0 ? 2 : config_max(k);
     const int live = plat_can(1) || (k != CF_FULL && k != CF_SIZE && k != CF_VSYNC && k != CF_BACKMUTE);
     int by;
     if (s_focus == 100 + i) s_help = s->help;
     if (!s->v[0]) by = slider(100 + i, X0, y, 700, 290, T(s->name), v, max, k == CF_BRIGHT || k == CF_CONTRAST || k == CF_COLOUR ? fmt("%+d", v - 10) : fmt("%d%%", v * 100 / max));
     else {
         by = value_row(100 + i, X0, y, 700, 290, T(s->name), T(s->v[v]), live);
-        if (by) by = (v + by + max + 1) % (max + 1) - v;
+        if (by && v > max) by = (by > 0 ? 2 : 1) - v;     /* (from the player's own mixture) */
+        else if (by) by = (v + by + max + 1) % (max + 1) - v;
     }
     if (!by) return;
     if (k == S_MENUS) ux_set_menus(v + by), ux_settings_save();
     else if (k == S_HUD) ux_set_hud(v + by), ux_settings_save();
     else if (k == S_PERF) ux_set_auto_perf((v + by) & 1), ux_settings_save();
+    else if (k == S_QUALITY) config_set(CF_RES, k_quality[v + by][0]), config_set(CF_TEX, k_quality[v + by][1]), config_set(CF_SHARP, k_quality[v + by][2]);
     else config_set(k, v + by);
 }
 static const char *const k_in_say[IN_N] = {"Up", "Right", "Down", "Left", "Triangle", "Circle", "Cross", "Square", "L1", "R1", "L2", "R2", "START", "SELECT",
@@ -266,11 +357,16 @@ static void controls(void) {
         if (s_focus == 133) s_help = "Point and click. The right button goes back.";
     }
     {
+        static const char *const icon[IK_N + 1] = {"Automatic", "Keyboard", "Xbox", "PlayStation", "Switch"};
+        if ((by = value_row(134, x1, plat_can(1) ? 374 : 218, w1, 190, T("Button icons"), T(icon[g_cfg[CF_ICONS]]), 1))) config_set(CF_ICONS, (g_cfg[CF_ICONS] + by + IK_N + 1) % (IK_N + 1));
+        if (s_focus == 134) s_help = "Automatic follows what you are using: the keyboard, or the controller and its kind.";
+    }
+    {
         int k = plat_pad_kind();
-        text((float)(x1 + 4), 396, fmt(T("Connected: %s"), k < 0 ? T("none") : T(name[k + 1])), 13, k < 0 ? C_DIM : C_GREEN, LEFT, w1);
+        text((float)(x1 + 4), 440, fmt(T("Connected: %s"), k < 0 ? T("none") : T(name[k + 1])), 13, k < 0 ? C_DIM : C_GREEN, LEFT, w1);
         if (button(40, x1, 572, w1, 40, T("Default controls"), 0, 1)) config_binds_default(kind), note(0, T("Done."));
     }
-    if (s_help) wrap((float)x1, 436, T(s_help), 14, C_SOFT, w1, 23, LEFT);
+    if (s_help) wrap((float)x1, 470, T(s_help), 14, C_SOFT, w1, 23, LEFT);
 }
 static void languages(void) {
     s_help = "The port's menus, the settings and the online mode. The story and its subtitles are pictures of the American disc: they stay in English.";
@@ -295,6 +391,63 @@ static void online_settings(void) {
         if (s_focus == 100 + i) s_help = o[i].help;
     }
 }
+/* the chosen lighting on a fight's picture (light_png.h), by the same numbers as the screen's (light_styles.h) */
+#include "light_png.h"
+#include "light_styles.h"
+uint8_t *ux_png_decode(const unsigned char *png, int n, int *w, int *h);
+/* (the preview's picture: its HUD left as it is, as on the screen: the left panel's outline, the right one its mirror,
+   the clock) */
+static int light_hud(int x, int y) {
+    static const float p[][2] = {{5, 33.5f}, {18.5f, 16.3f}, {37, 16}, {88, 15.6f}, {88.5f, 14.2f}, {115.5f, 14.4f}, {113, 25.5f},
+                                 {76, 25.5f}, {72.5f, 34}, {53, 34.5f}, {33.5f, 35}, {31.5f, 40.5f}, {19.5f, 41.5f}, {5, 36.5f}};
+    const float px = (x + .5f > 170 ? 340 - (x + .5f) : x + .5f), py = y + .5f, cx = x + .5f - 170.4f, cy = py - 20.7f;
+    int in = cx * cx + cy * cy < 144;
+    for (int i = 0, j = 13; i < 14; j = i++)
+        if ((p[i][1] > py) != (p[j][1] > py) && px < (p[j][0] - p[i][0]) * (py - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) in = !in;
+    return in;
+}
+static void light_preview(int x, int y) {
+    static Img base, lit;
+    static int made = -1;
+    const int v = g_cfg[CF_LIGHT];
+    if (!base.px) {
+        base.px = (uint32_t *)ux_png_decode(k_light_0, (int)sizeof k_light_0, &base.w, &base.h);
+        if (!base.px) return;
+        lit = base;
+        lit.px = malloc((size_t)base.w * base.h * 4);
+    }
+    if (!lit.px || v < 1 || v >= LIGHT_N) { img(&base, x, y, 255); return; }
+    if (made != v) {
+        const LightStyle *s = &k_light_styles[made = v];
+        for (int j = 0; j < base.h; j++)
+            for (int i = 0; i < base.w; i++) {
+                float c[3], glow[3] = {0, 0, 0};
+                int n = 0;
+                for (int b = -4; b <= 4; b += 2)          /* (the glow: the bright parts around, at the preview's size) */
+                    for (int a = -4; a <= 4; a += 2, n++) {
+                        int p = i + a < 0 ? 0 : i + a >= base.w ? base.w - 1 : i + a, q = j + b < 0 ? 0 : j + b >= base.h ? base.h - 1 : j + b;
+                        uint32_t o = base.px[q * base.w + p];
+                        float l = (.299f * (o & 255) + .587f * (o >> 8 & 255) + .114f * (o >> 16 & 255)) / 255, k = clamp01((l - .55f) / .35f);
+                        for (int m = 0; m < 3; m++) glow[m] += (float)(o >> 8 * m & 255) / 255 * k;
+                    }
+                const float up = 1 - (float)j / base.h, dx = (float)i / base.w - .85f, dy = up - .95f, sun = expf(-(dx * dx + dy * dy) * 5);
+                for (int m = 0; m < 3; m++) {
+                    float t = (float)(base.px[j * base.w + i] >> 8 * m & 255) / 255;
+                    t = 1 - (1 - t) * (1 - glow[m] / n * s->glow);
+                    t = clamp01(t * (s->bot[m] + (s->top[m] - s->bot[m]) * up) + s->lift[m]);
+                    c[m] = 1 - (1 - t) * (1 - s->sun[m] * sun);
+                }
+                const float l = .299f * c[0] + .587f * c[1] + .114f * c[2];
+                for (int m = 0; m < 3; m++) {
+                    float t = clamp01(l + (c[m] - l) * s->sat);
+                    c[m] = t + (t * t * (3 - 2 * t) - t) * s->curve;
+                }
+                const int hud = light_hud(i, j);
+                lit.px[j * lit.w + i] = hud ? base.px[j * base.w + i] : RGB((int)(c[0] * 255), (int)(c[1] * 255), (int)(c[2] * 255));
+            }
+    }
+    img(&lit, x, y, 255);
+}
 static void settings(void) {
     static const char *const name[UT_N] = {"Video", "Graphics", "Audio", "Controls", "Language", "Online"};
     static Img *corp;
@@ -314,7 +467,8 @@ static void settings(void) {
         static int asked;
         if (!asked++) { Img *m = art_load(ART_USA, 334, 1, 1); corp = m ? art_scale(m, 190, 190, 0) : NULL; art_free(m); }
         box(x, TOP, w, 438, 10, C_CELL, RGB(14, 21, 32), 255, 0, 0);
-        img(corp, x + (w - 190) / 2, 140, 60);
+        if (s_tab == UT_GRAPHICS && s_focus == 100 + 8) light_preview(x + (w - 340) / 2, 140);
+        else img(corp, x + (w - 190) / 2, 140, 60);
         if (s_help) wrap((float)(x + w / 2), 360, T(s_help), 16, C_SOFT, w - 40, 26, MID);
         if (config_restart()) wrap((float)(x + w / 2), 520, T("Part of it waits for the next start."), 14, C_GOLD, w - 40, 22, MID);
     }
@@ -322,7 +476,7 @@ static void settings(void) {
         for (int i = 0; i < n; i++) if (set[i].key >= 0) config_defaults(set[i].key, set[i].key);
         note(0, T("Done."));
     }
-    foot(T("L1 / R1: tabs      Arrows: choose and change      Triangle / Esc: close"));
+    foot(FOOT_ROWS | FOOT_CLOSE);
     if (button(30, X1 - 170, 626, 170, 42, T("Close"), 0, 1)) ui_close();
     if (config_restart()) {
         if (plat_can(3) && !netplay_active() && button(31, X1 - 410, 626, 230, 42, T("Restart the game"), 1, 1)) config_flush(), plat_restart();
@@ -353,11 +507,11 @@ static void again(int which) { s_want[which].links = 0; }
 #include "keys3d.h"
 /* the keys, as the server names them, in the order of the themes */
 static int key_theme(const char *id) {
-    static const char *const k[KEYS_] = {"KSPACE", "KDEMON", "KDESERT", "KCYBER", "KDRUID", "KNATAL", "KCLASSIC", "KAURA", "KMAGIC", "KDRAGON"};
+    static const char *const k[KEYS_] = {"KSPACE", "KDEMON", "KDESERT", "KCYBER", "KDRUID", "KNATAL", "KCLASSIC", "KAURA", "KMAGIC", "KDRAGON", "KOLIMPO"};
     for (int i = 0; i < KEYS_; i++) if (!strcmp(id, k[i])) return i;
     return -1;
 }
-static const char *const k_key_name[KEYS_] = {"Star Compass Key", "Hellfire Key", "Scarab Key", "Neon Access Key", "Living Root Key", "Polar Star Key", "Capsule Key", "Burning Ki Key", "Crystal Ki Key", "Shenlong Key"};
+static const char *const k_key_name[KEYS_] = {"Star Compass Key", "Hellfire Key", "Scarab Key", "Neon Access Key", "Living Root Key", "Polar Star Key", "Capsule Key", "Burning Ki Key", "Crystal Ki Key", "Shenlong Key", "Thunderbolt Key"};
 static float key_turn(void) { return .75f * sinf((float)(now_ms() % 6283185u) * .0011f); }      /* (to and fro: its face is what is worth seeing) */
 /* the names of those in a list "KSPACE,KNATAL" */
 static const char *keys_said(const char *l) {
@@ -375,13 +529,15 @@ static const char *keys_said(const char *l) {
 static int chest_busy(void);
 static void win_skip(void);
 static void chest_failed(void), chest_heard(const char *l);
+static int rooms_said(const char *l);                    /* ui_rooms.h */
 static void hear(void) {
     static const struct { const char *word, *say; } no[] = {
         {"COINS", "You don't have enough Zeni."}, {"KEY", "You need this chest's key."}, {"WAIT", "The free chest isn't ready yet."}, {"LIMIT", "That's all your chests for today. Come back tomorrow!"}, {"PRICE", "The price has changed. Look again."}, {"OWNED", "This is already yours."}, {"TAKENTODAY", "You already took today's gift. Come back tomorrow!"},
-        {"NOTYET", "Not finished yet."}, {"CLAIMED", "You already took this one."}, {"NOTYOURS", "You don't have this one."}, {"GONE", "It is not there anymore."}, {"SPAM", "Slow down a little!"},
+        {"NOTYET", "Not finished yet."}, {"CLAIMED", "You already took this one."}, {"NOTYOURS", "You don't have this one."}, {"BUSY", "Somebody is busy."}, {"FULL", "There is no place left."}, {"GONE", "It is not there anymore."}, {"SPAM", "Slow down a little!"},
         {"REPORTED", "You already reported them today."}, {"REPORTS", "That's enough reports for today."}, {"CODEUSED", "You already used this code."}, {"CODEOVER", "This code has run out."}, {"CODEWAIT", "Too many wrong codes. Try again later."}, {"CODE", "That code doesn't exist or has expired."}};
     char l[64];
     while (ses_said_ui(l, sizeof l)) {
+        if (s_page == UI_ROOMS && rooms_said(l)) continue;
         if (!strncmp(l, "OK DAILY ", 9) || !strncmp(l, "OK CLAIM ", 9)) note(0, fmt("+%s Zeni!%s", money(atoi(l + 9)), strchr(l, '|') ? keys_said(strchr(l, '|') + 1) : "")), again(SES_GOALS), again(SES_SHOP), again(SES_CHESTS);
         else if (!strncmp(l, "OK KEY ", 7)) {
             char id[12];
@@ -398,12 +554,13 @@ static void hear(void) {
         else if (!strncmp(l, "OK WEAR", 7)) again(SES_SHOP);
         else if (!strncmp(l, "OK FACE", 7)) again(SES_CARD);
         else if (!strncmp(l, "OK FRIEND", 9) || !strncmp(l, "OK BLOCK", 8)) again(SES_CARD), again(SES_FRIENDS);
+        else if (!strncmp(l, "OK INV", 6)) note(0, T("They got your invitation!"));
         else if (!strncmp(l, "OK REPORT", 9)) note(0, T("Thank you! The server's owner will look into it."));
         else if (!strncmp(l, "NO COMMAND", 10)) s_old_server = 1;
         else if (!strncmp(l, "NO ", 3)) {
             const char *say = "That didn't work.";
             for (unsigned i = 0; i < sizeof no / sizeof *no; i++) if (!strncmp(l + 3, no[i].word, strlen(no[i].word))) { say = no[i].say; break; }
-            note(1, T(say));
+            note(1, T(say)), om_call_failed();
             if (chest_busy()) chest_failed();
         }
     }
@@ -452,91 +609,113 @@ static void purse(int coins) {
     coin(X1 - 32, Y0 + 18, 17);
     text(X1 - 58, Y0 + 18, money(coins), 20, C_WHITE, RIGHT, 124);
 }
-static void rewards(void) {
-    static const char *const kind[4] = {"FIGHTS", "WINS", "RANKED", "FIGHTERS"};
-    static const char *const say[4] = {"Fight %d times online", "Win %d online fights", "Ranked fights: %d", "Fight with %d different fighters"};
+/* the day's gift, a code, and the latest that came and went */
+static int gift_waits(const SesBlock *b) { return b->serial && !ses_int(b->head, 3); }
+static int goal_waits(const SesBlock *b) {               /* one of them is done and not yet taken */
+    for (int i = 0; i < b->n; i++) { const char *l = b->line[i] + 2; if (b->line[i][0] == 'G' && ses_int(l, 3) > 0 && ses_int(l, 4) >= ses_int(l, 3) && !ses_int(l, 6)) return 1; }
+    return 0;
+}
+static const char *goal_line(const SesBlock *b, char kind) { const char *l = NULL; for (int i = 0; i < b->n; i++) if (b->line[i][0] == kind) l = b->line[i] + 2; return l; }
+static int goal_event(const char *line) { char id[12]; if (!line) return -1; ses_field(line, 0, id, sizeof id); return key_theme(id); }
+static void gifts(void) {
     static const char *const why[][2] = {{"FIGHT", "Fight"}, {"WINCHEST", "Victory Chest"}, {"FIRSTWIN", "First win of the day"}, {"DAILY", "Daily gift"}, {"GOAL", "Goal"}, {"SEASON", "End of the season"}, {"BUY", "Purchase"}, {"CHEST", "Chest"}, {"REPEATED", "Repeated prize"}, {"PRIZE", "Chest prize"}, {"ADMIN", "Gift from the server"}, {"CODE", "Code"}, {"KEY", "Key"}};
     const SesBlock *b = want(SES_GOALS, 30000, "GOALS");
     if (!reachable(b)) return;
-    const char *h = b->head;
+    const char *h = b->head, *pay_day = goal_line(b, 'P'), *key_days = goal_line(b, 'J');
     int day = ses_int(h, 1), gift = ses_int(h, 2), taken = ses_int(h, 3), days = ses_int(h, 4);
     if (days < 1 || days > 10) days = 7;
-    box(X0, 118, X1 - X0, 148, 10, C_CELL, C_CELL, 220, 0, 0);
-    text(X0 + 20, 142, T("Daily gift"), 18, C_GOLD, LEFT, 230);
-    text(X0 + 20, 172, fmt(T("Day %d in a row"), day), 14, C_SOFT, LEFT, 230);
+    const int event = goal_event(goal_line(b, 'V'));
+    box(X0, 118, X1 - X0, 306, 12, C_CELL, C_CELL, 220, 0, 0);
+    text(X0 + 24, 146, T("Daily gift"), 22, C_GOLD, LEFT, 420);
+    text(X1 - 24, 146, fmt(T("Day %d in a row"), day), 15, C_SOFT, RIGHT, 300);
+    const int step = (X1 - X0 - 48 + 14) / days, w = step - 14, H = 170, Y = 172;
+    for (int i = 0; i < days; i++) {
+        const int x = X0 + 24 + i * step, cx = x + w / 2, at = (day - 1) % days, now = i == at, got = i < at || (now && taken);
+        box(x, Y, w, H, 11, now ? RGB(176, 104, 8) : RGB(40, 56, 82), now ? RGB(112, 56, 0) : RGB(24, 34, 50), 255, now ? C_GOLD : RGB(62, 80, 110), now ? 2 : 1.5f);
+        text((float)cx, (float)(Y + 22), fmt(T("Day %d"), i + 1), 15, C_WHITE, MID, w - 14);
+        int brings = 0;
+        for (const char *q = key_days ? key_days : ""; *q; q++) if (*q - '0' == i + 1 && (q == key_days || q[-1] == ',') && (!q[1] || q[1] == ',' || q[1] == '|')) brings = 1;
+        const int extra = event >= 0 && !got && i >= at;        /* (a key comes with it; in an event, the event's each day) */
+        if (brings || extra) {
+            coin((float)(cx - 34), (float)(Y + 86), 20);
+            key_picture(extra ? event : (int)(now_ms() / 1500 % 5), cx - 14, Y + 46, brings && extra ? 44 : 64, 78, key_turn());
+            if (brings && extra) key_picture((int)(now_ms() / 1500 % 5), cx + 22, Y + 46, 40, 78, -key_turn());
+        } else coin((float)cx, (float)(Y + 86), 26);
+        text((float)cx, (float)(Y + H - 22), got ? T("Taken") : now ? fmt("%d", gift) : pay_day ? fmt("%d", ses_int(pay_day, i)) : "", 17, got ? C_GREEN : now ? C_GOLD : C_WHITE, MID, w - 14);
+    }
     static uint32_t drawn_at;                            /* (it has just come: the focus goes to it) */
     if (!taken && now_ms() - drawn_at > 500) s_aim = 1;
     drawn_at = now_ms();
-    if (button(100, X0 + 20, 196, 226, 52, taken ? T("Come back tomorrow") : fmt(T("Take %d Zeni"), gift), !taken, !taken)) ses_ask("DAILY");
-    const char *pay_day = "", *key_days = "", *key_line = NULL, *event_line = NULL;
-    for (int i = 0; i < b->n; i++) if (b->line[i][0] == 'P') pay_day = b->line[i] + 2;
-    for (int i = 0; i < b->n; i++) if (b->line[i][0] == 'J') key_days = key_line = b->line[i] + 2; else if (b->line[i][0] == 'V') event_line = b->line[i] + 2;
-    int event = -1;
-    if (event_line) { char id[12]; ses_field(event_line, 0, id, sizeof id), event = key_theme(id); }
-    for (int i = 0; i < days; i++) {
-        int w = (X1 - X0 - 290) / days, x = X0 + 270 + i * w, cx = x + (w - 8) / 2, at = (day - 1) % days, now = i == at, got = i < at || (now && taken);
-        box(x, 134, w - 8, 116, 9, now ? RGB(176, 104, 8) : RGB(40, 56, 82), now ? RGB(112, 56, 0) : RGB(24, 34, 50), 255, now ? C_GOLD : RGB(62, 80, 110), 1.5f);
-        text((float)cx, 152, fmt(T("Day %d"), i + 1), 13, C_WHITE, MID, w - 16);
-        int brings = 0;
-        for (const char *q = key_days; *q; q++) if (*q - '0' == i + 1 && (q == key_days || q[-1] == ',') && (!q[1] || q[1] == ',' || q[1] == '|')) brings = 1;
-        if (brings || (event >= 0 && !got && i >= at)) {        /* (a key comes with it; in an event, the event's each day) */
-            coin((float)(cx - 26), 190, 15);
-            key_picture(event >= 0 && !got && i >= at ? event : (int)(now_ms() / 1500 % 5), cx - 12, 162, brings && event >= 0 && !got ? 34 : 50, 58, key_turn());
-            if (brings && event >= 0 && !got && i >= at) key_picture((int)(now_ms() / 1500 % 5), cx + 18, 162, 34, 58, -key_turn());
-        } else coin((float)cx, 190, 19);
-        text((float)cx, 232, got ? T("Taken") : now ? fmt("%d", gift) : *pay_day ? fmt("%d", ses_int(pay_day, i)) : "", 14, got ? C_GREEN : now ? C_GOLD : C_SOFT, MID, w - 14);
-    }
-    for (int week = 0; week < 2; week++) {
-        int x = X0 + week * 550, w = 538, n = 0;
-        box(x, 278, w, 250, 10, C_CELL, C_CELL, 220, 0, 0);
-        text((float)(x + 20), 300, T(week ? "This week" : "Today"), 18, C_GOLD, LEFT, 260);
-        text((float)(x + w - 20), 300, fmt(T("%s left"), span(ses_int(h, week ? 6 : 5))), 13, C_DIM, RIGHT, 220);
-        if (key_line && ses_int(key_line, week ? 2 : 1)) {
-            key_picture((int)((now_ms() + (week ? 700 : 0)) / 1500 % 5), x + 16, 490, 34, 38, key_turn());
-            if (!week && event >= 0) {
-                char name[32];
-                ses_field(event_line, 1, name, sizeof name);
-                key_picture(event, x + 46, 490, 34, 38, key_turn());
-                text((float)(x + 88), 510, fmt(T("All three: 2 keys!  %s: %s left"), T(name), span(ses_int(event_line, 2))), 13, C_GOLD, LEFT, 436);
-            } else text((float)(x + 58), 510, T("All three bring a chest's key!"), 13, C_GOLD, LEFT, 460);
-        }
-        for (int i = 0; i < b->n; i++) {
-            char id[8], k[12], d[4];
-            const char *l = b->line[i] + 2;
-            ses_field(l, 0, id, sizeof id), ses_field(l, 1, d, sizeof d), ses_field(l, 2, k, sizeof k);
-            if (b->line[i][0] != 'G' || (d[0] == 'W') != week || n > 2) continue;
-            int goal = ses_int(l, 3), did = ses_int(l, 4), pay = ses_int(l, 5), got = ses_int(l, 6), y = 322 + n++ * 66, q = 0, full = goal > 0 && did >= goal;
-            for (int j = 0; j < 4; j++) if (!strcmp(k, kind[j])) q = j;
-            text((float)(x + 20), (float)(y + 14), fmt(T(say[q]), goal), 15, got ? C_DIM : C_WHITE, LEFT, 290);
-            box(x + 20, y + 30, 350, 12, 6, C_INK, C_INK, 255, 0, 0);
-            if (did && goal) box(x + 20, y + 30, 14 + 336 * did / goal, 12, 6, full ? C_GREEN : C_GOLD, full ? RGB(30, 150, 60) : RGB(242, 112, 10), 255, 0, 0);
-            text((float)(x + 368), (float)(y + 14), fmt("%d/%d", did, goal), 13, C_SOFT, RIGHT, 60);
-            if (button(110 + week * 4 + n, x + 384, y + 4, 136, 40, got ? T("Taken") : fmt("+%d", pay), full && !got, full && !got)) ses_ask("CLAIM %s", id);
-        }
-    }
-    const int cx = X0 + 676, typing = s_edit.on == 1, at_code = hot(140, cx + 14, 570, 262, 40, 0);
-    box(cx, 540, X1 - cx, 78, 10, C_CELL, C_CELL, 220, 0, 0);
-    text((float)(cx + 16), 556, T("Redeem a code"), 14, C_GOLD, LEFT, 370);
-    box(cx + 14, 570, 262, 40, 7, typing ? RGB(58, 84, 126) : C_VALUE, C_VALUE, 255, 0, 0);
-    if (at_code & W_FOCUS || typing) lit(cx + 14, 570, 262, 40, 7);
-    text((float)(cx + 26), 590, typing || s_edit.t[0] ? fmt("%s%s", s_edit.t, typing && now_ms() / 400 % 2 ? "_" : "") : T("Type it here"), 15, typing || s_edit.t[0] ? C_WHITE : C_DIM, LEFT, 240);
+    if (button(100, 640 - 170, 356, 340, 52, taken ? T("Come back tomorrow") : fmt(T("Take %d Zeni"), gift), !taken, !taken)) ses_ask("DAILY");
+    /* a code */
+    const int y = 442, H2 = 164, half = (X1 - X0 - 20) / 2, x2 = X0 + half + 20, typing = s_edit.on == 1, at_code = hot(140, X0 + 24, y + 62, half - 148, 48, 0);
+    box(X0, y, half, H2, 12, C_CELL, C_CELL, 220, 0, 0);
+    text(X0 + 24, (float)(y + 30), T("Redeem a code"), 18, C_GOLD, LEFT, half - 48);
+    box(X0 + 24, y + 62, half - 148, 48, 8, typing ? RGB(58, 84, 126) : C_VALUE, C_VALUE, 255, 0, 0);
+    if (at_code & W_FOCUS || typing) lit(X0 + 24, y + 62, half - 148, 48, 8);
+    text(X0 + 40, (float)(y + 86), typing || s_edit.t[0] ? fmt("%s%s", s_edit.t, typing && now_ms() / 400 % 2 ? "_" : "") : T("Type it here"), 16, typing || s_edit.t[0] ? C_WHITE : C_DIM, LEFT, half - 180);
     if (at_code & W_PRESS && !typing) s_edit.on = 1, s_edit.max = 24, s_edit.t[0] = 0;
-    if ((button(141, cx + 286, 570, X1 - cx - 300, 40, "OK", s_edit.t[0] != 0, s_edit.t[0] != 0) || s_edit.on == 2) && s_edit.t[0]) ses_ask("CODE %s", s_edit.t), s_edit.t[0] = 0, s_edit.on = 0;
+    if ((button(141, X0 + half - 112, y + 62, 88, 48, "OK", s_edit.t[0] != 0, s_edit.t[0] != 0) || s_edit.on == 2) && s_edit.t[0]) ses_ask("CODE %s", s_edit.t), s_edit.t[0] = 0, s_edit.on = 0;
     if (s_edit.on == 2) s_edit.on = 0;
-    box(X0, 540, 664, 78, 10, C_CELL, C_CELL, 220, 0, 0);
-    text(X0 + 20, 560, T("Latest"), 15, C_GOLD, LEFT, 200);
+    /* what came and went */
+    box(x2, y, half, H2, 12, C_CELL, C_CELL, 220, 0, 0);
+    text((float)(x2 + 24), (float)(y + 30), T("Latest"), 18, C_GOLD, LEFT, half - 48);
     int n = 0;
     for (int i = 0; i < b->n && n < 3; i++) {
         if (b->line[i][0] != 'E') continue;
-        char w[16];
-        int a = ses_int(b->line[i] + 2, 0), x = X0 + 20 + n++ * 214;
-        ses_field(b->line[i] + 2, 1, w, sizeof w);
-        const char *s = w;
-        for (unsigned j = 0; j < sizeof why / sizeof *why; j++) if (!strcmp(w, why[j][0])) s = why[j][1];
-        text((float)x, 584, fmt("%s%s", a > 0 ? "+" : "", money(a)), 15, a > 0 ? C_GREEN : C_RED, LEFT, 200);
-        text((float)x, 605, T(s), 12, C_DIM, LEFT, 204);
+        char what[16];
+        const int a = ses_int(b->line[i] + 2, 0), Y2 = y + 66 + n++ * 32;
+        ses_field(b->line[i] + 2, 1, what, sizeof what);
+        const char *s = what;
+        for (unsigned j = 0; j < sizeof why / sizeof *why; j++) if (!strcmp(what, why[j][0])) s = why[j][1];
+        text((float)(x2 + 24), (float)Y2, T(s), 15, C_WHITE, LEFT, half - 170);
+        text((float)(x2 + half - 24), (float)Y2, fmt("%s%s", a > 0 ? "+" : "", money(a)), 17, a > 0 ? C_GREEN : C_RED, RIGHT, 110);
     }
-    if (!n) text(X0 + 20, 592, T("Every online fight gives you Zeni: more when you win, and more in ranked."), 14, C_SOFT, LEFT, 630);
+    if (!n) wrap((float)(x2 + 24), (float)(y + 70), T("Every online fight gives you Zeni: more when you win, and more in ranked."), 15, C_SOFT, half - 48, 24, LEFT);
+}
+/* the missions: today's in one row, the week's in another, each on a card of its own */
+static void missions(void) {
+    static const char *const kind[4] = {"FIGHTS", "WINS", "RANKED", "FIGHTERS"};
+    static const char *const say[4] = {"Fight %d times online", "Win %d online fights", "Ranked fights: %d", "Fight with %d different fighters"};
+    const SesBlock *b = want(SES_GOALS, 30000, "GOALS");
+    if (!reachable(b)) return;
+    const char *h = b->head, *key_line = goal_line(b, 'J'), *event_line = goal_line(b, 'V');
+    const int event = goal_event(event_line);
+    for (int week = 0; week < 2; week++) {
+        const int y = 114 + week * 252, W = 350, H = 180;
+        int n = 0;
+        text(X0 + 4, (float)(y + 20), T(week ? "This week" : "Today"), 22, C_GOLD, LEFT, 220);
+        text(X1 - 4, (float)(y + 20), fmt(T("%s left"), span(ses_int(h, week ? 6 : 5))), 15, C_SOFT, RIGHT, 220);
+        if (key_line && ses_int(key_line, week ? 2 : 1)) {
+            const int two = !week && event >= 0, kx = X0 + 214;
+            key_picture((int)((now_ms() + (week ? 700 : 0)) / 1500 % 5), kx, y, 36, 40, key_turn());
+            if (two) {
+                char name[32];
+                ses_field(event_line, 1, name, sizeof name);
+                key_picture(event, kx + 32, y, 36, 40, key_turn());
+                text((float)(kx + 76), (float)(y + 21), fmt(T("All three: 2 keys!  %s: %s left"), T(name), span(ses_int(event_line, 2))), 15, C_WHITE, LEFT, 540);
+            } else text((float)(kx + 44), (float)(y + 21), T("All three bring a chest's key!"), 15, C_WHITE, LEFT, 540);
+        }
+        for (int i = 0; i < b->n && n < 3; i++) {
+            char id[8], k[12], d[4];
+            const char *l = b->line[i] + 2;
+            ses_field(l, 0, id, sizeof id), ses_field(l, 1, d, sizeof d), ses_field(l, 2, k, sizeof k);
+            if (b->line[i][0] != 'G' || (d[0] == 'W') != week) continue;
+            const int goal = ses_int(l, 3), did = ses_int(l, 4), pay = ses_int(l, 5), got = ses_int(l, 6), x = X0 + n++ * (W + 19), Y = y + 46, full = goal > 0 && did >= goal, in = W - 40;
+            int q = 0;
+            for (int j = 0; j < 4; j++) if (!strcmp(k, kind[j])) q = j;
+            box(x, Y, W, H, 12, full && !got ? RGB(30, 58, 60) : C_CELL, full && !got ? RGB(18, 38, 42) : C_CELL, 235, full && !got ? C_GREEN : RGB(52, 68, 96), full && !got ? 2 : 1.2f);
+            const char *what = fmt(T(say[q]), goal);
+            if (text_w(what, 17) > (float)in) wrap((float)(x + 20), (float)(Y + 20), what, 16, got ? C_SOFT : C_WHITE, in, 21, LEFT);
+            else text((float)(x + 20), (float)(Y + 32), what, 17, got ? C_SOFT : C_WHITE, LEFT, in);
+            box(x + 20, Y + 62, in - 72, 16, 8, C_INK, C_INK, 255, 0, 0);
+            if (did && goal) box(x + 20, Y + 62, 16 + (in - 88) * (did < goal ? did : goal) / goal, 16, 8, full ? C_GREEN : C_GOLD, full ? RGB(30, 150, 60) : RGB(242, 112, 10), 255, 0, 0);
+            text((float)(x + W - 20), (float)(Y + 70), fmt("%d/%d", did, goal), 16, full ? C_GREEN : C_SOFT, RIGHT, 64);
+            if (full && !got) { if (button(110 + week * 4 + n, x + 20, Y + 112, in, 48, fmt(T("Take %d Zeni"), pay), 1, 1)) ses_ask("CLAIM %s", id); }
+            else if (got) text((float)(x + W / 2), (float)(Y + 136), T("Taken"), 18, C_GREEN, MID, in);
+            else coin((float)(x + 38), (float)(Y + 136), 16), text((float)(x + 64), (float)(Y + 136), fmt("+%s Zeni", money(pay)), 18, C_GOLD, LEFT, 200);
+        }
+    }
 }
 static int s_sure_price;
 static char s_sure[12];
@@ -665,27 +844,36 @@ static void shop(void) {
         for (int i = 0; i < b->n; i++) if (b->line[i][0] == 'K' && cats < 6) snprintf(cat[cats++], sizeof cat[0], "%.15s", b->line[i] + 2);
         wearing(b);
     }
-    t[n++] = T("Rewards");
+    t[n++] = T("Daily gift");
     t[n++] = T(chested ? "Chests" : "Inventory");             /* (the inventory has a page of its own: ui_bag.h) */
     for (int i = 0; !chested && i < cats; i++) {
         t[n] = cat[i];
         for (int j = 0; j < 5; j++) if (!strcmp(cat[i], named[j][0])) t[n] = T(named[j][1]);
         n++;
     }
+    const int goals = n;                                      /* (always the last: the others' places are known elsewhere) */
+    t[n++] = T("Missions");
     frame(1);
     if (chest_busy()) s_turn = 0;
     const int was = s_tab;
+    if (chested) {
+        for (int i = 0; i < s_chests; i++) if (!locked(&s_chest[i]) && !s_chest[i].price && s_chest[i].have < s_chest[i].n + own_odds(&s_chest[i])) s_tab_dots |= 2;
+    }
+    if (b->serial && !chest_busy()) { const SesBlock *g = want(SES_GOALS, 30000, "GOALS"); if (gift_waits(g)) s_tab_dots |= 1; if (goal_waits(g)) s_tab_dots |= 1u << goals; }
     int at = tabs(t, n, s_tab < n ? s_tab : 0, X0, X1 - X0 - 280);
     if (chest_busy()) at = was;
     if (cats) s_tab = at;                                 /* (before they are known the tab asked for waits) */
     purse(b->serial ? ses_int(b->head, 0) : 0);
     if (chest_busy()) chests(ch);
     else if (!reachable(b)) ;
-    else if (s_tab == 0) rewards();
+    else if (s_tab == 0) gifts();
+    else if (s_tab == goals) missions();
     else if (chested) chests(ch);
     else shelf(b, s_tab == 1 ? NULL : cat[s_tab - 2 < cats ? s_tab - 2 : 0]);
-    foot(T("L1 / R1: tabs      Cross / click: choose      Triangle / Esc: close"));
-    if (button(30, X1 - 170, 626, 170, 42, T("Close"), 0, 1)) ui_close();
+    if (in_chests() && s_case >= 0) s_foot_do = s_focus == 60 ? "Open" : "Choose", s_foot_back = "Back";
+    foot(FOOT_CLOSE);
+    const int near_ = in_chests() && (s_case >= 0 || chest_busy());      /* (from a chest: back to all of them, not out of the shop) */
+    if (button(30, X1 - 170, 626, 170, 42, T(near_ ? "Back" : "Close"), 0, 1)) { if (near_) s_back = 1; else ui_close(); }
     if (s_confirm) {                                      /* nothing under it can be chosen */
         for (int i = 0; i < UI_W * UI_H; i++) U[i] = mix(U[i], C_INK, 170);
         s_news = 0;
@@ -699,11 +887,19 @@ static void shop(void) {
 
 /* ---- the profile */
 static const char *const k_regs[7] = {"--", "SA", "NA", "EU", "AF", "AS", "OC"};
-static void emblem(int k, int cx, int cy, int size) {
-    for (int y = 0; k >= 0 && k < 13 && y < size; y++)
+static void emblem(int k, int cx, int cy, int size) {            /* (each dot the mean of those it covers) */
+    const int n = size > 48 ? 192 : 96;
+    if (k < 0 || k > 12 || size < 1) return;
+    const unsigned char *px = n == 192 ? k_emblem_big_px[k] : k_emblem_px[k], *pal = n == 192 ? k_emblem_big_pal[k] : k_emblem_pal[k];
+    for (int y = 0; y < size; y++)
         for (int x = 0; x < size; x++) {
-            const unsigned char *c = k_emblem_pal[k] + 4 * k_emblem_px[k][y * 96 / size * 96 + x * 96 / size];
-            dot(cx - size / 2 + x, cy - size / 2 + y, RGB(c[0], c[1], c[2]), c[3] >= 127 ? 255 : (uint32_t)c[3] * 2);
+            const int x0 = x * n / size, y0 = y * n / size, xe = (x + 1) * n / size, ye = (y + 1) * n / size, x1 = xe > x0 ? xe : x0 + 1, y1 = ye > y0 ? ye : y0 + 1;
+            uint32_t r = 0, g = 0, b = 0, a = 0;
+            for (int v = y0; v < y1; v++)
+                for (int u = x0; u < x1; u++) { const unsigned char *c = pal + 4 * px[v * n + u]; r += c[0] * c[3], g += c[1] * c[3], b += c[2] * c[3], a += c[3]; }
+            if (!a) continue;
+            const uint32_t all = a * 2 / (uint32_t)((x1 - x0) * (y1 - y0));
+            dot(cx - size / 2 + x, cy - size / 2 + y, RGB(r / a, g / a, b / a), all > 253 ? 255 : all);
         }
 }
 static int s_fact_y;
@@ -730,7 +926,7 @@ static int figure(int id, int skin, int pick, int x, int y, int w, int h) {
         }
     if (ok > 0)
         for (int j = 0; j < FIGHTER_H; j++)
-            for (int i = 0; i < FIGHTER_W; i++) { const uint32_t p = px[j * FIGHTER_W + i]; if (p >> 24) dot(px0 + i, py0 + j, p, p >> 24); }
+            for (int i = px0 < x ? x - px0 : 0; i < FIGHTER_W && px0 + i < x + w; i++) { const uint32_t p = px[j * FIGHTER_W + i]; if (p >> 24) dot(px0 + i, py0 + j, p, p >> 24); }
     else text((float)(x + w / 2), (float)(y + h / 2 - 20), ok ? "?" : T("Loading..."), ok ? 90 : 16, ok ? RGB(58, 78, 112) : C_SOFT, MID, w - 40);
     if (pick) return value_row(44, x, y + h - ROW_H, w, 140, T("Fighter"), om_fighter(id), 1);
     text((float)(x + w / 2), (float)(y + h - 24), om_fighter(id), 17, C_WHITE, MID, w - 40);
@@ -831,14 +1027,16 @@ static void card(void) {
         if (button(44, x + 2 * bw + 20, 566, bw, 44, T("Report"), page_told, 1)) page_told = page_told ? 0 : 2, s_aim = 1;
     }
 }
+static int s_person_in;                                   /* what a row leaves at its right for a button */
 static void person(int id, int y, const char *pid, const char *name, const char *mid, const char *right, uint32_t c, int k) {
-    int r = hot(id, X0, y, X1 - X0, 56, 0);
-    box(X0, y, X1 - X0, 56, 6, r & W_FOCUS ? RGB(44, 66, 104) : C_CELL, C_CELL, 255, 0, 0);
-    if (r & W_FOCUS) lit(X0, y, X1 - X0, 56, 6);
+    const int w = X1 - X0 - s_person_in;
+    int r = hot(id, X0, y, w, 56, 0);
+    box(X0, y, w, 56, 6, r & W_FOCUS ? RGB(44, 66, 104) : C_CELL, C_CELL, 255, 0, 0);
+    if (r & W_FOCUS) lit(X0, y, w, 56, 6);
     emblem(k, X0 + 120, y + 28, 50);
     text(X0 + 170, (float)y + 28, name, 18, C_WHITE, LEFT, 260);
     text(X0 + 440, (float)y + 28, mid, 15, C_SOFT, LEFT, 330);
-    text(X1 - 24, (float)y + 28, right, 16, c, RIGHT, 260);
+    text((float)(X0 + w - 24), (float)y + 28, right, 16, c, RIGHT, 260);
     if (r & W_PRESS) snprintf(s_who, sizeof s_who, "%s", pid), s_tab = 1, s_aim = 1;
 }
 static void ranking(void) {
@@ -867,22 +1065,31 @@ static void people(int found) {                           /* the friends, or who
     top -= s_wheel;
     if (top > b->n - 8) top = b->n - 8;
     if (top < 0) top = 0;
+    s_roll.first = 100, s_roll.last = 107, s_roll.also = 20, s_roll.up = top > 0, s_roll.down = top < b->n - 8;
     for (int i = top; i < b->n && i < top + 8; i++) {
         char id[12], name[16];
         const char *l = b->line[i] + 2;
         int on = ses_int(l, 2), y = TOP + (i - top) * 61;
         ses_field(l, 0, id, sizeof id), ses_field(l, 1, name, sizeof name);
+        s_person_in = found ? 0 : 190;
         person(100 + i - top, y, id, name, "", T(on ? "Online now" : "Offline"), on ? C_GREEN : C_DIM, -1);
+        s_person_in = 0;
+        if (!found && on) {
+            const int left = om_call_left(id);
+            if (left) box(X1 - 180, y, 180, 56, 7, RGB(150, 44, 36), RGB(150, 44, 36), 0, C_RED, 2);
+            if (button(120 + i - top, X1 - 180, y, 180, 56, left ? fmt("%s (%d)", T("Cancel"), left) : T("Invite"), 0, 1)) om_call(id);
+        }
         ball(X0 + 120, (float)(y + 28), 14);
     }
 }
+#include "ui_presets.h"
 static void profile(void) {
-    static const char *const name[3] = {"Ranking", "Profile", "Friends"};
+    static const char *const name[4] = {"Ranking", "Profile", "Presets", "Friends"};
     static int found;
-    const char *t[3];
-    for (int i = 0; i < 3; i++) t[i] = T(name[i]);
+    const char *t[4];
+    for (int i = 0; i < 4; i++) t[i] = T(name[i]);
     frame(0);
-    int at = tabs(t, 3, s_tab, X0, 520);
+    int at = tabs(t, 4, s_tab, X0, 536);
     if (at != s_tab) s_tab = at, found = 0;
     box(X0 + 554, Y0 - 6, X1 - X0 - 554, 52, 8, C_CELL, C_CELL, 255, 0, 0);
     int r = hot(20, X0 + 560, Y0, 380, 40, 0);
@@ -893,13 +1100,14 @@ static void profile(void) {
     if (r & W_PRESS && s_edit.on != 1) s_edit.on = 1, s_edit.max = 11, s_edit.t[0] = 0;
     if (s_edit.on == 2) {
         s_edit.on = 0;
-        if (s_edit.t[0]) found = 1, s_tab = 2, s_aim = 1, s_want[SES_FOUND].cmd[0] = 0;
+        if (s_edit.t[0]) found = 1, s_tab = 3, s_aim = 1, s_want[SES_FOUND].cmd[0] = 0;
     }
     if (button(21, X0 + 956, Y0, X1 - X0 - 956, 40, T("Me"), s_tab == 1 && !s_who[0], 1)) s_who[0] = 0, s_tab = 1, found = 0;
     if (s_tab == 0) ranking();
     else if (s_tab == 1) card();
+    else if (s_tab == 2) { presets(); if (s_focus >= 100) s_foot_back = "Back"; }
     else people(found);
-    foot(T("L1 / R1: tabs      Cross / click: choose      Triangle / Esc: close"));
+    foot(s_tab == 2 && s_focus == 70 ? FOOT_CLOSE | FOOT_ROWS : FOOT_CLOSE);
     if (button(30, X1 - 170, 626, 170, 42, T(s_tab == 1 && s_who[0] && !s_ask_who[0] ? "Back" : "Close"), 0, 1)) s_back = 1;
 }
 
@@ -942,9 +1150,10 @@ static void update(void) {
 /* ------------------------------------------------------------------ the picture */
 int ui_up(void) { return s_page != UI_NONE || s_ask_new; }
 int ui_wish(void) { int w = s_wish; s_wish = 0; return w; }
+const char *ui_wish_arg(void) { return s_wish_arg; }
 void ui_open(int page, int tab, int from_main) { s_ask_page = page, s_ask_tab = tab, s_ask_who[0] = 0, s_main = from_main, s_ask_new = 1; }
 void ui_player(const char *id, int from_main) { snprintf(s_ask_who, sizeof s_ask_who, "%s", id); s_ask_page = UI_PROFILE, s_ask_tab = 1, s_main = from_main, s_ask_new = 1; }
-void ui_close(void) { s_page = UI_NONE, s_grab.on = s_edit.on = s_confirm = 0; config_flush(); }
+void ui_close(void) { s_page = UI_NONE, s_from_rooms = 0, s_grab.on = s_edit.on = s_confirm = 0; config_flush(); }
 int ui_typing(void) { return s_page && s_edit.on == 1; }
 int ui_wants_key(void) { return s_page ? s_grab.on : 0; }
 void ui_got_key(int sc, int b) {
@@ -963,20 +1172,45 @@ void ui_mouse(float x, float y, int down) {
     s_in.x = x, s_in.y = y, s_in.down = down;
     IN_UNLOCK;
 }
+int ui_over(void) {                                       /* (the thread that draws the screens) */
+    IN_LOCK;
+    const float x = s_in.x, y = s_in.y;
+    IN_UNLOCK;
+    return s_page && under(x, y) != NULL;
+}
 void ui_wheel(int by) { IN_LOCK; s_in.wheel += by; IN_UNLOCK; }
 void ui_key(int k) { IN_LOCK; if (s_in.n < 16) s_in.key[s_in.n++] = (uint8_t)k; IN_UNLOCK; }
 void ui_text(const char *t) { IN_LOCK; strncat(s_in.text, t, sizeof s_in.text - strlen(s_in.text) - 1); IN_UNLOCK; }
-void ui_feed(uint32_t b) {
+void ui_feed(uint32_t b, const uint8_t *sticks) {
     static const struct { uint32_t b; int k; } map[] = {{0x1000, UK_UP}, {0x4000, UK_DOWN}, {0x8000, UK_LEFT}, {0x2000, UK_RIGHT}, {0x40, UK_OK}, {0x800, UK_OK}, {0x10, UK_BACK}, {0x20, UK_BACK}, {4, UK_PREV}, {8, UK_NEXT}};
-    static uint32_t last, at;
+    static const uint8_t still[4] = {0x80, 0x80, 0x80, 0x80};
+    static Ways ways;
+    static uint32_t last, at, from;
+    b = (b & ~0xF000u) | ways_one(&ways, b, sticks ? sticks : still, now_ms());
     uint32_t hit = b & ~last, now = now_ms(), rep = 0;
+    if (s_page == UI_ROOMS && s_edit.on == 1 && input_kind() != IK_KEYS) {      /* (writing, with a controller at hand: it sends or stops) */
+        if (hit & 0x840u) ui_key(UK_OK);
+        if (hit & 0x30u) ui_key(UK_BACK);
+    }
+    if (hit & 0x840u) s_rm_pad = input_kind() != IK_KEYS;
     if (s_page && !s_grab.on && s_edit.on != 1) {
-        if (hit & 0xF000u) at = now + 380;
-        else if (b & 0xF000u && (int32_t)(now - at) >= 0) at = now + 70, rep = b & 0xF000u;
-        for (unsigned i = 0; i < sizeof map / sizeof *map; i++) if ((hit | rep) & map[i].b) ui_key(map[i].k);
+        if (hit & 0xF000u) at = now + 380, from = now;
+        else if (b & 0xF000u && (int32_t)(now - at) >= 0) at = now + (now - from > 1600 ? 60 : 125), rep = b & 0xF000u;      /* (slow enough to stop at the one meant; a long way: faster) */
+        for (unsigned i = 0; i < sizeof map / sizeof *map; i++) if ((hit | rep) & map[i].b) ui_key(map[i].k | (hit & map[i].b ? 0 : 0x80));
     }
     if (hit & 0xFFFFu) win_skip();
     last = b;
+}
+static void hots_told(void) {                            /* (tests) IW_SEL_LOG=1: what can have the focus, each time it changes */
+    static int on = -1; static uint32_t was;
+    if (on < 0) on = getenv("IW_SEL_LOG") != NULL;
+    if (!on) return;
+    uint32_t sum = (uint32_t)(s_page * 100 + s_tab);
+    for (int i = 0; i < s_hots; i++) sum = sum * 31 + (uint32_t)(s_hot[i].id * 7 + s_hot[i].x * 3 + s_hot[i].y);
+    if (sum == was) return;
+    was = sum;
+    rt_log("hots: page %d %d, focus %d", s_page, s_tab, s_focus);
+    for (int i = 0; i < s_hots; i++) rt_log("hot: %d %d %d %d %d %d", s_hot[i].id, s_hot[i].x, s_hot[i].y, s_hot[i].w, s_hot[i].h, s_hot[i].how);
 }
 uint32_t ui_pad(uint32_t b) {                            /* (what closed the screen is not the game's) */
     static uint32_t eat, start;
@@ -1013,7 +1247,7 @@ int ui_game_exact(void) { return now_ms() - s_gm.asked < 250; }
 
 static void events(void) {
     uint8_t key[16];
-    char t[32];
+    char t[96];
     IN_LOCK;
     int moved = s_in.moved, hit = s_in.hit, n = s_in.n;
     memcpy(key, s_in.key, sizeof key), memcpy(t, s_in.text, sizeof t);
@@ -1028,19 +1262,25 @@ static void events(void) {
         if (h) s_focus = h->id;
         if (hit) {
             s_press = s_held = h ? h->id : -1;
-            if (s_edit.on == 1 && s_press != 20 && s_press != 140) s_edit.on = 0;
+            if (s_edit.on == 1 && s_press != 20 && s_press != 140 && s_page != UI_ROOMS) s_edit.on = 0;
         }
     }
     if (s_edit.on == 1) {
         size_t l = strlen(s_edit.t);
         for (const char *p = t; *p && l < (size_t)s_edit.max; p++) {
+            if (s_edit.raw == 2) {                       /* (kept in the screens' own letters) */
+                const uint8_t u = (uint8_t)*p, v = u >= 0xc0 ? (uint8_t)p[1] : 0;
+                const int ch = u < 128 ? u : (u == 0xc2 || u == 0xc3) && (v & 0xc0) == 0x80 ? (p++, (u & 3) << 6 | (v & 63)) : 0;
+                if ((ch >= 32 && ch < 127 && ch != '|') || ch >= 160) s_edit.t[l++] = (char)ch, s_edit.t[l] = 0;
+                continue;
+            }
             char c = *p >= 'a' && *p <= 'z' && !s_edit.raw ? (char)(*p - 32) : *p;
             if ((s_edit.raw && c > 32 && c < 127) || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr(" ._!-", c)) s_edit.t[l++] = c, s_edit.t[l] = 0;
         }
     }
     for (int i = 0; i < n; i++) {
         const Hot *f = hot_of(s_focus);
-        const int k = key[i];
+        const int k = key[i] & 0x7F, held = key[i] >> 7;
         if (s_edit.on == 1) {
             size_t l = strlen(s_edit.t);
             if (k == UK_ERASE && l) s_edit.t[l - 1] = 0;
@@ -1051,10 +1291,14 @@ static void events(void) {
         if (s_grab.on) continue;
         s_mx_x = -1;
         if (k == UK_OK) s_press = s_focus;
-        else if (k == UK_BACK) s_back = 1;
+        else if (k == UK_BACK || k == UK_ERASE) s_back = 1;
         else if (k == UK_PREV || k == UK_NEXT) s_turn = k == UK_PREV ? -1 : 1;
         else if ((k == UK_LEFT || k == UK_RIGHT) && f && f->how & W_VALUE) s_side = k == UK_LEFT ? -1 : 1;
-        else if (k >= UK_UP && k <= UK_RIGHT) steer(k == UK_LEFT ? -1 : k == UK_RIGHT, k == UK_UP ? -1 : k == UK_DOWN);
+        else if (k >= UK_UP && k <= UK_RIGHT) {
+            const int from = s_focus;
+            steer(k == UK_LEFT ? -1 : k == UK_RIGHT, k == UK_UP ? -1 : k == UK_DOWN, held);
+            if (getenv("IW_SEL_LOG")) rt_log("steer: %s from %d to %d%s", k == UK_LEFT ? "left" : k == UK_RIGHT ? "right" : k == UK_UP ? "up" : "down", from, s_focus, s_edge.on ? ", turned" : "");
+        }
     }
     const Hot *f = s_wheel ? hot_of(s_focus) : NULL;
     if (f && f->how & W_VALUE) s_side = s_wheel > 0 ? 1 : -1;
@@ -1078,21 +1322,38 @@ void ui_corner(int lit) { s_co.lit = lit, s_co.at = now_ms() | 1; }
 int ui_corner_on(void) { return DISCORD_URL[0] && s_co.at && (int32_t)(now_ms() - s_co.at) < 250 && !ui_up(); }
 void ui_corner_go(void) { s_co.go = 1; }
 #include "trainhud.h"
-int ui_shown(void) { return ui_up() || ui_win_up() || ui_corner_on() || ui_bag_on() || flags_on() || trainhud_on(); }
+#include "preview.h"
+#include "sfhud.h"
+#include "select.h"
+#include "sfhud_draw.h"
+int sfhud_get(SfHud *out), sfhud_last(SfHud *out);
+static int frame_whole(void) { return s_main; }
+static int sf_up(void) { SfHud h; return !ui_up() && sfhud_get(&h); }
+static void sl_mouse(float x, float y, int hit);
+int rematch_on(void);
+static void ag_mouse(float x, float y, int hit);
+static int wn_up(void);
+static int ol_leaving(void);
+static void s_ol_keep(uint32_t t), ol_under(void), sc_show(uint32_t t);
+static int sc_on(void), sc_moving(uint32_t t);
+static int shown(void) { return ui_up() || ui_win_up() || ui_corner_on() || ui_bag_on() || flags_on() || trainhud_on() || pause_on() || sf_up() || select_on() || rematch_on() || wn_up() || ol_on() || ol_leaving(); }
 int ui_corner_mouse(float x, float y, int hit) {
     x *= UI_W, y *= UI_H;
     if (ui_win_up()) { if (hit) win_skip(); return 1; }
+    if (select_on()) { sl_mouse(x, y, hit); return 1; }
+    if (rematch_on()) { ag_mouse(x, y, hit); return 1; }
+    if (ol_on()) return 0;                                /* (its own way: ui_game_mouse) */
     if (flags_mouse(x, y, hit) || bag_mouse(x, y, hit)) return 1;
 #ifndef __ANDROID__
     if (g_cfg[CF_MOUSE] && ui_corner_on() && np_latest()[0] && x >= NV_X && x < NV_X + NV_W && y >= NV_Y && y < NV_Y + NV_H) {
         s_co.over = 0;
-        if (hit) ui_open(UI_UPDATE, 0, 1);
+        if (hit) sfx_play(SFX_OK), ui_open(UI_UPDATE, 0, 1);
         return 1;
     }
 #endif
     s_co.over = g_cfg[CF_MOUSE] && ui_corner_on() && x >= CO_X - 8 && x < CO_X + CO_S + 8 && y >= CO_Y - 8 && y < CO_Y + CO_S + 8;
     if (!s_co.over || !hit) return s_co.over;
-    s_co.go = 1;
+    s_co.go = 1, sfx_play(SFX_OK);
 #ifdef __ANDROID__
     s_co.over = 0;                                       /* (the finger is gone) */
 #endif
@@ -1145,224 +1406,144 @@ static int corner_tick(void) {
     return 1;
 }
 
-static const uint16_t k_train_btn[] = {
-    0x0001, 0x0004, 0x0200, 0x0080, 0x0010, 0x0040, 0x0020, 0x0400, 0x0008, 0x0002, 0x0100, 0x0800
-};
-static int train_btn_span(uint16_t bit) {
-    if (bit == 0x0001 || bit == 0x0002 || bit == 0x0004 || bit == 0x0008) return 36;
-    if (bit == 0x0800) return 46;
-    if (bit == 0x0100) return 54;
-    return 28;
+/* the game's pictures come from the disc: before the first screen that shows them */
+static void disc_ready(void) {
+    static int done;
+    char p[600];
+    const char *d = getenv("IW_DATA");
+    if (done++) return;
+    snprintf(p, sizeof p, "%s/disc.iso", d && *d ? d : "data");
+#ifdef __SWITCH__
+    { FILE *t = fopen(p, "rb"); if (t) fclose(t); else snprintf(p, sizeof p, "%s/disc.iso.iso", d && *d ? d : "data"); }   /* (the name the PC gives it when extensions are hidden) */
+#endif
+    panel_open_disc(p);
 }
-static int train_row_width(const ThRow *r) {
-    int w = 46, drawn = 0;
-    if (r->buttons & 0xf000) w += 28, drawn++;
-    if (r->stick & 15) w += 28, drawn++;
-    if (r->stick >> 4) w += 28, drawn++;
-    for (int i = 0; i < (int)(sizeof k_train_btn / sizeof k_train_btn[0]); i++)
-        if (r->buttons & k_train_btn[i]) w += train_btn_span(k_train_btn[i]), drawn++;
-    if (!drawn) w += 18;
-    return w;
-}
-static void train_poly(const float (*p)[2], int n, float x, float y, float k, uint32_t c) {
-    poly(p, n, x, y, k + 2.4f, C_INK);
-    poly(p, n, x, y, k, c);
-}
-static void train_stick(float x, float y, uint8_t d, int click);
-static void train_cap(float x, float y) {
-    disc(x, y, 13.0f, C_INK, C_INK, C_INK, 0);
-    disc(x, y, 10.2f, RGB(58, 62, 72), RGB(22, 24, 30), RGB(150, 154, 162), 1.4f);
-}
-static void train_shoulder(float x, float y, int tall, const char *lab) {
-    int w = tall ? 28 : 32, h = tall ? 20 : 16;
-    box((int)(x - w / 2) - 2, (int)(y - h / 2) - 2, w + 4, h + 4, tall ? 5.0f : 4.0f, C_INK, C_INK, 255, C_INK, 0);
-    box((int)(x - w / 2), (int)(y - h / 2), w, h, tall ? 4.0f : 3.0f, RGB(86, 90, 98), RGB(34, 36, 44), 255, RGB(168, 172, 180), 1.2f);
-    text(x, y, lab, 12, C_WHITE, MID, 0);
-}
-static void train_symbol(float x, float y, uint16_t bit) {
-    static const float tri[3][2] = {{0, -.78f}, {.90f, .78f}, {-.90f, .78f}};
-    static const float hole[3][2] = {{0, -.34f}, {.40f, .34f}, {-.40f, .34f}};
-    static const float cross[12][2] = {{-.82f, -.5f}, {-.5f, -.82f}, {0, -.28f}, {.5f, -.82f}, {.82f, -.5f}, {.28f, 0}, {.82f, .5f}, {.5f, .82f}, {0, .28f}, {-.5f, .82f}, {-.82f, .5f}, {-.28f, 0}};
-    const uint32_t dark = RGB(28, 30, 38);
-    if (bit == 0x0080 || bit == 0x0010 || bit == 0x0040 || bit == 0x0020) {
-        train_cap(x, y);
-        if (bit == 0x0080) {
-            box((int)x - 6, (int)y - 6, 12, 12, 1, C_INK, C_INK, 255, C_INK, 0);
-            box((int)x - 5, (int)y - 5, 10, 10, 1, dark, dark, 0, RGB(242, 120, 214), 2.2f);
-        } else if (bit == 0x0010) {
-            train_poly(tri, 3, x, y, 6.6f, RGB(64, 214, 150));
-            poly(hole, 3, x, y, 6.4f, dark);
-        } else if (bit == 0x0040) {
-            train_poly(cross, 12, x, y, 6.8f, RGB(110, 156, 255));
-        } else {
-            disc(x, y, 6.6f, C_INK, C_INK, C_INK, 0);
-            disc(x, y, 5.2f, dark, dark, RGB(255, 88, 88), 2.3f);
-        }
-    } else if (bit == 0x0004) {
-        train_shoulder(x, y, 0, "L1");
-    } else if (bit == 0x0008) {
-        train_shoulder(x, y, 0, "R1");
-    } else if (bit == 0x0001) {
-        train_shoulder(x, y, 1, "L2");
-    } else if (bit == 0x0002) {
-        train_shoulder(x, y, 1, "R2");
-    } else if (bit == 0x0200 || bit == 0x0400) {
-        train_stick(x, y, 0, 1);
-    } else if (bit == 0x0100 || bit == 0x0800) {
-        int start = bit == 0x0800, w = start ? 40 : 48, h = 16;
-        box((int)(x - w / 2) - 2, (int)(y - h / 2) - 2, w + 4, h + 4, 8, C_INK, C_INK, 255, C_INK, 0);
-        box((int)(x - w / 2), (int)(y - h / 2), w, h, 7, RGB(78, 82, 90), RGB(32, 34, 42), 255, RGB(156, 160, 168), 1.2f);
-        text(x, y, start ? "START" : "SELECT", 10, C_WHITE, MID, 0);
+#include "ui_inputs.h"
+#include "ui_train.h"
+#include "ui_select.h"
+#include "ui_again.h"
+#include "ui_rooms.h"
+#include "ui_invite.h"
+#include "ui_hunt.h"
+#include "ui_online.h"
+int ui_hunt_up(void) { return s_page == UI_HUNT || (s_ask_new && s_ask_page == UI_HUNT); }
+int ui_rooms_now(void) { return s_page == UI_ROOMS && !s_ask_new; }
+int ui_rooms_up(void) { return s_page == UI_ROOMS || s_from_rooms || (s_ask_new && s_ask_page == UI_ROOMS); }
+void ui_chat_key(void) { if (s_page == UI_ROOMS && s_tab == 1) s_rm_key = 1; }
+void ui_say(const char *s, int bad) { note(bad, s); }
+/* What makes the pages flow. A page comes up out of the game's picture; when what it shows changes (a tab, a chest, a prize)
+   the new comes in from the side over the old; the focus' frame goes from place to place. While any of it moves the pictures
+   are drawn at once. */
+static uint32_t s_was[UI_W * UI_H];                       /* the picture before the change */
+static struct { uint32_t from, until, last; int way, open, key[6]; } s_flow;
+static void flow_wake(uint32_t t, uint32_t ms) { if ((int32_t)(t + ms - s_flow.until) > 0) s_flow.until = t + ms; }
+static int flow_on(uint32_t t) { return (int32_t)(s_flow.until - t) > 0; }
+/* before the page is drawn: U is the older picture, the other buffer the one on the screen */
+static void flow_see(uint32_t t, int fresh) {
+    const int key[6] = {s_page, s_tab, in_chests() ? s_case : on_presets() ? s_pre.n : -1, in_chests() ? s_look : -1, in_chests() && s_reel.on ? 1 + (s_reel.on == 3) : 0, s_page == UI_ROOMS ? s_rm.sheet * 8 + s_rm.filter : s_page == UI_HUNT ? om_hunting() : s_confirm != 0};
+    if (fresh) s_flow.open = 1, s_flow.from = t, s_lit.cw = 0, flow_wake(t, 260);
+    else if (memcmp(key, s_flow.key, sizeof key)) {
+        const int *o = s_flow.key;
+        memcpy(s_was, s_buf[s_show], sizeof s_was);
+        s_flow.open = 0, s_flow.from = t, s_flow.way = key[1] != o[1] ? key[1] > o[1] ? 1 : -1 : key[2] != o[2] ? key[2] > o[2] ? 1 : -1 : key[3] != o[3] ? key[3] > o[3] ? 1 : -1 : 0;
+        s_lit.cw = 0, flow_wake(t, 220);
     }
+    memcpy(s_flow.key, key, sizeof key);
 }
-static void train_stick(float x, float y, uint8_t d, int click) {
-    float kx = x, ky = y - 1;
-    if (d & 8) kx -= 2.6f;
-    if (d & 2) kx += 2.6f;
-    if (d & 1) ky -= 2.6f;
-    if (d & 4) ky += 2.6f;
-    disc(x, y, 13.0f, C_INK, C_INK, C_INK, 0);
-    disc(x, y, 10.2f, RGB(52, 56, 64), RGB(20, 22, 28), RGB(140, 144, 152), 1.3f);
-    disc(kx, ky, click ? 4.4f : 5.6f, RGB(74, 78, 86), RGB(32, 34, 42), RGB(168, 172, 180), 1.2f);
-    disc(kx - 1.2f, ky - 1.4f, 1.5f, RGB(188, 192, 200), RGB(188, 192, 200), RGB(188, 192, 200), 0);
-}
-static void train_dpad(float x, float y, uint8_t d) {
-    const uint32_t idle = RGB(58, 62, 72), lit = RGB(236, 238, 242);
-    box((int)x - 6, (int)y - 13, 12, 26, 2, C_INK, C_INK, 255, C_INK, 0);
-    box((int)x - 13, (int)y - 6, 26, 12, 2, C_INK, C_INK, 255, C_INK, 0);
-    box((int)x - 4, (int)y - 11, 8, 22, 1, idle, idle, 255, idle, 0);
-    box((int)x - 11, (int)y - 4, 22, 8, 1, idle, idle, 255, idle, 0);
-    if (d & 1) box((int)x - 3, (int)y - 10, 6, 8, 1, lit, lit, 255, lit, 0);
-    if (d & 4) box((int)x - 3, (int)y + 2, 6, 8, 1, lit, lit, 255, lit, 0);
-    if (d & 8) box((int)x - 10, (int)y - 3, 8, 6, 1, lit, lit, 255, lit, 0);
-    if (d & 2) box((int)x + 2, (int)y - 3, 8, 6, 1, lit, lit, 255, lit, 0);
-    box((int)x - 2, (int)y - 2, 4, 4, 1, RGB(36, 38, 46), RGB(36, 38, 46), 255, RGB(36, 38, 46), 0);
-}
-static void train_history(const ThView *v, int side, int y) {
-    if (!v->rows[side]) return;
-    for (int i = v->rows[side] - 1; i >= 0; i--) {
-        const ThRow *r = &v->row[side][i];
-        char n[8];
-        int col = side ? UI_W - 16 - train_row_width(r) : 16;
-        int drawn = 0;
-        uint32_t ink = i == 0 ? C_WHITE : RGB(210, 214, 220);
-        snprintf(n, sizeof n, "%u", r->frames);
-        text((float)(col + 26), (float)y, n, 15, ink, RIGHT, 0);
-        col += 46;
-        if (r->buttons & 0xf000) train_dpad((float)col, (float)y, (uint8_t)(((r->buttons & 0x1000) ? 1 : 0) | ((r->buttons & 0x2000) ? 2 : 0) | ((r->buttons & 0x4000) ? 4 : 0) | ((r->buttons & 0x8000) ? 8 : 0))), col += 28, drawn = 1;
-        if (r->stick & 15) train_stick((float)col, (float)y, r->stick & 15, 0), col += 28, drawn = 1;
-        if (r->stick >> 4) train_stick((float)col, (float)y, (uint8_t)(r->stick >> 4), 0), col += 28, drawn = 1;
-        for (int b = 0; b < (int)(sizeof k_train_btn / sizeof k_train_btn[0]); b++) {
-            if (!(r->buttons & k_train_btn[b])) continue;
-            train_symbol((float)col, (float)y, k_train_btn[b]);
-            col += train_btn_span(k_train_btn[b]);
-            drawn = 1;
-        }
-        if (!drawn) box(col - 2, y - 2, 14, 4, 1, ink, ink, 255, C_INK, 1);
-        y -= 34;
+static void flow_draw(uint32_t t) {
+    const float dt = fminf((float)(t - s_flow.last) / 1000, .05f);
+    s_flow.last = t, s_lit.later = 0;
+    if (s_lit.on) {
+        if (s_lit.cw <= 0) s_lit.cx = s_lit.x, s_lit.cy = s_lit.y, s_lit.cw = s_lit.w, s_lit.ch = s_lit.h;
+        const float k = 1 - expf(-dt * 26);
+        float far = 0;
+#define TO(a, b) do { const float d_ = (b) - (a); (a) += d_ * k; if (fabsf(d_) > far) far = fabsf(d_); } while (0)
+        TO(s_lit.cx, s_lit.x); TO(s_lit.cy, s_lit.y); TO(s_lit.cw, s_lit.w); TO(s_lit.ch, s_lit.h);
+#undef TO
+        if (far > .8f) flow_wake(t, 60); else s_lit.cx = s_lit.x, s_lit.cy = s_lit.y, s_lit.cw = s_lit.w, s_lit.ch = s_lit.h;
+        lit((int)(s_lit.cx + .5f), (int)(s_lit.cy + .5f), (int)(s_lit.cw + .5f), (int)(s_lit.ch + .5f), s_lit.r);
+    } else s_lit.cw = 0;
+    const float all = s_flow.open ? 190 : 170, u = (float)(t - s_flow.from) / all;
+    if (u >= 1 || !s_flow.from) return;
+    const float e = 1 - (1 - u) * (1 - u) * (1 - u);
+    const uint32_t a = (uint32_t)(e * 255);
+    if (s_page == UI_ROOMS || s_page == UI_HUNT) {        /* (the whole picture: it only comes clear) */
+        if (s_flow.open) for (int i = 0; i < UI_W * UI_H; i++) U[i] = (U[i] & 0xFFFFFFu) | a << 24;
+        else for (int i = 0; i < UI_W * UI_H; i++) U[i] = mix(s_was[i], U[i], a) | 0xFF000000u;
+        return;
     }
-}
-static void train_cell(int x, int y, int w, int h, uint32_t c) {
-    for (int j = 0; j < h; j++) {
-        if (y + j < 0 || y + j >= UI_H) continue;
-        uint32_t *row = U + (y + j) * UI_W;
-        for (int i = 0; i < w; i++) {
-            if (x + i < 0 || x + i >= UI_W) continue;
-            row[x + i] = c;
+    if (s_flow.open) {                                    /* from a little lower, and clear */
+        const int by = (int)((1 - e) * 26);
+        for (int y = UI_H - 1; y >= 0; y--) {
+            const uint32_t *f = U + (y - by) * UI_W; uint32_t *d = U + y * UI_W;
+            const int in = y >= PY && y - by >= PY && y < PY + PH + by;
+            for (int x = 0; x < UI_W; x++) { const uint32_t c = in ? f[x] : y < PY + by ? 0xA6000000u : d[x]; d[x] = (c & 0xFFFFFFu) | (c >> 24) * a / 255 << 24; }
+        }
+        return;
+    }
+    const int by = (int)((1 - e) * 46) * s_flow.way;
+    for (int y = PY; y < PY + PH; y++) {
+        static uint32_t row[UI_W];
+        uint32_t *d = U + y * UI_W; const uint32_t *o = s_was + y * UI_W;
+        const int moves = by && y > TOP - 12 && y < PY + PH - 14;
+        if (moves) memcpy(row, d, sizeof row);
+        for (int x = PX; x < PX + PW; x++) {
+            const uint32_t n = moves && x > X0 - 12 && x < X1 + 12 && x - by > X0 - 12 && x - by < X1 + 12 ? row[x - by] : d[x];
+            if (n != o[x]) d[x] = (mix(o[x], n, a) & 0xFFFFFFu) | 0xFF000000u; else d[x] = n;
         }
     }
 }
-static uint32_t train_pip_color(uint8_t k) {
-    if (k == TH_START) return RGB(36, 210, 78);
-    if (k == TH_ACTIVE) return RGB(232, 36, 48);
-    if (k == TH_SHOT) return RGB(242, 132, 28);
-    if (k == TH_RECOVER) return RGB(42, 108, 232);
-    if (k == TH_STUN) return RGB(242, 208, 36);
-    if (k == TH_INVULN) return RGB(236, 240, 246);
-    return RGB(28, 32, 40);
-}
-static void train_stats(float x, float y, int side, const ThView *v, int bar_w) {
-    const int size = 13;
-    char num[16];
-    float cx = x;
-    text(cx, y, "Startup", size, C_WHITE, LEFT, 0);
-    cx += text_w("Startup", size) + 8;
-    if (v->startup[side]) snprintf(num, sizeof num, "%dF", v->startup[side]);
-    else snprintf(num, sizeof num, "--");
-    text(cx, y, num, size, C_WHITE, LEFT, 0);
-    cx += text_w(num, size) + 12;
-    text(cx, y, "/", size, RGB(170, 176, 186), LEFT, 0);
-    cx += text_w("/", size) + 12;
-    text(cx, y, "Total", size, C_WHITE, LEFT, 0);
-    cx += text_w("Total", size) + 8;
-    if (v->total[side]) snprintf(num, sizeof num, "%dF", v->total[side]);
-    else snprintf(num, sizeof num, "--");
-    text(cx, y, num, size, C_WHITE, LEFT, 0);
-    cx += text_w(num, size) + 12;
-    text(cx, y, "/", size, RGB(170, 176, 186), LEFT, 0);
-    cx += text_w("/", size) + 12;
-    text(cx, y, "Advantage", size, C_WHITE, LEFT, 0);
-    cx += text_w("Advantage", size) + 8;
-    int adv = side ? -v->advantage : v->advantage;
-    if (v->have_adv) snprintf(num, sizeof num, "%+d", adv);
-    else snprintf(num, sizeof num, "--");
-    uint32_t ink = !v->have_adv ? C_WHITE : adv > 0 ? RGB(80, 170, 255) : adv < 0 ? RGB(255, 80, 72) : C_WHITE;
-    text(cx, y, num, size, ink, LEFT, 0);
-    text(x + (float)bar_w, y, side ? "Player 2" : "Player 1", size, C_WHITE, RIGHT, 0);
-}
-static void train_bar(int x0, int y, int pw, int gap, int ph, const uint8_t *pip) {
-    int bar_w = TH_PIPS * (pw + gap) - gap;
-    train_cell(x0 - 2, y - 2, bar_w + 4, ph + 4, RGB(6, 8, 12));
-    for (int i = 0; i < TH_PIPS; i++)
-        train_cell(x0 + i * (pw + gap), y, pw, ph, train_pip_color(pip[i]));
-}
-static void train_draw(void) {
-    ThView v;
-    trainhud_view(&v);
-    memset(U, 0, UI_W * UI_H * 4);
-    if (!v.on) return;
-    train_history(&v, 0, 576);
-    train_history(&v, 1, 576);
-    const int x0 = 40, pw = 14, gap = 1, ph = 13;
-    const int bar_w = TH_PIPS * (pw + gap) - gap;
-    const int y1 = 648, y2 = 666;
-    train_stats((float)x0, 626, 0, &v, bar_w);
-    train_bar(x0, y1, pw, gap, ph, v.pip[0]);
-    train_bar(x0, y2, pw, gap, ph, v.pip[1]);
-    train_stats((float)x0, 700, 1, &v, bar_w);
-    if (v.recording) text(640, 36, "RECORDING", 16, C_GOLD, MID, 0);
-    else if (v.playing) text(640, 36, "PLAYING", 16, C_GOLD, MID, 0);
-}
-static int train_tick(void) {
-    static int was;
-    const int on = trainhud_on() && !ui_up();
-    if (!on) { was = 0; return 0; }
-    train_draw();
-    was = 1;
-    return 1;
-}
+static int s_ui_had_sf;                                  /* the last picture had the modern bars */
+static int pause_bars(void) { SfHud sf; return sfhud_last(&sf) && sf_draw(&sf, 1); }
 
-int ui_tick(void) {
+static int tick(void) {
     static uint32_t at;
     const uint32_t now = now_ms();
     const int fresh = s_ask_new;
     win_poll();
     if (fresh) {
-        char p[600];
-        const char *d = getenv("IW_DATA");
         s_page = s_ask_page, s_tab = s_ask_tab, s_ask_new = 0, s_aim = 1, s_note[0] = 0, s_old_server = 0;
         snprintf(s_who, sizeof s_who, "%s", s_ask_who);
         s_grab.on = s_edit.on = s_confirm = 0, s_edit.t[0] = 0;
-        snprintf(p, sizeof p, "%s/disc.iso", d && *d ? d : "data");
-        panel_open_disc(p);
+        disc_ready();
     }
+    if (s_page && ol_on()) s_ol_keep(now);               /* (opened from the ONLINE menu, that is there again when it closes) */
     if (!s_page) {
         const int won = win_tick();
         if (won >= 0) s_co.drawn = s_co.over = s_bg.drawn = s_bg.over = 0, s_fl.drawn = s_fl.over = -1;
         if (!won) return 0;
         if (won > 0) goto whole;
+        const int sel = sl_tick();                         /* (the port's selection covers all the rest) */
+        if (sel > 0) goto whole;
+        if (sel < 0) return 0;
+        const int again = ag_tick();                       /* (the menu after a fight online) */
+        if (again > 0) goto whole;
+        if (again < 0) return 0;
+        const int page = ol_tick();                        /* (the ONLINE menu's pages) */
+        if (page > 0) goto whole;
+        if (page < 0) return 0;
+        const int end = wn_tick();                         /* (over the fight's scenes) */
+        if (end) s_ui_had_sf = 0;
+        if (end > 0) goto whole;
+        if (end < 0) return 0;
+        const int stop = pause_tick(pause_bars);           /* (a fight's pause) */
+        if (stop) s_ui_had_sf = 0, s_co.drawn = s_co.over = s_bg.drawn = s_bg.over = 0, s_fl.drawn = s_fl.over = -1;
+        if (stop > 0) goto whole;
+        if (stop < 0) return 0;
+        SfHud sf;                                          /* (the modern bars; the training display over them) */
+        if (!ui_up() && sfhud_get(&sf)) {
+            const int tr = trainhud_on();
+            if (!sf_draw(&sf, tr || !s_ui_had_sf)) return 0;
+            s_ui_had_sf = 1;
+            if (tr) train_tick(1);
+            goto whole;
+        }
+        s_ui_had_sf = 0;
+        if (ui_corner_on()) ol_place();                    /* (the main menu: what the next page needs is made ahead) */
         const int flags = flags_tick();
-        if (trainhud_on() && !ui_up()) { train_tick(); goto whole; }
+        const int trains = train_tick(0);                  /* (its display, or the pause menu) */
+        if (trains > 0) goto whole;
+        if (trains < 0) return 0;
         if (flags_on() ? !flags : ui_bag_on() || !ui_corner_on() ? !bag_tick() && !corner_tick() : !corner_tick()) return 0;
         goto whole;
     }
@@ -1370,30 +1551,57 @@ int ui_tick(void) {
     IN_LOCK;
     const int busy = s_in.moved || s_in.hit || s_in.wheel || s_in.n || s_in.text[0] || s_in.down;
     IN_UNLOCK;
-    if (!fresh && now - at < (busy || (s_page == UI_SHOP && chest_busy()) ? 16u : s_page == UI_SHOP || s_page == UI_BAG ? 50u : s_page == UI_PROFILE && s_tab == 1 ? 33u : 90u)) return 0;      /* (the shop and the profile: their fighters turn) */
+    if (!fresh && now - at < (busy || flow_on(now) || sc_moving(now) || (s_page == UI_SHOP && chest_busy()) ? 15u : s_page == UI_SHOP || s_page == UI_BAG || s_page == UI_HUNT || (s_page == UI_PROFILE && (s_tab == 1 || s_tab == 2)) ? 33u : 90u)) return 0;      /* (the shop and the profile: their fighters turn) */
     at = now;
+    const uint64_t t0 = rt_now_us();
+    const int focus0 = s_focus, tab0 = s_tab;
+    const uint32_t note0 = s_note_at;
     events();
+    const int pressed = s_press >= 0, moved_ = s_side || s_turn || (s_focus != focus0 && s_focus >= 0 && !fresh);
     hear();
+    if (moved_ || pressed) flow_wake(now, 160);
+    s_lit.later = 1;
     for (int pass = 0; pass < 2; pass++) {                /* (again when what was pressed moved the focus elsewhere) */
         const int tab = s_tab;
-        s_news = 0;
+        s_news = s_lit.on = s_roll.up = s_roll.down = s_roll.also = 0;
+        flow_see(now, fresh && !pass);
         if (s_page == UI_SHOP) shop();
         else if (s_page == UI_BAG) bag();
         else if (s_page == UI_MAIL) mailbox();
+        else if (s_page == UI_ROOMS) rooms();
+        else if (s_page == UI_HUNT) hunt();
         else if (s_page == UI_PROFILE) profile();
         else if (s_page == UI_UPDATE) update();
         else settings();
         s_press = -1, s_side = s_turn = s_wheel = 0;
         memcpy(s_hot, s_new, sizeof s_hot), s_hots = s_news;
+        hots_told();
+        if (s_edge.on == 1) { s_edge.on = 2, s_aim = 0; continue; }      /* (the page it turned to is drawn now) */
+        if (s_edge.on) edge_in();
         if (!s_aim && tab == s_tab && hot_of(s_focus)) break;
-        s_aim = 0, s_focus = in_chests() && hot_of(60) ? 60 : in_chests() && hot_of(59) ? 59 : in_chests() && hot_of(100) ? 100 : hot_of(10 + s_tab) ? 10 + s_tab : s_hots ? s_hot[0].id : -1;
-        if (s_focus != 60 && s_focus != 59) for (int i = 0; i < s_hots; i++) if (s_hot[i].id >= 100) { s_focus = s_hot[i].id; break; }
+        s_aim = 0, s_focus = (in_chests() || on_presets()) && hot_of(60) ? 60 : in_chests() && hot_of(59) ? 59 : in_chests() && hot_of(100) ? s_case < 0 && hot_of(100 + s_shelf_at) ? 100 + s_shelf_at : 100 : hot_of(10 + s_tab) ? 10 + s_tab : s_hots ? s_hot[0].id : -1;
+        if (s_page == UI_ROOMS) s_focus = rm_first();
+        else if (s_page == UI_HUNT) s_focus = hot_of(HI_NO) ? HI_NO : HI_GO;
+        else if (s_focus != 60 && s_focus != 59 && !(in_chests() && s_focus >= 100)) for (int i = 0; i < s_hots; i++) if (s_hot[i].id >= 100) { s_focus = s_hot[i].id; break; }
+    }
+    flow_draw(now);
+    if (ol_on()) ol_under(); else if (sc_on()) sc_show(now);
+    {   /* (tests) IW_SEL_LOG=1: how long a page's picture takes */
+        static int on = -1; static uint32_t n, all, most;
+        if (on < 0) on = getenv("IW_SEL_LOG") != NULL;
+        if (on) { const uint32_t d = (uint32_t)(rt_now_us() - t0); all += d, most = d > most ? d : most; if (++n == 60) rt_log("ui: page %d, %u us a picture, %u the longest", s_page, all / 60, most), n = all = most = 0; }
+    }
+    {                                                     /* what was done is heard */
+        const int bad = s_note_at != note0 && s_note_bad;
+        const int snd = s_back ? SFX_BACK : pressed ? bad ? SFX_NO : SFX_OK : moved_ || (s_tab != tab0 && !fresh) ? SFX_MOVE : 0;
+        if (snd) sfx_play(snd);
     }
     if (s_back) {
         s_back = 0;
         if (s_confirm) s_confirm = 0, s_aim = 1;
-        else if (in_chests() && chest_back()) ;
+        else if ((in_chests() && chest_back()) || pre_back() || (s_page == UI_ROOMS && rooms_back()) || (s_page == UI_HUNT && hunt_back())) ;
         else if (s_page == UI_PROFILE && s_tab == 1 && s_who[0] && !s_ask_who[0]) s_who[0] = 0, s_aim = 1;
+        else if (s_page == UI_PROFILE && s_from_rooms) s_from_rooms = 0, ui_open(UI_ROOMS, 1, 1);
         else ui_close();
     }
 whole:
@@ -1403,9 +1611,37 @@ whole:
     pthread_mutex_unlock(&s_mx);
     return 1;
 }
+/* ---- the notice over the training, while a rival is waited for: on any screen, over whatever else is drawn */
+static uint32_t *s_bn_px, *s_bn_all; static int s_bn_on;
+int ui_shown(void) { return shown() || s_bn_on; }
+static int banner_tick(void) {
+    static uint32_t at; static int counted;
+    OmWait o; const uint32_t now = now_ms();
+    OmInvite v; const int call = om_invite(&v), wait = !ui_up() && om_wait(&o);
+    if (!wait && !call) { const int was = s_bn_on; if (was) { pthread_mutex_lock(&s_mx); s_bn_on = 0; pthread_mutex_unlock(&s_mx); } counted = 0; return was && shown(); }
+    if (s_bn_on && now - at < (call && (v.since < 260 || v.hold > 0) ? 30u : 100u)) return 0;
+    at = now;
+    if (!s_bn_px) s_bn_px = malloc((size_t)SL_ALL * 4), s_bn_all = malloc((size_t)SL_ALL * 4);
+    if (!s_bn_px || !s_bn_all) return 0;
+    if (wait && o.rival && counted != o.count + 1) sfx_play(counted ? SFX_TICK : SFX_CLASH), counted = o.count + 1;
+    pthread_mutex_lock(&s_mx);
+    uint32_t *was = U; const int over = s_over;
+    U = s_bn_px, s_over = 1, memset(U, 0, (size_t)SL_ALL * 4);
+    const int sel = select_on(), y = sel ? 21 : 104;
+    int page, at_;
+    if (call) { const int menu = !ui_up() && (ui_corner_on() || ol_on()); rm_invite(&v, menu ? ol_on() ? 376 : 1030 : 640, menu ? ol_on() ? v.open ? 578 : 602 : 100 : ui_up() ? 14 : sel ? 21 : v.fight ? 104 : 16); }      /* (the main menu's right side; the ONLINE menu's empty corner, under its rows) */
+    else if (o.rival) rm_arrival(&o, sel ? 84 : 104); else if (!trainhud_menu(&page, &at_)) rm_waiting(&o, y, now);      /* (not over the pause's rows) */
+    U = was, s_over = over, s_bn_on = 1;
+    pthread_mutex_unlock(&s_mx);
+    return 1;
+}
+int ui_tick(void) { const int a = tick(), b = banner_tick(); return a || b; }
 const uint32_t *ui_pixels(void) {
     pthread_mutex_lock(&s_mx);
-    return s_buf[s_show];
+    if (!s_bn_on) return s_buf[s_show];
+    if (shown()) memcpy(s_bn_all, s_buf[s_show], (size_t)SL_ALL * 4); else memset(s_bn_all, 0, (size_t)SL_ALL * 4);
+    for (int i = 0; i < UI_W * 670; i++) if (s_bn_px[i] >> 24) put(s_bn_all + i, s_bn_px[i], s_bn_px[i] >> 24);
+    return s_bn_all;
 }
 void ui_pixels_done(void) {
     pthread_mutex_unlock(&s_mx);

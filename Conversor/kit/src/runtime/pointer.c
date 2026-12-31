@@ -13,6 +13,8 @@
 #include "config.h"
 #include "rt.h"
 #include "ui.h"
+#include "trainhud.h"
+#include "select.h"
 
 enum { UP = 0x1000, RIGHT = 0x2000, DOWN = 0x4000, LEFT = 0x8000, CROSS = 0x40, BACK = 0x10, START = 0x800 };
 uint32_t kernel_main_gp(void);
@@ -145,13 +147,33 @@ static int fight_window(Aim *a, float x, float y) {
     const uint32_t m = gp(0x7e30);
     if ((t = task(0x24aac0))) {                                          /* the training's */
         const uint32_t s = w(t + 0x30);
+        int page, sel;
+        if (trainhud_menu(&page, &sel)) {                                /* (drawn by the port, in 1280 x 720: thor/ui_train.h) */
+            const float X = x * 1.6f, Y = y * 1.6f;
+            if (in(Y, TP_TAB_Y, TP_TAB_Y + TP_TAB_H) && in(X, TP_TAB_X, TP_TAB_X + 2 * TP_TAB_W)) {
+                const int to = X >= TP_TAB_X + TP_TAB_W;
+                a->cursor = (uint32_t)page, a->hover = 0, a->click = to == page ? 0 : to ? 0x0008u : 0x0004u;
+                return 1;
+            }
+            const int at = row(Y, TP_Y + TP_H / 2, TP_DY, page ? TT_N : TG_N);
+            if (!in(X, TP_X, TP_X + TP_W) || !list(a, sel, at, 0)) return 0;
+            if (!a->press && in(X, TP_X + TP_NAME, TP_X + TP_W) && (page ? at != TT_RECORD && at != TT_PLAY && at != TT_RESET : at >= TG_CPU && at <= TG_DISPLAY)) a->click = in(X, 0, TP_X + (TP_NAME + TP_W) / 2) ? LEFT : RIGHT;
+            return 1;
+        }
         const int at = row(y, 75, 29.55f, 11);
         if (!in(x, 112, 688) || !list(a, h2(s + 8), at, 0)) return 0;
         if (at >= 1 && at <= 6 && !a->press) a->click = in(x, 112, 400) ? LEFT : RIGHT;
         return 1;
     }
+    PauseView pv;
+    const int ours = pause_view(&pv);                                    /* (drawn by the port, in 1280 x 720: thor/ui_train.h) */
     if ((t = task(0x24c950))) {
         const uint32_t s = w(t + 0x30);
+        if (ours) {
+            const float X = x * 1.6f;
+            const int at = row(y * 1.6f, (float)(PW_Y(pv.n) + PW_HEAD + PW_H / 2), PW_DY, pv.n);
+            return w(s + 4) == 1 && in(X, PW_X + 18, PW_X + PW_W - 18) && list(a, pv.sel, at, pv.n);
+        }
         int n = 3;
         if (h2(m + 0x10c2) != -1 || h2(m + 0x10c6)) n = (int)w(gp(0x7e18u - 4u * (uint32_t)(h2(m + 0x10c6) & 3)) + 16u * (uint32_t)(h2(m + 0x1070) & 31));
         if (n < 1 || n > 7 || w(s + 4) != 1) return 0;
@@ -159,6 +181,21 @@ static int fight_window(Aim *a, float x, float y) {
     }
     if ((t = task(0x24c4d0)) || (t = task(0x24a720))) {
         const uint32_t s = w(t + 0x30);
+        int at_, n_;
+        int ask = trainhud_ask(&at_, &n_), top = 0;
+        if (ours && pv.ask) ask = pv.ask, at_ = ask == TA_MOVES ? pv.mv_at : pv.ask_no, n_ = pv.mv_n, top = pv.mv_top;
+        else if (ask == TA_MOVES) { ThView v; trainhud_view(&v); top = v.mv_top; }
+                             /* (the port's, in 1280 x 720: thor/ui_train.h) */
+        if (ask == TA_SURE) {
+            const float X = x * 1.6f, Y = y * 1.6f;
+            const int k = in(X, TW_BX, TW_BX + TW_BW) ? 0 : in(X, TW_BX + TW_BDX, TW_BX + TW_BDX + TW_BW) ? 1 : -1;
+            return in(Y, TW_BY, TW_BY + TW_BH) && list(a, at_, k, 0);
+        }
+        if (ask == TA_MOVES) {
+            const float X = x * 1.6f;
+            const int k = row(y * 1.6f, TV_Y + TV_H / 2, TV_DY, TH_MOVES);
+            return in(X, TV_X, TV_X + TV_W) && k >= 0 && k + top < n_ && list(a, at_, k + top, n_);
+        }
         const int moves = task(0x24c4d0) && h2(s + 8) == 1 && !h2(m + 0x10c6);
         if (moves) {                                                     /* the list of moves */
             if (in(x, 718, 758)) { a->click = y < 150 ? UP : DOWN; return 1; }
@@ -368,7 +405,7 @@ uint32_t pointer_pad(void) {
             return t - s_card < 200 && (w(kernel_main_gp() - 0x71e4) & 1u) ? UP : CROSS;
         }
     }
-    if (!g_cfg[CF_MOUSE] || !s_at.moved || ui_up()) { g.goal = 0, s_busy = -1, s_walk.on = 0; return 0; }
+    if (!g_cfg[CF_MOUSE] || !s_at.moved || ui_up() || select_on()) { g.goal = 0, s_busy = -1, s_walk.on = 0; return 0; }
     if (g.bit && (int32_t)(g.until - t) > 0) return g.bit;
     if (g.bit && (int32_t)(g.until + 40 - t) > 0) return 0;                  /* (up long enough to be seen) */
     g.bit = 0;

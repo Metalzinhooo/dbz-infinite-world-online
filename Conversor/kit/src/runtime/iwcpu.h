@@ -1,4 +1,4 @@
-/*
+﻿/*
  * The Emotion Engine's state as the recompiled code sees it, and the inline helpers that code uses.
  *
  * Every recompiled function is   void F_xxxxxxxx(CPU *restrict c, uint8_t *restrict m)
@@ -118,7 +118,10 @@ void io_w128(uint32_t a, const Q *v);
 /* (anything else goes to the io_* functions, runtime/hw.c; those look at the uncached RAM mirrors first) */
 
 /* a constant four-lane shuffle, GCC's or clang's builtin */
-#ifdef __clang__
+#ifdef __TINYC__
+/* TCC: no __builtin_shuffle/shufflevector; use helper (see VU block below). */
+#define IW_SHUF4(v, a, b, c, d) iw_shuf4_((v), (a), (b), (c), (d))
+#elif defined(__clang__)
 #define IW_SHUF4(v, a, b, c, d) __builtin_shufflevector((v), (v), a, b, c, d)
 #else
 typedef int32_t IW_SHUFM_ __attribute__((vector_size(16)));
@@ -313,6 +316,50 @@ typedef float VV __attribute__((vector_size(16)));
 typedef uint32_t VM __attribute__((vector_size(16)));
 IW_INLINE VV VLD(const void *p) { VV v; memcpy(&v, p, 16); return v; }
 IW_INLINE void VST(void *p, VV v) { memcpy(p, &v, 16); }
+#ifdef __TINYC__
+/* ---- TCC-safe scalar fallback (no shuffle/convertvector/vector-literal/indexing). Slower, but compiles. ---- */
+typedef union { VV v; float f[4]; uint32_t u[4]; int32_t i[4]; } IW_VU_;
+IW_INLINE VV iw_vspl_(float x) { IW_VU_ r; r.f[0]=x; r.f[1]=x; r.f[2]=x; r.f[3]=x; return r.v; }
+IW_INLINE VV iw_shuf4_(VV vv, int a, int b, int c, int d) { IW_VU_ s,r; s.v=vv; r.f[0]=s.f[a&3]; r.f[1]=s.f[b&3]; r.f[2]=s.f[c&3]; r.f[3]=s.f[d&3]; return r.v; }
+IW_INLINE VV iw_vadd_(VV a, VV b){ IW_VU_ x,y,r; x.v=a; y.v=b; r.f[0]=x.f[0]+y.f[0]; r.f[1]=x.f[1]+y.f[1]; r.f[2]=x.f[2]+y.f[2]; r.f[3]=x.f[3]+y.f[3]; return r.v; }
+IW_INLINE VV iw_vsub_(VV a, VV b){ IW_VU_ x,y,r; x.v=a; y.v=b; r.f[0]=x.f[0]-y.f[0]; r.f[1]=x.f[1]-y.f[1]; r.f[2]=x.f[2]-y.f[2]; r.f[3]=x.f[3]-y.f[3]; return r.v; }
+IW_INLINE VV iw_vmul_(VV a, VV b){ IW_VU_ x,y,r; x.v=a; y.v=b; r.f[0]=x.f[0]*y.f[0]; r.f[1]=x.f[1]*y.f[1]; r.f[2]=x.f[2]*y.f[2]; r.f[3]=x.f[3]*y.f[3]; return r.v; }
+IW_INLINE VV iw_vabs_(VV a){ IW_VU_ x,r; x.v=a; r.u[0]=x.u[0]&0x7FFFFFFFu; r.u[1]=x.u[1]&0x7FFFFFFFu; r.u[2]=x.u[2]&0x7FFFFFFFu; r.u[3]=x.u[3]&0x7FFFFFFFu; return r.v; }
+IW_INLINE VV iw_vmax_(VV a, VV b){ IW_VU_ x,y,r; x.v=a; y.v=b; r.f[0]=x.f[0]>y.f[0]?x.f[0]:y.f[0]; r.f[1]=x.f[1]>y.f[1]?x.f[1]:y.f[1]; r.f[2]=x.f[2]>y.f[2]?x.f[2]:y.f[2]; r.f[3]=x.f[3]>y.f[3]?x.f[3]:y.f[3]; return r.v; }
+IW_INLINE VV iw_vmin_(VV a, VV b){ IW_VU_ x,y,r; x.v=a; y.v=b; r.f[0]=x.f[0]<y.f[0]?x.f[0]:y.f[0]; r.f[1]=x.f[1]<y.f[1]?x.f[1]:y.f[1]; r.f[2]=x.f[2]<y.f[2]?x.f[2]:y.f[2]; r.f[3]=x.f[3]<y.f[3]?x.f[3]:y.f[3]; return r.v; }
+IW_INLINE VV iw_vsel_(VM m, VV a, VV b){ IW_VU_ mm,aa,bb,r; mm.v=(VV)m; aa.v=a; bb.v=b; r.u[0]=(aa.u[0]&mm.u[0])|(bb.u[0]&~mm.u[0]); r.u[1]=(aa.u[1]&mm.u[1])|(bb.u[1]&~mm.u[1]); r.u[2]=(aa.u[2]&mm.u[2])|(bb.u[2]&~mm.u[2]); r.u[3]=(aa.u[3]&mm.u[3])|(bb.u[3]&~mm.u[3]); return r.v; }
+IW_INLINE VM iw_vmask_(int x,int y,int z,int w){ IW_VU_ r; r.u[0]=x?~0u:0u; r.u[1]=y?~0u:0u; r.u[2]=z?~0u:0u; r.u[3]=w?~0u:0u; return (VM)r.v; }
+IW_INLINE float iw_vlane_(VV v, int n){ IW_VU_ x; x.v=v; return x.f[n&3]; }
+#define VBC(b, n) iw_shuf4_((b), (n), (n), (n), (n))
+#define VSPL(x) iw_vspl_((float)(x))
+#define VADD(a, b) iw_vadd_((a),(b))
+#define VSUB(a, b) iw_vsub_((a),(b))
+#define VMUL(a, b) iw_vmul_((a),(b))
+#define VMADD(acc, a, b) iw_vadd_((acc), iw_vmul_((a),(b)))
+#define VMSUB(acc, a, b) iw_vsub_((acc), iw_vmul_((a),(b)))
+#define VMULB(a, b, n) iw_vmul_((a), VBC((b),(n)))
+#define VMADDB(acc, a, b, n) iw_vadd_((acc), iw_vmul_((a), VBC((b),(n))))
+#define VMSUBB(acc, a, b, n) iw_vsub_((acc), iw_vmul_((a), VBC((b),(n))))
+#define VMULS(a, x) iw_vmul_((a), VSPL(x))
+#define VMADDS(acc, a, x) iw_vadd_((acc), iw_vmul_((a), VSPL(x)))
+#define VMSUBS(acc, a, x) iw_vsub_((acc), iw_vmul_((a), VSPL(x)))
+#define VMAX(a, b) iw_vmax_((a),(b))
+#define VMIN(a, b) iw_vmin_((a),(b))
+#define VABS(a) iw_vabs_((a))
+#define VMR32(a) iw_shuf4_((a), 1, 2, 3, 0)
+#define VSEL(m, a, b) iw_vsel_((m),(a),(b))
+#define VMASK(x, y, z, w) iw_vmask_((x),(y),(z),(w))
+IW_INLINE uint32_t CVTWS(float f);
+IW_INLINE VV iw_vitof0_(VV a){ IW_VU_ x,r; x.v=a; r.f[0]=(float)x.i[0]; r.f[1]=(float)x.i[1]; r.f[2]=(float)x.i[2]; r.f[3]=(float)x.i[3]; return r.v; }
+IW_INLINE VV iw_vitofn_(VV a, int n){ IW_VU_ x,r; float k = 1.0f / (float)(1 << n); x.v=a; r.f[0]=(float)x.i[0]*k; r.f[1]=(float)x.i[1]*k; r.f[2]=(float)x.i[2]*k; r.f[3]=(float)x.i[3]*k; return r.v; }
+IW_INLINE VV VFTOI_(VV a, float k) { IW_VU_ x,r; x.v=a; r.u[0]=CVTWS(x.f[0]*k); r.u[1]=CVTWS(x.f[1]*k); r.u[2]=CVTWS(x.f[2]*k); r.u[3]=CVTWS(x.f[3]*k); return r.v; }
+#define VITOF0(a) iw_vitof0_((VV)(a))
+#define VITOF(a, n) iw_vitofn_((VV)(a), (n))
+#define VFTOI0(a) VFTOI_((a), 1.0f)
+#define VFTOI(a, n) VFTOI_((a), (float)(1 << (n)))
+#define VSH(a, x, y, z, w) iw_shuf4_((a), (x), (y), (z), (w))
+#define VLANE(v, n) iw_vlane_((v),(n))
+#else
 #define VBC(b, n) IW_SHUF4((b), n, n, n, n)
 #define VSPL(x) ((VV){(x), (x), (x), (x)})
 #define VADD(a, b) ((a) + (b))
@@ -345,6 +392,7 @@ IW_INLINE VV VFTOI_(VV a, float k) {
 #define VFTOI(a, n) VFTOI_((a), (float)(1 << (n)))
 #define VSH(a, x, y, z, w) IW_SHUF4((a), x, y, z, w)
 #define VLANE(v, n) ((v)[n])
+#endif /* __TINYC__ */
 #endif
 
 /* ------------------------------------------------------------------------------------------------ helpers */

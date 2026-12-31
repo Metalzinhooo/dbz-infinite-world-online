@@ -224,6 +224,7 @@ JNI(pause)(JNIEnv *e, jclass k, jboolean on) { (void)e; (void)k; s_quiet = on; }
 static volatile uint32_t s_glass, s_keys, s_sticks = 0x80808080u;   /* right x, right y, left x, left y */
 static volatile uint32_t s_tap, s_tap_until;   /* a press shorter than a picture still counts */
 static volatile int s_had;                     /* there is a controller */
+static volatile int s_pad_used;                /* the controller, not the glass, was touched last */
 static uint32_t mapped(uint32_t k, uint8_t st[4]) {   /* a controller's buttons, as k_in_bit has them, to the game's */
     static const uint8_t pb[IN_SELECT + 1] = {PB_UP, PB_RIGHT, PB_DOWN, PB_LEFT, PB_Y, PB_B, PB_A, PB_X, PB_LB, PB_RB, PB_LT, PB_RT, PB_START, PB_BACK};
     uint32_t b = 0;
@@ -245,7 +246,7 @@ static uint32_t pad_now(uint8_t st[4]) {
     }
     return s_glass | t | mapped(s_keys, st) | pad_script_buttons();
 }
-uint32_t plat_pad_buttons(void) { uint8_t st[4]; return ui_pad(pad_now(st) | pointer_pad()); }
+uint32_t plat_pad_buttons(void) { uint8_t st[4]; om_invite_pad(s_keys >> 9 & 3u); return ui_pad(pad_now(st) | pointer_pad()); }
 void plat_pad_sticks(uint8_t out[4]) { if (ui_up()) memset(out, 0x80, 4); else pad_now(out); }
 JNI(pad)(JNIEnv *e, jclass k, jint glass, jint keys, jint st) {
     (void)e; (void)k;
@@ -255,13 +256,16 @@ JNI(pad)(JNIEnv *e, jclass k, jint glass, jint keys, jint st) {
         static const uint8_t pb[IN_SELECT + 1] = {PB_UP, PB_RIGHT, PB_DOWN, PB_LEFT, PB_Y, PB_B, PB_A, PB_X, PB_LB, PB_RB, PB_LT, PB_RT, PB_START, PB_BACK};
         for (int i = 0; i <= IN_SELECT; i++) if ((uint32_t)keys & ~s_keys & k_in_bit[i]) { ui_got_key(-1, pb[i]); break; }
     }
+    if (keys) s_pad_used = 1;
+    else if (glass) s_pad_used = 0;
     if (keys || st != (jint)0x80808080) s_had = 1;
     s_glass = (uint32_t)glass, s_keys = (uint32_t)keys, s_sticks = (uint32_t)st;
 }
 /* the finger over the picture, 0 to 1 */
 JNI(touch)(JNIEnv *e, jclass k, jfloat x, jfloat y, jint how) {   /* how: 1 down or moved, 0 up */
     (void)e; (void)k;
-    static int was;
+    static int was, card;
+    if (card || om_invite_point(x, y, 0)) { om_invite_point(x, y, card && !how); card = how; return; }      /* (a friend's invitation) */
     if (ui_up()) { ui_mouse(x * UI_W, y * UI_H, how); was = 0; return; }
     if (ui_corner_mouse(x, y, was && !how)) { was = how; return; }
     extern volatile int g_ux_menu43;          /* runtime/ux.c */
@@ -281,7 +285,7 @@ static void *ui_thread(void *arg) {           /* (as the PC's window does, 30 ti
     for (;;) {
         uint8_t st[4];
         uint32_t b = pad_now(st);
-        ui_feed(b | (st[3] < 40 ? 0x1000u : st[3] > 215 ? 0x4000u : st[2] < 40 ? 0x8000u : st[2] > 215 ? 0x2000u : 0));
+        ui_feed(b, st);
         if (ui_tick()) s_ui_fresh = s_ui_ready = 1;
         else if (!ui_shown()) s_ui_ready = 0;
         plat_sleep_us(33000);
@@ -289,6 +293,7 @@ static void *ui_thread(void *arg) {           /* (as the PC's window does, 30 ti
     return NULL;
 }
 int plat_pad_kind(void) { return s_had ? PK_XBOX : -1; }
+int plat_input_kind(void) { return s_pad_used ? IK_XBOX : IK_SONY; }   /* (the glass has the PS2's signs) */
 const char *plat_key_name(int sc) { (void)sc; return ""; }
 int plat_can(int what) { return what == 4; }
 void plat_restart(void) {}

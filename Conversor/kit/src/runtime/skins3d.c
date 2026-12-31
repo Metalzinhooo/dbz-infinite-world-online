@@ -45,9 +45,11 @@ enum { J_HIPS, J_SPINE, J_CHEST, J_BLADE, J_SHOULDER, J_ARM, J_ELBOW, J_WRIST, J
 #define POSES 64      /* (a slow picture may be many steps behind the game) */
 typedef struct {
     uint32_t seq;                       /* (odd while being written) */
-    int side, chr, costume, form, whole, act;      /* (act: the number of the blow under way; 0: none) */
+    int side, chr, costume, form, whole, act, atk, box;      /* (atk: the fight says he attacks; box: a blow of his is out, at `hit`) */
+    V3 hit;      /* (act: the number of the blow under way; 0: none) */
     V3 root, mid;                       /* where he stands; his hips from there */
     Place bone[BONES], joint[JOINTS], skull;
+    Place tip[2][4];                    /* (Trunks: what ends each arm past its hand, his sword's among them) */
     V3 part[NODES]; int parts;          /* where each bone is: his hands and his face, not of the skin, are drawn from there */
     uint32_t seen[512];                 /* the hashes of some of his vertices' places */
 #ifdef IW_PC_DEBUG
@@ -101,6 +103,11 @@ int pose_begin(const uint8_t *m, uint32_t gp, uint32_t who) {
     p->form = (int)rd32(m, who + 0xb94);
     const uint32_t step = rd32(m, who + 0x1830);
     p->act = step >= 0x100000u && step < IW_RAM_SIZE ? (int)(rd32(m, step + 24) & 0xffff) : 0;
+    {   /* 0x13: a blow or a special under way; 0x35: a shot */
+        const int st = (int)(rd32(m, who + 0xcbc) & 0xffff); const uint32_t n = rd32(m, who + 0xab0);
+        p->atk = st == 0x13 || st == 0x35, p->box = 0;
+        if (p->atk && n >= 0x100000u && n < IW_RAM_SIZE - 0x40u) { const uint32_t h[3] = {rd32(m, n), rd32(m, n + 4), rd32(m, n + 8)}; if (h[0] | h[1] | h[2]) p->box = 1, memcpy(&p->hit, h, 12); }
+    }
     if (worn(p->side) == SKIN_BASALT && p->chr == CHR_SBUU) p->form = basalt_stage(p->side, m);
 #ifdef IW_PC_DEBUG
     if (getenv("IW_FORM")) p->form = atoi(getenv("IW_FORM"));      /* (to look at one without the ki for it) */
@@ -124,7 +131,7 @@ int pose_begin_wheel(const uint8_t *m, uint32_t shown) {
     if (!worn(side)) return 0;
     Pose *p = &s_pose[s_posed % POSES];
     __atomic_store_n(&p->seq, 2 * s_posed + 1, __ATOMIC_RELEASE);
-    p->side = side, p->chr = m[0x5d7f84 + 2 * side], p->costume = r[0xb6] | r[0xb7] << 8, p->form = 0, p->act = 0;
+    p->side = side, p->chr = m[0x5d7f84 + 2 * side], p->costume = r[0xb6] | r[0xb7] << 8, p->form = 0, p->act = 0, p->atk = 0, p->box = 0;
     float at[4];                           /* (how far it has still to slide in; where it stands, in a world seen from behind) */
     memcpy(at, r + 0xb8, 4), memcpy(at + 1, r + 0xc0, 12);
     p->root = (V3){-(at[1] + (side ? at[0] : -at[0])), at[2], -at[3]};
@@ -231,6 +238,14 @@ static V3 scaled(V3 v, V3 k) { return (V3){v.x * k.x, v.y * k.y, v.z * k.z}; }
 /* a place on whole clothes, and its normal, now (form: a pack's, cut to each fighter's measure; -1: Goku's and a few others') */
 static V3 turn(const Place *w, V3 v);
 static V3 demon_size(int who, int form, int bone);
+/* a limb that is stretched (Piccolo's arm goes as far as he likes): what lies along its bone goes on to the bone's end */
+static V3 stretched(const Place *j, int at, V3 v, V3 bone) {
+    const V3 now = sub(j[at + 1].o, j[at].o), at_v = turn(&j[at], v);
+    const float l = dot(now, now), rest = dot(bone, bone);
+    if (l < 1.5625f * rest || rest < .01f) return at_v;
+    const float r = sqrtf(l / rest), along = dot(v, bone) / rest, k = r > 1.6f ? 1 : (r - 1.25f) / .35f;
+    return along > 0 ? add(at_v, mul(sub(now, turn(&j[at], bone)), (along > 1 ? 1 : along) * k)) : at_v;
+}
 static void sewn(const Place *j, int chr, int form, const uint8_t b[4], const float w[4], V3 p, V3 n, V3 *at, V3 *out) {
     static const uint8_t of[J_END - J_SHOULDER_HALF] = {J_SHOULDER, J_ELBOW, J_WRIST, J_THIGH, J_KNEE};
     *at = *out = (V3){0, 0, 0};
@@ -239,7 +254,13 @@ static void sewn(const Place *j, int chr, int form, const uint8_t b[4], const fl
         const int base = one >= J_SHOULDER_HALF ? of[one - J_SHOULDER_HALF] : one;
         V3 o = k_joint[base];
         if (one >= J_BLADE && !left) o.x = -o.x;
-        *at = add(*at, mul(add(j[b[i]].o, turn(&j[b[i]], form < 0 ? fitted(chr, base, sub(p, o)) : scaled(sub(p, o), demon_size(demon_of(chr), form, 200 + base)))), w[i]));
+        V3 v = form < 0 ? fitted(chr, base, sub(p, o)) : scaled(sub(p, o), demon_size(demon_of(chr), form, 200 + base));
+        if (one == J_ARM || one == J_ELBOW || one == J_THIGH || one == J_KNEE) {
+            V3 next = sub(k_joint[base + 1], k_joint[base]);
+            if (!left) next.x = -next.x;
+            v = stretched(j, b[i], v, form < 0 ? fitted(chr, base, next) : scaled(next, demon_size(demon_of(chr), form, 200 + base)));
+        } else v = turn(&j[b[i]], v);
+        *at = add(*at, mul(add(j[b[i]].o, v), w[i]));
         *out = add(*out, mul(turn(&j[b[i]], n), w[i]));
     }
 }
@@ -289,6 +310,13 @@ void pose_end(const uint8_t *m) {
             b[SHIN_R + s] = limb(l + 1, l, 0, Z);
         }
         joints(p->joint, la, pic ? child(la + 2, la + 3) : la + 3, ll);
+        const int hand = pic ? child(la + 2, la + 3) + 2 : 0;
+        if (hand > 2 && hand < s_now.n && s_now.up[hand] == hand - 1) {      /* (his arm stretched: the hand goes on, its joint stays by the elbow) */
+            Place *q = &p->joint[SIDE];
+            q[J_WRIST].o = axis(hand, 3);
+            q[J_WRIST_HALF] = half(&q[J_ELBOW], &q[J_WRIST]), q[J_CUFF].o = q[J_WRIST].o;
+            p->bone[WRIST_R + 1].o = add(p->bone[WRIST_R + 1].o, sub(axis(hand, 3), axis(hand - 1, 3)));
+        }
         p->whole = 1;
     }
     int node[2][J_SHOULDER_HALF], head;
@@ -298,6 +326,7 @@ void pose_end(const uint8_t *m) {
         p->bone[HEAD] = p->skull = place(head, O, X, Y, Z);
         p->bone[CHEST] = p->joint[J_CHEST], p->bone[HIPS] = p->joint[J_HIPS];
         for (int s = 0; s < 2; s++) p->bone[WRIST_R + s] = p->joint[J_WRIST + s * SIDE];
+        for (int s = 0; s < 2 && p->chr == 9; s++) for (int i = 0, k = child(node[s][J_WRIST], 0); i < 4; i++, k = k < 0 ? k : child(node[s][J_WRIST], k)) p->tip[s][i] = k < 0 ? (Place){{0, -99, 0}, X, Y, Z} : place(k, O, X, Y, Z);
         p->whole = 1;
     }
 #ifdef IW_PC_DEBUG
@@ -359,6 +388,18 @@ static int s_mesh, s_hairless;
 static float s_con[28][4];                              /* the mesh at hand's constants: its place, the light's, the picture's */
 static Material s_set;                                  /* and its GIF data but for the textures' */
 static uint32_t s_rec, s_fresh;
+static float s_turned[2][3][4];                          /* which way each of them was turned, last */
+/* the shots there are, by the pose they go with (tasks.c tells, as each is drawn) */
+typedef struct { uint32_t key; int beam; V3 at, v; } Shot;
+enum { SHOTS = 64 };
+static Shot s_shot[2][SHOTS];
+static uint32_t s_shots[2];
+void skin_thrown(int side, int beam, const uint8_t *at, const uint8_t *v) {
+    Shot *k = &s_shot[side & 1][s_shots[side & 1] % SHOTS];
+    k->key = __atomic_load_n(&s_posed, __ATOMIC_RELAXED), k->beam = beam;
+    memcpy(&k->at, at, 12), memcpy(&k->v, v, 12);
+    __atomic_store_n(&s_shots[side & 1], s_shots[side & 1] + 1, __ATOMIC_RELEASE);
+}
 static uint32_t s_from;                                 /* the pose found for the mesh going by, plus 1 */
 static int s_side = -1, s_matched;                      /* whose it is (-1: nobody's) */
 static Pose s_at;                                       /* his pose */
@@ -478,6 +519,7 @@ static void aura_near(int side, Emit emit) {
 /* the look for a mesh that is no skin of anybody's: a hand, a face, a cape. The one whose bones are nearest has it; only its
    picture is looked after, and that is his or it stays as it was. (Its place may be far from the bone it goes with, Syn's
    shin's six from any, and nearer the other's when they are close: SK_GUESS then, and the picture tells, skin_guess) */
+static int s_part_side;                                  /* and whose, as near as can be told */
 static uint32_t part_look(V3 at, uint32_t last) {
     float least = 144;
     uint32_t v = 0;
@@ -503,6 +545,7 @@ static uint32_t part_look(V3 at, uint32_t last) {
         if (both && chr[0] == chr[1] && skin_side_look[0] != skin_side_look[1]) return 0;
         whom = chr[0] < 0, v = skin_side_look[whom];
     } else if (!v && least <= 9) return 0;
+    s_part_side = whom;
     if (both && chr[!whom] != chr[whom] && skin_side_look[!whom]) v |= SK_GUESS | (whom ? 0 : SK_GUESS_1);
     return v;
 }
@@ -523,6 +566,7 @@ static void whose(Emit emit) {
     }
     was = at;
     s_side = side;
+    if (side >= 0) memcpy(s_turned[side & 1], s_con, sizeof s_turned[0]);
     const int skin = side >= 0 ? skin_worn(side) : 0;
     const int look = skin ? skin_look(skin, s_at.chr, s_at.form) : 0;
     s_part = side < 0 && s_con[3][3] == 1 ? part_look(at, last) : 0;
@@ -553,7 +597,16 @@ static int astronaut(void) { return pieces() && worn(s_side) >= SKIN_ASTRONAUT &
 
 /* (declared above, for the clothes) */
 static V3 turn(const Place *w, V3 v) { return add(add(mul(w->x, v.x), mul(w->y, v.y)), mul(w->z, v.z)); }
+#include "epicas_pintura.h"
 static void colour_at(float *st, int c, float u, float v) {
+    if (c >= P_PART) {                                       /* (u over 4: a serpent's, its v told by the whole part) */
+        const float *k = k_ep_part[c - P_PART];
+        if (u >= 4) v = floorf(u / 4) / 1024, u -= 4 * floorf(u / 4);
+        const float a = .0012f / k[2], b = .0012f / k[3];   /* (a texel within) */
+        u = u < a ? a : u > 1 - a ? 1 - a : u, v = v < b ? b : v > 1 - b ? 1 - b : v;
+        st[0] = k[0] + k[2] * u, st[1] = k[1] + k[3] * v;
+        return;
+    }
     if (c >= P_WHOLE) { st[0] = u; st[1] = v; return; }
     if (c < P_FIRST) { st[0] = ((float)(c & 7) + .5f) / 8; st[1] = ((float)(c >> 3) + .5f) / 8; return; }
     c -= P_FIRST;
@@ -578,11 +631,27 @@ static void material(int glass, Emit emit) {
     }
     emit(b, n);
 }
+#include "olimpo_cape.h"
+#include "ciclope_skirt.h"
+#include "espada.h"
 static int s_loose;                                         /* (the strip now is one of what drifts about him: preview.c does not measure him by it) */
+/* a head of living serpents (SERPENT + which): each winds as it will, the further out the more, and now and then rears; l how far along */
+enum { SERPENT = 100 };
+static V3 serpent(int which, V3 p, float l, float now) {
+    const float g = (float)which * 2.4f, k = l * (.3f + .7f * l), slow = 1.5f + .35f * sinf(g * 1.7f), a = now * slow + g;
+    const V3 e = sub(p, (V3){0, .98f, -.20f});
+    const float rear = powf(fmaxf(0, sinf(now * .55f + g * 1.3f)), 6), r = 1 / sqrtf(dot(e, e) + .01f);
+    const V3 x = {cosf(g), 0, sinf(g)}, z = {-sinf(g), .45f, cosf(g)};
+    const float s = k * (.34f * sinf(a - 5.0f * l) + .10f * sinf(2.3f * a - 8 * l + 1)), t = k * .24f * sinf(.8f * a - 4.0f * l + 2);
+    return add(add(p, add(mul(x, s), mul(z, t))), mul(e, .38f * k * rear * r));
+}
 static void strips(int set, int glass, Emit emit) {
     static uint32_t b[4 + 4 + 12 * PER + 4] __attribute__((aligned(64)));
     uint32_t sent = 0;
-    const float now = (float)(rt_now_us() % 628318531ull) * 1e-6f;
+    float now = (float)(rt_now_us() % 628318531ull) * 1e-6f;
+#ifdef PREVIEW_TEST
+    if (getenv("IW_T")) now = (float)atof(getenv("IW_T"));
+#endif
     for (int i = 0; i < s_suit[set].n; i++) {
         const Strip *s = &s_suit[set].at[i];
         const Place *w = &s_at.bone[s->bone < BONES ? s->bone : 0];
@@ -590,9 +659,18 @@ static void strips(int set, int glass, Emit emit) {
         const V3 size = joint ? demon_size(demon_of(s_at.chr), s_at.form, s->bone) : (V3){1, 1, 1};
         if (joint) w = s->bone == SKULL ? &s_at.skull : &s_at.joint[s->bone - JOINTED];
         if (!s->glass != !glass) continue;
+        const int cloak = s->bone >= SEWN && (s->wave == CLOAK || s->wave == CLOAK_IN);
+        const Net *net = cloak ? net_now(set) : NULL;
+        const int hide = s->bone >= SEWN && (s->wave == HIDE || s->wave == HIDE_IN);
+        const HideNet *skirt = hide ? hide_now(set) : NULL;
+        const int alive = joint && s->wave >= SERPENT && s->wave < SWORD, sword = joint && (s->wave == SWORD || s->wave == SHEATH);
+        const Place *held = sword ? sword_place(s->wave == SHEATH) : NULL;
+        if (sword && !held) continue;
+        if (held) w = held;
+        if (s->wave && !cloak && !hide && !alive && !sword && set >= SUIT_SUPREME && !skin_fx() && !(is_olympus(skin_worn(s_side)) && olimpo_epic(s_at.chr))) continue;
         if (s->glass != glass) {
             glass = s->glass;
-            material(glass, emit);
+            material(glass && set >= SUIT_SUPREME ? (int)((float)glass * (1 + .28f * sinf(now * 2.4f)) + .5f) : glass, emit);      /* (a legend's light breathes) */
             sent = 0;
         }
         const uint32_t nv = (uint32_t)s->nv;
@@ -603,16 +681,20 @@ static void strips(int set, int glass, Emit emit) {
             const uint32_t i = v ^ (s->bone == PAD_R);      /* (his right shoulder's space is the left one's in a mirror) */
             V3 at = s->p[i], face = s->n[i];
             if (joint && s->wave == DRIFT) face = drift(s->uv, face, now, 1);
-            else if (joint && s->wave >= SPIN && s->wave < STREAM) face = spin(s->wave, face, now, 1);
+            else if (joint && s->wave >= SPIN && s->wave < SERPENT) face = spin(s->wave, face, now, 1);
             if (s->wave >= STREAM) at = stream_move(s->wave, at, s->uv[i][1], now);
-            if (joint) { if (s->wave == DRIFT) at = drift(s->uv, at, now, 0); else if (s->wave && s->wave < STREAM) at = demon_move(s->wave, at, now); at = (V3){at.x * size.x, at.y * size.y, at.z * size.z}; }
-            else if (s->wave && s->wave < STREAM) {                                  /* (a flame streams: the further along, the more) */
+            if (alive) at = serpent(s->wave - SERPENT, at, s->uv[i][1], now);
+            if (sword) ;
+            else if (joint) { if (s->wave == DRIFT) at = drift(s->uv, at, now, 0); else if (s->wave && s->wave < SERPENT) at = demon_move(s->wave, at, now); at = (V3){at.x * size.x, at.y * size.y, at.z * size.z}; }
+            else if (s->wave && !cloak && !hide && s->wave < STREAM) {                                  /* (a flame streams: the further along, the more) */
                 const float l = s->uv[i][1], k = l * (.25f + .75f * l), g = (float)s->wave * 2.1f;
                 at.x += k * (.85f * sinf(9 * l - now * 8 + g) + .22f * sinf(21 * l - now * 17 + g));
                 at.y += k * (.95f * sinf(8 * l - now * 7 + g * 1.7f) + .32f * sinf(19 * l - now * 15));
             }
             V3 p, q;
-            if (s->bone >= SEWN) sewn(s_at.joint, s_at.chr, set >= SUIT_DEMONS ? s_at.form < 0 ? 0 : s_at.form : -1, SEWN_AT(s->bone - SEWN)->b[i], SEWN_AT(s->bone - SEWN)->w[i], at, face, &p, &q);
+            if (net) net_vertex(net, s->uv[i], s->wave == CLOAK ? 1 : -1, &p, &q);
+            else if (skirt) hide_vertex(skirt, s->n[i], s->wave == HIDE ? 1 : -1, &p, &q);
+            else if (s->bone >= SEWN) sewn(s_at.joint, s_at.chr, set >= SUIT_DEMONS ? s_at.form < 0 ? 0 : s_at.form : -1, SEWN_AT(s->bone - SEWN)->b[i], SEWN_AT(s->bone - SEWN)->w[i], at, face, &p, &q);
             else p = add(w->o, turn(w, at)), q = turn(w, face);
             float f[12] = {p.x, p.y, p.z, 1, q.x, q.y, q.z, 1, 0, 0, 1, 0};
             colour_at(&f[8], s->color, s->uv[i][0], s->uv[i][1]);
@@ -628,7 +710,7 @@ static void strips(int set, int glass, Emit emit) {
 }
 static int suit_now(void) {
     if (fiend()) {
-        const int look = pack_look(look_now()), n = pack_forms(look % DEMONS, look / DEMONS);
+        const int l = pack_look(look_now()), look = l / DEMONS == PACK_TOP ? DEMONS * PACK_SPACE + l % DEMONS : l, n = pack_forms(look % DEMONS, look / DEMONS);
         return SUIT_DEMONS + 6 * look + (s_at.form < n ? s_at.form : n - 1);
     }
     if (casual()) return grown_suit(worn(s_side), s_at.form, worn(s_side) == SKIN_DRIVER ? SUIT_DRIVER : worn(s_side) == SKIN_RANGER && s_at.form ? SUIT_RANGER_SUPER : worn(s_side) >= SKIN_RANGER ? SUIT_RANGER + worn(s_side) - SKIN_RANGER : SUIT_POSTBOY);
@@ -654,6 +736,10 @@ static void mesh_end(Emit emit) {
         static Blow blow;
         const int blows = streams_of(skin_worn(s_side)) >= 0 && blow_of(&blow);
         if (first && blows) blow_drawn(streams_of(skin_worn(s_side)), &blow, 0, emit);      /* (light: with no black line about it) */
+        if (first && streams_of(skin_worn(s_side)) == PACK_TOP && skin_fx()) {
+            if (s_at.chr == CHR_HERCULE) minotaur_idle(emit);
+            if (s_at.chr == CHR_HERCULE || s_at.chr == 34 || s_at.chr == 20 || s_at.chr == 35) mino_fire(emit);
+        }
         if (first) strips(set, 1, emit);
         if (first && blows) material(0x34, emit), blow_drawn(streams_of(skin_worn(s_side)), &blow, 1, emit);
         look_at(sk_wear(skin_worn(s_side), s_at.chr, s_at.form), emit);
@@ -738,7 +824,7 @@ static int s_under;
 static int hat_now(int who, int form) {
     form = form < 0 ? 0 : form > 5 ? 5 : form;
     suits();
-    if (s_side >= 0 ? legend() : 1) if (s_side >= 0) { supreme_suit(streams_of(skin_worn(s_side)), who, form, 0); return s_hats_l[who][form]; }
+    if (s_side >= 0 ? legend() : 1) if (s_side >= 0) { supreme_suit(streams_of(skin_worn(s_side)), who, form, 0); return s_hats_l[HATS(streams_of(skin_worn(s_side)), who)][form]; }
     pack_suits(PACK_NATAL, who);
     return s_hats[who][form < k_demon_forms[who] ? form : k_demon_forms[who] - 1];
 }
@@ -753,8 +839,70 @@ static int natal_mesh(const uint32_t *d, uint32_t n, uint32_t per, uint32_t *b) 
         if (s_at.chr == 28 && n == 20 && hash == 0x4291186c468aea87ull) s_mesh = MATERIAL;
         for (int i = k_under_first[s_at.chr], to = k_under_first[s_at.chr + 1]; i < to; i++)
             if (k_natal_under[i].n == n && k_natal_under[i].hash == hash) s_under = k_natal_under[i].kind;
+        if (s_at.chr == 35 && per == 12 && is_olympus(skin_worn(s_side)) && (hash == 0x9454b26290bd6d21ull || hash == 0xfd816d937c7f3153ull || hash == 0x353f36db59e0e90dull || hash == 0x13441ff8f24390e1ull || hash == 0x1878e0511d6d8055ull)) s_under = 0;      /* (Zeus has Broly's own breast and arms) */
+        if (s_at.chr == 35 && hash == 0x959307c10192b998ull && is_olympus(skin_worn(s_side))) s_under = 1;      /* (his band and his rings: a crown is there) */
+        if (s_at.chr == 17 && s_at.form == 1 && s_under >= 2 && is_olympus(skin_worn(s_side))) { V3 p; memcpy(&p, &d[4], 12); const V3 a = sub(p, s_at.skull.o), b = sub(p, s_at.joint[J_HIPS].o); if (dot(b, b) < dot(a, a)) s_under = 1; }      /* (the helm at her belt) */
+        if (s_at.chr == 34 && is_olympus(skin_worn(s_side)) && (hash == 0x9dfe3f458c073d1bull || hash == 0x38a22411d81a8313ull || hash == 0xf43ce4e4903c10cdull)) s_under = 4;      /* (Bardock's scouter, his band's knot, his mouth: not within a closed helm) */
     }
-    const int hat = hat_now(demon_of(s_at.chr), s_at.form);
+    const int epic = per == 12 && is_olympus(skin_worn(s_side));
+    if (epic && s_at.chr == 9 && n == 48 && st_hash(d, n, 12) == HILT) { V3 p[3]; hilt_marks(d, p), sword_seen(p, &s_at, s_side, s_at.seq); }
+    int hat = hat_now(demon_of(s_at.chr), s_at.form);
+    if (epic && hat == 8 && s_under >= 2) {                 /* (a closed helm with an open face: his hair, a strip at a time, goes in; his face stays) */
+        const Place *h = &s_at.skull;
+        int hair = 0;
+        for (uint32_t v = 0; !hair && v < n; v++) { V3 p; memcpy(&p, &d[4 + 12 * v], 12); p = sub(p, h->o); hair = dot(p, h->z) > 1.36f || fabsf(dot(p, h->x)) > 1.20f || (n < 15 && fabsf(dot(p, h->x)) > .92f && dot(p, h->y) > .62f) || dot(p, h->y) > 1.30f || dot(p, h->z) < -.6f; }
+        if (!hair) return s_under = 3, 1;
+        hat = 3;
+    }
+    if (epic && s_at.chr == 23 && s_at.form == 2 && s_under == 1) {      /* (the long head of his third is of the same mesh as his body: it stays) */
+        const Place *c = &s_at.joint[J_CHEST];
+        float y = 0;
+        for (uint32_t v = 0; v < n; v++) { V3 p; memcpy(&p, &d[4 + 12 * v], 12); y += dot(sub(p, c->o), c->y); }
+        if (y > 4.6f * (float)n) { b[0] = b[1] = b[2] = 0; memcpy(&b[4], d, (4 + per * n) * 4); return 2; }
+    }
+    if (s_at.chr == 39 && per == 12 && (n == 8 || n == 51) && is_olympus(skin_worn(s_side))) {      /* (his scarf, a strip at a time: what of it stands over the face goes, not from under a helm) */
+        const uint64_t hash = st_hash(d, n, per);
+        if (hash == 0x83346d660aaf2494ull || hash == 0x60c53024d59fd6beull || hash == 0x40160cf3bd8d7cd3ull) {
+            const Place *h = &s_at.skull;
+            b[0] = b[1] = b[2] = 0;
+            memcpy(&b[4], d, (4 + per * n) * 4);
+            for (uint32_t v = 0; v < n; v++) {
+                V3 p;
+                memcpy(&p, &d[4 + 12 * v], 12);
+                if (n == 8 || dot(sub(p, h->o), h->y) > -.1f) p = sub(h->o, mul(h->y, .8f));
+                memcpy(&b[8 + 12 * v], &p, 12);
+            }
+            return 2;
+        }
+    }
+#ifdef PREVIEW_TEST
+    if (getenv("IW_HV") && per == 12) for (uint32_t v = 0; v < n; v++) { V3 p; memcpy(&p, &d[4 + 12 * v], 12); p = sub(p, s_at.skull.o); printf("HV %u %d %.3f %.3f %.3f %016llx\n", n, (int)v, dot(p, s_at.skull.x), dot(p, s_at.skull.y), dot(p, s_at.skull.z), (unsigned long long)st_hash(d, n, 12)); }
+    if (getenv("IW_VH") && per == 12 && st_hash(d, n, per) == strtoull(getenv("IW_VH"), NULL, 16)) for (uint32_t v = 0; v < n; v++) { V3 p; memcpy(&p, &d[4 + 12 * v], 12); p = sub(p, s_at.joint[J_CHEST].o); const Place *c = &s_at.joint[J_CHEST]; printf("V %u %.3f %.3f %.3f\n", v, dot(p, c->x), dot(p, c->y), dot(p, c->z)); }
+    if (getenv("IW_MESH") && getenv("IW_BIG") && per == 12) { V3 lo = {1e9f, 1e9f, 1e9f}, hi = {-1e9f, -1e9f, -1e9f}; for (uint32_t v = 0; v < n; v++) { V3 p; memcpy(&p, &d[4 + 12 * v], 12); p = sub(p, s_at.joint[J_CHEST].o); const V3 q = {dot(p, s_at.joint[J_CHEST].x), dot(p, s_at.joint[J_CHEST].y), dot(p, s_at.joint[J_CHEST].z)}; lo = (V3){fminf(lo.x, q.x), fminf(lo.y, q.y), fminf(lo.z, q.z)}; hi = (V3){fmaxf(hi.x, q.x), fmaxf(hi.y, q.y), fmaxf(hi.z, q.z)}; } printf("BIG %d f%d under %d {%u, 0x%016llxull} x %.2f %.2f y %.2f %.2f z %.2f %.2f\n", s_at.chr, s_at.form, s_under, n, (unsigned long long)st_hash(d, n, 12), lo.x, hi.x, lo.y, hi.y, lo.z, hi.z); }
+    if (getenv("IW_MESH") && per == 12) { const int low = atoi(getenv("IW_MESH")) == 2; V3 lo = {1e9f, 1e9f, 1e9f}, hi = {-1e9f, -1e9f, -1e9f}; for (uint32_t v = 0; v < n; v++) { V3 p; memcpy(&p, &d[4 + 12 * v], 12); p = sub(p, low ? s_at.joint[J_HIPS].o : s_at.skull.o); const V3 q = {dot(p, s_at.skull.x), dot(p, s_at.skull.y), dot(p, s_at.skull.z)}; lo = (V3){fminf(lo.x, q.x), fminf(lo.y, q.y), fminf(lo.z, q.z)}, hi = (V3){fmaxf(hi.x, q.x), fmaxf(hi.y, q.y), fmaxf(hi.z, q.z)}; }
+        if (lo.y > -3 && hi.y < 5 && fabsf(lo.x) < 5) printf("MESH %d f%d under %d {%u, 0x%016llxull} x %.2f %.2f y %.2f %.2f z %.2f %.2f\n", s_at.chr, s_at.form, s_under, n, (unsigned long long)st_hash(d, n, 12), lo.x, hi.x, lo.y, hi.y, lo.z, hi.z); }
+#endif
+    if (hat == 3 && s_at.chr == 20 && is_olympus(skin_worn(s_side))) {                        /* (the giant has a head of his own: Nappa's whole, his scouter too, goes) */
+        int in = per == 12;
+        for (uint32_t v = 0; in && v < n; v++) { V3 p; memcpy(&p, &d[4 + 12 * v], 12); p = sub(p, s_at.skull.o); in = dot(p, p) < 3.0f * 3.0f && dot(p, s_at.skull.y) > -1.25f; }
+        if (in) {
+            b[0] = b[1] = b[2] = 0;
+            memcpy(&b[4], d, (4 + per * n) * 4);
+            for (uint32_t v = 0; v < n; v++) memcpy(&b[8 + per * v], &s_at.joint[J_HIPS].o, 12);
+            return 2;
+        }
+        for (int s = 0; per == 12 && s < 2; s++) {           /* and hands as large as such arms ask for */
+            const Place *w = &s_at.joint[J_WRIST + s * SIDE];
+            int near_ = 1;
+            for (uint32_t v = 0; near_ && v < n; v++) { V3 p; memcpy(&p, &d[4 + 12 * v], 12); p = sub(p, w->o); near_ = dot(p, p) < 20 && dot(p, w->x) * (s ? 1.f : -1.f) > -.7f; }
+            if (!near_) continue;
+            b[0] = b[1] = b[2] = 0;
+            memcpy(&b[4], d, (4 + per * n) * 4);
+            for (uint32_t v = 0; v < n; v++) { V3 p; memcpy(&p, &d[4 + 12 * v], 12); p = add(w->o, mul(sub(p, w->o), 1.24f)); memcpy(&b[8 + 12 * v], &p, 12); }
+            return 2;
+        }
+    }
+    if (s_under == 4) { if (hat != 3) return 1; s_under = 1; }
     if (!s_under || (s_under == 2 && !hat)) return s_under = s_under == 2 ? 3 : s_under, 1;
     if (s_under == 3) { if (!hat) return 1; s_under = 2; }
     b[0] = b[1] = b[2] = 0;
@@ -781,7 +929,11 @@ static int natal_mesh(const uint32_t *d, uint32_t n, uint32_t per, uint32_t *b) 
         else {
             memcpy(&p, &d[4 + per * v], 12);
             const V3 e = sub(p, h->o);
+#ifdef PREVIEW_TEST
+            if (getenv("IW_H9")) printf("H %d n %u %.2f %.2f %.2f size %.2f\n", hat, n, dot(e, h->x), dot(e, h->y), dot(e, h->z), size.x);
+#endif
             p = in_hat(hat, (V3){dot(e, h->x) / size.x, dot(e, h->y) / size.y, dot(e, h->z) / size.z});
+            if (hat == 3 && s_at.chr == 20 && is_olympus(skin_worn(s_side))) p = add(mul(p, .78f), (V3){0, .21f, -.02f});      /* (the giant has a socket where his nose was) */
             p = add(h->o, turn(h, (V3){p.x * size.x, p.y * size.y, p.z * size.z}));
         }
         memcpy(&b[8 + per * v], &p, 12);
@@ -803,20 +955,71 @@ static int natal_black(const uint32_t *c, uint32_t words, Emit emit) {
     return 1;
 }
 /* a part of his that is under his Christmas clothes, or in their way: his armour's plates, his own cape */
+static _Thread_local int s_on_head;                      /* a picture of him (preview.c) knows it by itself */
+static int on_his_head(int chr) {                            /* the part going by is fixed to such a one's head: his face, what he wears on it */
+    if (s_on_head) return 1;
+    const uint32_t last = __atomic_load_n(&s_posed, __ATOMIC_ACQUIRE);
+    for (uint32_t i = last; i-- && last - i <= 12;) {
+        const Pose *p = &s_pose[i % POSES];
+        if (p->chr != chr) continue;
+        const float (*m)[4] = (const float (*)[4])s_turned[p->side & 1];
+        const V3 o = p->skull.o, at = {o.x * m[0][0] + o.y * m[1][0] + o.z * m[2][0], o.x * m[0][1] + o.y * m[1][1] + o.z * m[2][1], o.x * m[0][2] + o.y * m[1][2] + o.z * m[2][2]};
+        const V3 d = sub(sub((V3){s_con[3][0], s_con[3][1], s_con[3][2]}, p->root), at);
+        if (dot(d, d) < .4f * .4f) return 1;
+    }
+    return 0;
+}
+#ifdef IW_PARTS
+#define RT_PART(f, ...) fprintf(stderr, f "\n", __VA_ARGS__), fflush(stderr)
+#else
+#define RT_PART rt_log
+#endif
 static int natal_part(const uint32_t *c, uint32_t words, uint32_t n, uint32_t per, Emit emit) {
     static uint32_t b[1060] __attribute__((aligned(64)));
     static int gone;
     int sup;
     const uint32_t his = sk_plain(s_part & 0xFFFF, &sup);
     const int look = s_part && (his & 7) < RICH_FORM ? (int)SK_WHO(his) - SK_DEMONS : -1;
+    const int top = sup && look >= 0 && look / DEMONS == PACK_TOP;
+    if (top && look % DEMONS == 9 && words + 3 <= sizeof b / 4 && sword_part(c + 1, n, per, s_part_side)) {      /* (his sword is a Spartan's: espada.h) */
+        b[0] = b[1] = b[2] = 0;
+        memcpy(&b[3], c, words * 4);
+        for (uint32_t v = 1; v < n; v++) memcpy(&b[8 + per * v], &b[8], 4 * per);      /* (their normals too: his outline goes along them) */
+        emit(b, words + 3);
+        return 1;
+    }
+    if (top && look % DEMONS == 17 && !(his & 7) && words + 3 <= sizeof b / 4 && on_his_head(17)) {      /* (her helm is Athena's: no aerials, no glass before her eyes) */
+        const V3 size = demon_size(17, 0, SKULL);
+        b[0] = b[1] = b[2] = 0;
+        memcpy(&b[3], c, words * 4);
+        for (uint32_t v = 0; v < n; v++) {
+            V3 p; memcpy(&p, &b[8 + per * v], 12);
+            if (per == 8) p = (V3){0, .5f, 0};
+            else p = in_hat(6, (V3){p.x / size.x, p.y / size.y, p.z / size.z}), p = (V3){p.x * size.x, p.y * size.y, p.z * size.z};
+            memcpy(&b[8 + per * v], &p, 12);
+        }
+        emit(b, words + 3);
+        return 1;
+    }
     /* (an epic's too, of who wears an armour with plates: they would go through its shoulders and its belt) */
     const int epic = look >= 0 && !sup && look / DEMONS != PACK_NATAL;
     if (look < 0 || (epic && !has_plates(look % DEMONS)) || words + 3 > sizeof b / 4) return 0;
+    if (top && (look % DEMONS == 34 || look % DEMONS == 20) && s_hats_l[HATS(PACK_TOP, look % DEMONS)][his & 7] == 3 && on_his_head(look % DEMONS)) {      /* (within a closed helm: nothing of it) */
+        b[0] = b[1] = b[2] = 0;
+        memcpy(&b[3], c, words * 4);
+        for (uint32_t v = 1; v < n; v++) memcpy(&b[8 + per * v], &b[8], 12);
+        emit(b, words + 3);
+        return 1;
+    }
     if (s_mesh == OUT) {
         const uint64_t hash = st_hash(c + 1, n, per);
         s_mesh = OTHER, gone = 0;
         for (uint32_t i = 0; i < sizeof k_natal_part / sizeof *k_natal_part; i++) if (k_natal_part[i].n == n && k_natal_part[i].hash == hash) gone = 1 + (int)i;
-#ifdef IW_PC_DEBUG
+        /* (an epic of Olympus: what of his own clothes hangs from one bone, a flap, a holster, a cuff; the legends have theirs seen to) */
+        const int who = look % DEMONS;
+        if (!gone && top && per == 12 && who != 15 && who != 20 && who != 34 && who != 35 && !(who == 23 && (his & 7) == 2))
+            for (int i = k_under_first[who], to = k_under_first[who + 1]; i < to; i++) if (k_natal_under[i].kind == 1 && k_natal_under[i].n == n && k_natal_under[i].hash == hash) gone = 2;
+#if defined IW_PC_DEBUG || defined IW_PARTS
         static uint64_t said[512];
         static int nsaid;
         int k = 0;
@@ -825,15 +1028,15 @@ static int natal_part(const uint32_t *c, uint32_t words, uint32_t n, uint32_t pe
             V3 lo = {1e9f, 1e9f, 1e9f}, hi = {-1e9f, -1e9f, -1e9f};
             for (uint32_t v = 0; v < n; v++) { V3 p; memcpy(&p, &c[5 + per * v], 12); lo = (V3){fminf(lo.x, p.x), fminf(lo.y, p.y), fminf(lo.z, p.z)}, hi = (V3){fmaxf(hi.x, p.x), fmaxf(hi.y, p.y), fmaxf(hi.z, p.z)}; }
             said[nsaid++] = hash;
-            rt_log("PART %d %u/%u 0x%016llxull %d | %.1f %.1f %.1f | %.1f %.1f %.1f", look % DEMONS, n, per, (unsigned long long)hash, gone, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
+            RT_PART("PART %d %u/%u 0x%016llxull %d | %.1f %.1f %.1f | %.1f %.1f %.1f", look % DEMONS, n, per, (unsigned long long)hash, gone, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
         }
 #endif
     }
-    if (!gone || (epic && k_natal_part[gone - 1].y > 0) || (sup && k_natal_part[gone - 1].y > 0 && !s_hats_l[look % DEMONS][his & 7])) return 0;
+    if (!gone || (epic && k_natal_part[gone - 1].y > 0) || (sup && k_natal_part[gone - 1].y > 0 && !s_hats_l[HATS(look / DEMONS, look % DEMONS)][his & 7])) return 0;
     b[0] = b[1] = b[2] = 0;
     memcpy(&b[3], c, words * 4);
     const float up = k_natal_part[gone - 1].y, out = k_natal_part[gone - 1].z;
-    const int who = look % DEMONS, hat = up != 98 ? 0 : sup ? s_hats_l[who][his & 7] : hat_now(who, (int)(his & 7));
+    const int who = look % DEMONS, hat = up != 98 ? 0 : sup ? s_hats_l[HATS(look / DEMONS, who)][his & 7] : hat_now(who, (int)(his & 7));
     if (up == 98 && !hat) return 0;
     const V3 size = up == 98 ? demon_size(who, (int)(his & 7), SKULL) : (V3){1, 1, 1};
     for (uint32_t v = up > 0 ? 0 : 1; v < n; v++) {
@@ -921,8 +1124,9 @@ static int strip(const uint32_t *c, uint32_t words, Emit emit) {
         emit(b, words + 3);
         return 1;
     }
-    if (clad() && words + 3 <= sizeof b / 4 && natal_mesh(d, n, per, b)) {
-        if (s_under == 1 || s_under == 2) {
+    const int clothed = clad() && words + 3 <= sizeof b / 4 ? natal_mesh(d, n, per, b) : 0;
+    if (clothed) {
+        if (clothed == 2 || s_under == 1 || s_under == 2) {
             memcpy(&b[3], c, 5 * 4);
             emit(b, words + 3);
             return 1;
