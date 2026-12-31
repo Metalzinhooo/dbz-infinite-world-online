@@ -21,6 +21,6 @@ cp -r lib2 $D/lib2
 # marca do conteudo: o DBLauncher recopia para o cartao quando ela muda
 (cd $D && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha1sum | sha1sum | cut -c1-40) > romfs/versao.txt
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File nxcc.ps1 > nxcc.log 2>&1
-/c/devkitPro/tools/bin/nacptool.exe --create "DBLauncher" "DBZ Online" "2.0" app.nacp
+/c/devkitPro/tools/bin/nacptool.exe --create "DBLauncher" "DBZ Online" "2.0.2" app.nacp
 /c/devkitPro/tools/bin/elf2nro.exe nxcc/montador.elf DBLauncher.nro --nacp=app.nacp --icon=../nxcc/icone.jpg --romfsdir=romfs
 ls -l DBLauncher.nro

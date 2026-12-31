@@ -2,7 +2,7 @@
 #pragma once
 #include <string>
 
-#define VERSAO "2.0"
+#define VERSAO "2.0.2"
 #define REPO "Metalzinhooo/dbz-infinite-world-online"
 
 struct Novidade {

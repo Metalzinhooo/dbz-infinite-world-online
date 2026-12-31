@@ -1,4 +1,4 @@
-DBLauncher 2.0 - monta o jogo no proprio Switch, a partir da sua .iso. Nao vem nenhum arquivo do jogo aqui.
+DBLauncher 2.0.2 - monta o jogo no proprio Switch, a partir da sua .iso. Nao vem nenhum arquivo do jogo aqui.
 
 1. Copie o .nro para switch/DBLauncher no cartao e a sua .iso (USA) para a mesma pasta.
 2. Abra o menu homebrew segurando R em cima de um jogo (modo aplicativo) e abra o DBLauncher.

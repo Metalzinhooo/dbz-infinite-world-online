@@ -8,7 +8,7 @@ cp $G/crti.o $G/crtbegin.o $G/crtend.o $G/crtn.o $G/libgcc.a $A/libc.a $A/libm.a
    $D/libnx/lib/libnx.a $D/libnx/switch.ld $D/portlibs/switch/lib/{libGLESv2,libEGL,libglapi,libdrm_nouveau}.a lib2/
 cp fixo/*.o lib2/fixo/
 for f in lib2/*.[ao] lib2/fixo/*.o; do $D/devkitA64/bin/aarch64-none-elf-strip.exe --strip-debug "$f"; done
-$D/tools/bin/nacptool.exe --create "DBZ Infinite World Online" "Metalzinhooo" "2.0" lib2/game.nacp
+$D/tools/bin/nacptool.exe --create "DBZ Infinite World Online" "Metalzinhooo" "2.0.2" lib2/game.nacp
 cp "../../projeto/switch/icon.jpg" lib2/icone.jpg
 # o lld guardaria o .relr.auth.dyn vazio dele junto do .relr.dyn
 sed -i "s/\*(\.relr\.\*)/*(.relr.dyn)/" lib2/switch.ld

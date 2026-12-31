@@ -423,7 +423,11 @@ static void trabalhar(void *) {
     closedir(d);
   }
   if (s_fontes.empty()) return falhar("Nenhum codigo foi gerado.");
-  std::sort(s_fontes.begin(), s_fontes.end());
+  auto tamanho = [](const std::string &f) { struct stat st; return stat((FONTES "/" + f).c_str(), &st) ? 0 : (long)st.st_size; };
+  std::vector<std::pair<long, std::string>> ordem;
+  for (const std::string &f : s_fontes) ordem.push_back({-tamanho(f), f});
+  std::sort(ordem.begin(), ordem.end());
+  for (size_t i = 0; i < ordem.size(); i++) s_fontes[i] = ordem[i].second;
   s_proximo = 0;
   s_erros = 0;
   if (!ler_wraps()) return falhar("Falta a lista de funcoes do codigo gerado.");

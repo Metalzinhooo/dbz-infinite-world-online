@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <pwd.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define FALTA() (errno = ENOSYS, -1)
@@ -21,6 +22,14 @@ long sysconf(int n) { (void)n; return -1; }
 int sigaction(int s, const struct sigaction *a, struct sigaction *o) { (void)s; (void)a; (void)o; return 0; }
 int sigprocmask(int h, const sigset_t *s, sigset_t *o) { (void)h; (void)s; (void)o; return 0; }
 int pthread_sigmask(int h, const sigset_t *s, sigset_t *o) { (void)h; (void)s; (void)o; return 0; }
+// O Switch diz que o bloco de um arquivo tem 0 byte, e ai o LLVM grava o .o sem juntar: cada campo de 4 ou 8
+// bytes vira uma ida ao cartao, o que era quase todo o tempo da compilacao.  (ligado com --wrap=fstat)
+int __real_fstat(int f, struct stat *st);
+int __wrap_fstat(int f, struct stat *st) {
+  int r = __real_fstat(f, st);
+  if (!r && S_ISREG(st->st_mode) && !st->st_blksize) st->st_blksize = 1 << 16;
+  return r;
+}
 int chroot(const char *p) { (void)p; return FALTA(); }
 int fchdir(int f) { (void)f; return FALTA(); }
 int fdatasync(int f) { return fsync(f); }

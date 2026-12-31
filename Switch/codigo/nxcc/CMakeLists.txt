@@ -18,6 +18,7 @@ target_link_libraries(py-teste.elf ${PY}/build/py/libpython3.12.a ${PYLIBS})
 set(PL C:/devkitPro/portlibs/switch)
 add_executable(montador.elf app.cpp nxcc.cpp juntar.cpp ui.cpp rede.cpp versao.cpp posix.c)
 target_include_directories(montador.elf PRIVATE ${PY}/build/py ${PY}/src/Python-3.12.11/Include ${PL}/include ${PL}/include/SDL2)
+target_link_options(montador.elf PRIVATE -Wl,--wrap=fstat)
 target_link_directories(montador.elf PRIVATE ${PL}/lib)
 target_link_libraries(montador.elf clangCodeGen clangFrontend lldELF lldCommon ${libs} ${PY}/build/py/libpython3.12.a ${PYLIBS}
   -Wl,--start-group SDL2_ttf freetype harfbuzz png bz2 z SDL2 EGL GLESv2 glapi drm_nouveau -Wl,--end-group)
