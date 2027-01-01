@@ -299,7 +299,7 @@ static const char *sl_skin_name(int skin) {
 /* the small menu's rows for this side, from the top: which, and where */
 static int sl_menu_rows(const SelView *v, int out[SEL_ROWS]) {
     int n = 0;
-    if (v->online) { for (int k = 0; k < SEL_ROWS; k++) if (k == ROW_SKIN ? v->skins > 1 : k == ROW_LOOK ? v->looks > 1 : k == ROW_TIME ? !v->side : k == ROW_SKILL || k == ROW_GO) out[n++] = k; return n; }
+    if (v->online) { for (int k = 0; k < SEL_ROWS; k++) if (k == ROW_SKIN ? v->skins > 1 : k == ROW_LOOK ? v->looks > 1 : k == ROW_TIME ? !v->side && v->online < 3 : k == ROW_SKILL || k == ROW_GO) out[n++] = k; return n; }
     for (int k = 0; k < SEL_ROWS; k++) if (v->train && (k == ROW_HEALTH || k == ROW_TIME || k == ROW_LEVEL)) continue;
         else if (k == ROW_SKIN ? !v->side && v->skins > 1 : k == ROW_LOOK ? v->looks > 1 : k == ROW_SKILL || k == ROW_TIME ? !v->side : k == ROW_LEVEL ? v->side : 1) out[n++] = k;
     return n;
@@ -372,7 +372,7 @@ static void sl_who_top(const SelView *v) {
     static const char *const tabs[3] = {"All", "Favourites", "Recent"};
     U = s_sl_top, s_over = 1;
     memset(U, 0, (size_t)SL_ALL * 4);
-    sl_head(T(v->side && !v->online ? "Choose the rival" : "Choose your fighter"), sl_kind(v));
+    sl_head(T(v->side && !v->online ? "Choose the rival" : "Choose your fighter"), v->online ? fmt("%d:%02d", v->left / 60, v->left % 60) : sl_kind(v));
     sl_panel(388, 82, 504, 578), box(400, 94, 480, 38, 7, C_CELL, C_CELL, 255, 0, 0);
     sign(IN_L1, 405, 113, 12), sign(IN_R1, 875 - sign_w(IN_R1, 12), 113, 12);
     for (int i = 0; i < 3; i++) {

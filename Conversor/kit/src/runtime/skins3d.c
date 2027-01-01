@@ -674,6 +674,13 @@ static void strips(int set, int glass, Emit emit) {
             sent = 0;
         }
         const uint32_t nv = (uint32_t)s->nv;
+        float flame[2][2] = {{0}};
+        const int waved = s->wave && !cloak && !hide && s->wave < STREAM && nv >= 4 && s->uv[0][1] == s->uv[2][1] && s->uv[1][1] == s->uv[3][1];
+        if (waved) for (int e = 0; e < 2; e++) {
+            const float l = s->uv[e][1], k = l * (.25f + .75f * l), g = (float)s->wave * 2.1f;
+            flame[e][0] = k * (.85f * sinf(9 * l - now * 8 + g) + .22f * sinf(21 * l - now * 17 + g));
+            flame[e][1] = k * (.95f * sinf(8 * l - now * 7 + g * 1.7f) + .32f * sinf(19 * l - now * 15));
+        }
         b[0] = b[1] = b[2] = 0;
         b[3] = 0x6C00C000u | (1u + 3u * nv) << 16;
         b[4] = 1; b[5] = nv; b[6] = b[7] = 0;
@@ -686,6 +693,7 @@ static void strips(int set, int glass, Emit emit) {
             if (alive) at = serpent(s->wave - SERPENT, at, s->uv[i][1], now);
             if (sword) ;
             else if (joint) { if (s->wave == DRIFT) at = drift(s->uv, at, now, 0); else if (s->wave && s->wave < SERPENT) at = demon_move(s->wave, at, now); at = (V3){at.x * size.x, at.y * size.y, at.z * size.z}; }
+            else if (waved) at.x += flame[i & 1][0], at.y += flame[i & 1][1];
             else if (s->wave && !cloak && !hide && s->wave < STREAM) {                                  /* (a flame streams: the further along, the more) */
                 const float l = s->uv[i][1], k = l * (.25f + .75f * l), g = (float)s->wave * 2.1f;
                 at.x += k * (.85f * sinf(9 * l - now * 8 + g) + .22f * sinf(21 * l - now * 17 + g));

@@ -183,6 +183,7 @@ static void close_all(void) {
     s_away_since = 0;
     s_job.kind = J_NONE, s_job_n++;
     if (s_watch) g_start_fast = 0;
+    match_log_end();
     rp_end();
     free(s_rp.b), s_rp.b = NULL;
     memset(s_theirs, 0, sizeof s_theirs);
@@ -447,7 +448,12 @@ static void server_says(const char *t) {
         fail(NP_LOST, !strcmp(w, "divergiu") ? "The two games went apart.\nThis fight does not count."
                       : !strcmp(w, "servidor") ? "The server is restarting.\nThis fight does not count."
                       : !strcmp(w, "comando") ? "A forbidden button was used.\nThe server ended this fight."
-                      : !strcmp(w, "queda") ? "The connection was lost.\nThis fight does not count." : "%s left.", s_names[1]);
+                      : !strcmp(w, "queda") ? "The connection was lost.\nThis fight does not count."
+                      : !strcmp(w, "demora") ? "The selection took too long.\nThis fight does not count."
+                      : !strcmp(w, "parado") ? "The fight stopped.\nThis fight does not count."
+                      : !strcmp(w, "tempo") ? "The match took too long.\nThis fight does not count."
+                      : !strcmp(w, "ausente") ? "A player did not arrive.\nThis fight does not count."
+                      : "%s left.", s_names[1]);
     }
 }
 
@@ -1801,6 +1807,35 @@ again:;
     return INVALID_SOCKET;
 }
 /* a connection to the server with this player known to it by the key kept here; err: why not */
+static int send_all(SOCKET s, const char *p, int n) {
+    while (n > 0) {
+        int k = (int)send(s, p, n, 0);
+        if (k > 0) { p += k, n -= k; continue; }
+        if (k < 0 && would_block(net_err())) { plat_sleep_us(1000); continue; }
+        return 0;
+    }
+    return 1;
+}
+/* o log da partida que acabou, se ainda nao foi: o servidor guarda 7 dias */
+static void send_match_log(SOCKET s) {
+    char mid[12], head[40], line[80], *data = NULL;
+    unsigned n = 0;
+    if (!match_log_take(mid, &data, &n)) return;
+    snprintf(head, sizeof head, "LOG %s %u\n", mid, n);
+    int ok = send_all(s, head, (int)strlen(head)) && send_all(s, data, (int)n);
+    free(data);
+    if (!ok) return;
+    for (int i = 0; i < 40; i++) {
+        int k = server_line(s, line, sizeof line, 250);
+        if (k < 0) return;
+        if (!k) continue;
+        if (!strcmp(line, "OK LOG")) {
+            match_log_drop(mid), rt_log("online: the match log was sent");
+            send_match_log(s);
+        }
+        return;
+    }
+}
 static SOCKET login(char *err, size_t n) {
     char server[64], name[NP_NAME], id[8], key[40], l[96];
     int refused = 0;
@@ -1812,6 +1847,7 @@ static SOCKET login(char *err, size_t n) {
         snprintf(l, sizeof l, "HELLO %u %s %s\n", NP_VERSION, id, key);
         s = enter(server, l, name, err, n, &refused);
         if (refused) { rt_log("online: the server does not take this computer's key any more"); id_write(server, "", NULL); }
+        if (s != INVALID_SOCKET) send_match_log(s);
     }
     pthread_mutex_unlock(&s_login_mx);
     return s;
@@ -1944,6 +1980,7 @@ static void *server_thread(void *arg) {
             if (n == s_job_n && (kind == J_RESUME || s_sock == INVALID_SOCKET || s_connecting) && server_say(c, "READY\n")) {
                 ready = 1, side = a;
                 strcpy(s_mid, mid), strcpy(s_token, token);
+                if (side != 2 && kind != J_RESUME) match_log_begin(mid);
                 memcpy(s_names, names, sizeof names);
                 s_srv_delay = delay, s_flags = flags;
                 if (kind != J_RESUME) s_srv_rules = 0, s_srv_tune.mark = 0, memset(s_set, 0, sizeof s_set), s_pts_in = 0, s_srv_skins = s_srv_magic = 0, memset(s_srv_some, 0, sizeof s_srv_some), s_srv_look[0] = s_srv_look[1] = -1, memset(s_srv_suit, 0, sizeof s_srv_suit), s_srv_suited = 0;
@@ -2157,6 +2194,7 @@ int np_is_ranked(void) {
 #endif
     return s_flags >> 1 & 1;
 }
+int np_quick_match(void) { return s_flags >> 7 & 1; }
 int np_finished(void) { return s_over || (s_results && (s_flags & 1) && !votes()); }
 int np_votes(void) { return (s_active || s_left) && votes(); }
 void np_vote(NpVote *v) {
@@ -2759,3 +2797,79 @@ void np_presence_tick(void) {}
 
 /* (sfhud.h) the name over a player's bars: online or watched, the server's; else only the one this player gave */
 const char *np_hud_name(int side) { return s_active || s_watch ? np_side_name(side) : side ? "" : s_name; }
+
+/* o log da partida, guardado ate o servidor o receber */
+static FILE *s_matchf;
+static unsigned s_match_n;
+enum { MATCH_LOG_MAX = 2u << 20 };
+static void match_file(char *p, size_t n, const char *mid) { snprintf(p, n, "%s/partida-%s.log", plat_data_dir(), mid); }
+static void match_list(char *p, size_t n) { snprintf(p, n, "%s/partidas.txt", plat_data_dir()); }
+void match_log_write(const char *s, size_t n) {
+    if (!s_matchf || s_match_n >= MATCH_LOG_MAX) return;
+    if (s_match_n + n > MATCH_LOG_MAX) n = MATCH_LOG_MAX - s_match_n;
+    fwrite(s, 1, n, s_matchf), s_match_n += (unsigned)n;
+    if (s_match_n >= MATCH_LOG_MAX) fwrite("\n[log cortado]\n", 1, 15, s_matchf);
+    fflush(s_matchf);
+}
+void match_log_begin(const char *mid) {
+    char p[600], line[16];
+    int seen = 0;
+    match_log_end();
+    if (!mid || strlen(mid) != 8) return;
+    match_list(p, sizeof p);
+    FILE *list = fopen(p, "r");
+    if (list) {
+        while (fgets(line, sizeof line, list)) if (!strncmp(line, mid, 8)) seen = 1;
+        fclose(list);
+    }
+    if (!seen && (list = fopen(p, "a"))) fprintf(list, "%s\n", mid), fclose(list);
+    match_file(p, sizeof p, mid);
+    s_matchf = fopen(p, "w"), s_match_n = 0;
+}
+void match_log_end(void) {
+    if (!s_matchf) return;
+    fclose(s_matchf), s_matchf = NULL;
+}
+int match_log_take(char *mid, char **data, unsigned *n) {
+    char p[600], id[16];
+    if (s_matchf) return 0;
+    match_list(p, sizeof p);
+    FILE *list = fopen(p, "r");
+    if (!list) return 0;
+    id[0] = 0;
+    while (fgets(id, sizeof id, list)) {
+        id[strcspn(id, "\r\n")] = 0;
+        if (strlen(id) == 8) break;
+        id[0] = 0;
+    }
+    fclose(list);
+    if (strlen(id) != 8) return 0;
+    match_file(p, sizeof p, id);
+    FILE *f = fopen(p, "rb");
+    if (!f) { match_log_drop(id); return match_log_take(mid, data, n); }
+    if (fseek(f, 0, SEEK_END)) { fclose(f); return 0; }
+    long len = ftell(f);
+    if (len <= 0 || len > (long)MATCH_LOG_MAX + 32) { fclose(f); match_log_drop(id); return 0; }
+    rewind(f);
+    char *b = malloc((size_t)len);
+    if (!b || fread(b, 1, (size_t)len, f) != (size_t)len) { free(b), fclose(f); return 0; }
+    fclose(f);
+    snprintf(mid, 12, "%s", id), *data = b, *n = (unsigned)len;
+    return 1;
+}
+void match_log_drop(const char *mid) {
+    char p[600], line[16], keep[512];
+    size_t n = 0;
+    if (!mid || strlen(mid) != 8) return;
+    match_file(p, sizeof p, mid), remove(p);
+    match_list(p, sizeof p);
+    FILE *list = fopen(p, "r");
+    if (!list) return;
+    while (fgets(line, sizeof line, list) && n + 10 < sizeof keep) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (strlen(line) == 8 && strcmp(line, mid)) n += (size_t)snprintf(keep + n, sizeof keep - n, "%s\n", line);
+    }
+    fclose(list);
+    if (!n) remove(p);
+    else if ((list = fopen(p, "w"))) fwrite(keep, 1, n, list), fclose(list);
+}

@@ -217,8 +217,9 @@ static void card(CPU *restrict c, uint8_t *restrict m, int i, float beat) {
 }
 
 /* (secret.c) as the help line is drawn, the last of that screen */
+int select_on(void);
 void sv_draw(CPU *restrict c, uint8_t *restrict m) {
-    if (sv.phase == OFF || !netplay_active() || np_left()) return;
+    if (sv.phase == OFF || !netplay_active() || np_left() || select_on()) return;      /* (the new map screen is the one shown) */
     og_m = m;
     if (!sv.asked) {                     /* (in both games, and at the same step; given back with the screen) */
         sv.asked = 1;

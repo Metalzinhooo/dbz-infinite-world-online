@@ -468,54 +468,29 @@ static void plume(V3 c, float x, float y, float h, float r, float t, int which) 
     ring(o, d, .2f, .42f, .5f, .12f, SK_ACCENT);
     const V3 to = unit(sub(DOWN, mul(d, dot(DOWN, d)))), w = cross(d, to);
     const int was = s_seg;
-    s_seg = 8, s_wave = which + 1;
-    for (int shell = 0; shell < 2; shell++) {
-        V3 e[10], dir[10], up[10];
-        for (int i = 0; i < 10; i++) {           /* (along an arc) */
-            const float a = t * k[i].at, b = h / t;
+    s_seg = 6, s_wave = which + 1;
+    {   /* (seis faixas, sem a casca de vidro e sem as estrelas: o fogo continua, com menos pecas) */
+        V3 e[7], dir[7], up[7];
+        for (int i = 0; i < 7; i++) {
+            const int at = i * 9 / 6;
+            const float a = t * k[at].at, b = h / t;
             dir[i] = add(mul(d, cosf(a)), mul(to, sinf(a))), up[i] = sub(mul(to, cosf(a)), mul(d, sinf(a)));
             e[i] = add(add(o, mul(d, .3f + b * sinf(a))), mul(to, b * (1 - cosf(a))));
         }
-        s_glass = shell ? 0x2a : 0;
-        for (int i = 0; i < 9; i++) {
-            const float big = shell ? 1.5f : 1, p = k[i].wide * r * big + (shell ? .08f : 0), q = k[i + 1].wide * r * big;
-            Strip *s = strip_new(shell ? i < 2 ? SK_LIGHT1 : SK_GLASS : k[i].color, 18);
-            for (int j = 0; j <= 8; j++) {
-                const float g = 2 * PI * (float)j / 8, u = cosf(g), v = sinf(g), f = j & 1 ? .74f : 1;                 /* (ridged: a flame's folds) */
+        for (int i = 0; i < 6; i++) {
+            const int a0 = i * 9 / 6, a1 = (i + 1) * 9 / 6;
+            const float p = k[a0].wide * r, q = k[a1].wide * r;
+            Strip *s = strip_new(k[a0].color, 14);
+            for (int j = 0; j <= 6; j++) {
+                const float g = 2 * PI * (float)j / 6, u = cosf(g), v = sinf(g), f = j & 1 ? .74f : 1;
                 s->p[2 * j] = add(e[i], add(mul(w, u * p * f), mul(up[i], v * p * f * .62f)));
                 s->p[2 * j + 1] = add(e[i + 1], add(mul(w, u * q * f), mul(up[i + 1], v * q * f * .62f)));
                 s->n[2 * j] = unit(add(mul(w, u), mul(up[i], v)));
                 s->n[2 * j + 1] = unit(add(add(mul(w, u), mul(up[i + 1], v)), mul(dir[i], .3f)));
                 s->uv[2 * j][0] = s->uv[2 * j + 1][0] = 0;
-                s->uv[2 * j][1] = k[i].at, s->uv[2 * j + 1][1] = k[i + 1].at;
+                s->uv[2 * j][1] = k[a0].at, s->uv[2 * j + 1][1] = k[a1].at;
             }
             wind(s);
-        }
-        for (int i = 3; !shell && i < 9; i += 2) {                                          /* stars of four points, beside it */
-            const float g = (float)(which * 5 + i) * 2.4f;
-            const V3 at = add(e[i], add(mul(w, cosf(g) * r * 1.55f), mul(up[i], sinf(g) * r * 1.2f)));
-            for (int m = 0; m < 2; m++) {
-                const float z = .17f, l = .72f - .05f * (float)i;
-                const V3 a1 = m ? up[i] : dir[i], a2 = m ? dir[i] : up[i];
-                Strip *s = strip_new(i == 5 ? SK_LIGHT1 : SK_GLOW, 10);
-                for (int j = 0; j < 5; j++) {
-                    const float b = PI / 2 * (float)j;
-                    const V3 side = add(mul(w, cosf(b) * z), mul(a2, sinf(b) * z));
-                    s->p[2 * j] = add(at, mul(a1, l)), s->p[2 * j + 1] = add(at, side);
-                    s->n[2 * j] = a1, s->n[2 * j + 1] = unit(side);
-                    s->uv[2 * j][0] = s->uv[2 * j + 1][0] = 0, s->uv[2 * j][1] = s->uv[2 * j + 1][1] = k[i].at;
-                }
-                wind(s);
-                s = strip_new(i == 5 ? SK_LIGHT1 : SK_GLOW, 10);
-                for (int j = 0; j < 5; j++) {
-                    const float b = PI / 2 * (float)j;
-                    const V3 side = add(mul(w, cosf(b) * z), mul(a2, sinf(b) * z));
-                    s->p[2 * j] = add(at, side), s->p[2 * j + 1] = add(at, mul(a1, -l));
-                    s->n[2 * j] = unit(side), s->n[2 * j + 1] = mul(a1, -1);
-                    s->uv[2 * j][0] = s->uv[2 * j + 1][0] = 0, s->uv[2 * j][1] = s->uv[2 * j + 1][1] = k[i].at;
-                }
-                wind(s);
-            }
         }
     }
     s_seg = was, s_wave = s_glass = 0;
@@ -552,8 +527,8 @@ static void suit_station(void) {                 /* the third Super Saiyan's */
     disc((V3){0, .12f, 1.5f}, AHEAD, .62f, .52f, .42f, SK_TRIM, P_CORE);                    /* the reactor that feeds it all */
     for (int d = -1; d <= 1; d += 2) {
         const float x = (float)d;
-        cells((V3){x * 1.5f, .9f, -2.1f}, x, 3, 1.15f, 1.0f, .30f);
-        cells((V3){x * 1.5f, -.7f, -2.1f}, x, 2, 1.0f, .62f, -.12f);
+        cells((V3){x * 1.5f, .9f, -2.1f}, x, 2, 1.15f, 1.0f, .30f);
+        cells((V3){x * 1.5f, -.7f, -2.1f}, x, 1, 1.0f, .62f, -.12f);
         const V3 t = {x * .75f, -1.5f, -2.5f};                                              /* the engine's bells */
         band(t, (V3){0, -1, -.35f}, (float[]){0, .34f}, (float[]){1.1f, .72f}, (float[]){-.3f, 1}, (float[]){-.3f, 1}, SK_METAL);
         disc(add(t, (V3){0, -.55f, -.2f}), (V3){0, -1, -.35f}, .5f, .5f, .2f, SK_GLOW, SK_GLOW);

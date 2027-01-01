@@ -35,7 +35,8 @@
 enum { UP = 0x1000, RIGHT = 0x2000, DOWN = 0x4000, LEFT = 0x8000, CROSS = 0x40, CIRCLE = 0x20, TRIANGLE = 0x10, SQUARE = 0x80, START = 0x800 };
 uint32_t kernel_main_gp(void);
 int netplay_active(void);
-int np_left(void), np_is_host(void), np_is_ranked(void);
+int np_left(void), np_is_host(void), np_is_ranked(void), np_quick_match(void);
+uint32_t np_step(void);
 int wardrobe_in(int side, int chr, int own[SKINS], int *skin);      /* ux.c */
 int np_look(int side);
 int wardrobe_of(int chr, int own[SKINS], int *skin);      /* ux.c */
@@ -93,7 +94,8 @@ void select_shown(void) { if (s.v.phase == SEL_VS) phase(SEL_NONE); }
 
 /* one button at a time: down until the game has seen it, then up; again when its cursor has moved, or after a while (again:
    how many steps). Counted in the game's steps, that may come fast (s.fast) */
-static uint32_t s_step;
+static uint32_t s_step, s_pick_at;
+enum { PICK_STEPS = 180 * 60 };
 static uint32_t press_in(uint32_t want, int cursor, uint32_t again) {
     static uint32_t bit, until, wait;
     static int last;
@@ -126,8 +128,7 @@ static uint32_t stage_step(uint32_t fn, uint32_t work, uint32_t now) {
     if (s.v.phase != SEL_MAP) {
         for (int i = 0; i < n; i++) s.v.stage[i] = b1(work + 44 + 12u * (uint32_t)i);
         qsort(s.v.stage, (size_t)n, sizeof *s.v.stage, by_number);
-        s.v.stages = n, s.v.at = 0;
-        for (int i = 0; i < n; i++) if (s.v.stage[i] == b1(work + 44 + 12u * (uint32_t)at)) s.v.at = i;
+        s.v.stages = n, s.v.at = 0;                      /* (the old wheel's place is not this screen's) */
         for (int i = 0; i < 2; i++) s.v.chr[i] = b1(0x5d7f84u + 2u * (uint32_t)i) | b1(0x5d7f85u + 2u * (uint32_t)i) << 8, s.v.skin[i] = np_look(i) & 255, s.v.costume[i] = b1(0x5d7f8cu + (uint32_t)i) & 15;
         phase(SEL_MAP);
         return 0;
@@ -281,7 +282,8 @@ static void dressed(const Old *o) {
     const int looks = (int8_t)b1(0x4975f0u + (uint32_t)chr);
     s.v.looks = looks < 1 ? 1 : looks;
 }
-static int row_of(int k) { return s.v.online ? k == ROW_SKIN ? s.v.skins > 1 : k == ROW_LOOK ? s.v.looks > 1 : k == ROW_TIME ? !s.v.side : k == ROW_SKILL || k == ROW_GO : s.v.train && (k == ROW_HEALTH || k == ROW_TIME || k == ROW_LEVEL) ? 0 : k == ROW_SKIN ? s.v.side == 0 && s.v.skins > 1 : k == ROW_LOOK ? s.v.looks > 1 : k == ROW_SKILL || k == ROW_TIME ? s.v.side == 0 : k == ROW_LEVEL ? s.v.side == 1 : 1; }
+static int fixed_time(void) { return np_is_ranked() || np_quick_match(); }
+static int row_of(int k) { return s.v.online ? k == ROW_SKIN ? s.v.skins > 1 : k == ROW_LOOK ? s.v.looks > 1 : k == ROW_TIME ? !s.v.side && !fixed_time() : k == ROW_SKILL || k == ROW_GO : s.v.train && (k == ROW_HEALTH || k == ROW_TIME || k == ROW_LEVEL) ? 0 : k == ROW_SKIN ? s.v.side == 0 && s.v.skins > 1 : k == ROW_LOOK ? s.v.looks > 1 : k == ROW_SKILL || k == ROW_TIME ? s.v.side == 0 : k == ROW_LEVEL ? s.v.side == 1 : 1; }
 static int step_in(int v, int by, int lo, int hi) { v += by; return v < lo ? hi : v > hi ? lo : v; }
 static void change(int row, int by) {
     const int i = s.v.side, chr = s.v.chr[i];
@@ -493,13 +495,30 @@ static volatile int s_fast;
 /* online the steps go at the match's own pace, but the game's selection is not drawn: only the port's is ever seen (gs.c, gs_gles.c) */
 volatile int g_unseen;
 int select_fast(void) { return s_fast; }
+/* the game's own fighter or stage screens, still there after a match ends */
+static int old_pick_up(void) {
+    uint32_t n = w(0x4acd58);
+    for (int i = 0; i < 128 && n && (n & 0x1FFFFFFu) != 0x4acd70u; n = w(n + 0x28), i++) {
+        const uint32_t f = w(n + 0x1c);
+        const char *name = (const char *)g_ram + (n & 0x1FFFFFFu);
+        if (f == 0x2d9420 || f == 0x2d9280 || f == 0x2d9270 || f == 0x2d9210) return 1;
+        if (f == 0x2c0ef0 || f == 0x2c0970 || f == 0x2c09d0 || f == 0x2e3580) return 1;
+        if (!memcmp(name, "CHARASEL", 8) || !memcmp(name, "VS CHARASEL", 11)) return 1;
+    }
+    return 0;
+}
+static uint32_t leave_pick(uint8_t st[4]) {
+    static uint32_t t;
+    memset(st, 0x80, 4);
+    return (++t % 16u) < 3u ? TRIANGLE : 0;               /* (TRIANGLE leaves the old wheels; a pulse, not a hold) */
+}
 static uint32_t pad_step(uint32_t b, uint8_t st[4]);
 uint32_t select_pad(uint32_t b, uint8_t st[4]) {
     s_step++, s.idle = 1;
     const uint32_t out = pad_step(b, st);
     const int fast = !s.idle && (s.v.phase == SEL_FIGHTER || s.v.phase == SEL_MAP) && ms() - s.v.since > 400u;
     if (fast != s_fast) s_fast = fast, g_start_fast = fast ? 2 : 0;
-    g_unseen = s.v.phase == SEL_FIGHTER || s.v.phase == SEL_MAP;      /* (the old wheels: never, not even while they come in) */
+    g_unseen = s.v.phase == SEL_FIGHTER || s.v.phase == SEL_MAP || ((netplay_active() || np_left()) && old_pick_up() && !fight_there());      /* (the old wheels: never, not even while they come in) */
     return out;
 }
 static uint32_t pad_step(uint32_t b, uint8_t st[4]) {
@@ -510,7 +529,6 @@ static uint32_t pad_step(uint32_t b, uint8_t st[4]) {
     if (log) watch(b);
     if (off) return b;
     Old old = {{0}};
-    s.v.online = 0, s.v.hidden = -1;
     uint32_t wheel = 0, wheel_fn = 0, duel = 0, chosen = 0, title = 0, back = 0, n = w(0x4acd58);
     for (int i = 0; i < 128 && n && (n & 0x1FFFFFFu) != 0x4acd70u; n = w(n + 0x28), i++) {
         const uint32_t f = w(n + 0x1c);
@@ -524,6 +542,12 @@ static uint32_t pad_step(uint32_t b, uint8_t st[4]) {
         else if (!memcmp(g_ram + (n & 0x1FFFFFFu), "CHARASEL", 8) && w(n + 0x30) >= 0x100000u) { const uint32_t a = w(n + 0x30); const int i = b1(a + 7) & 1; old.wheel[i] = a, old.fn[i] = f; }
     }
     if (title) s_free = 0;
+    if (np_left() && !fight_there() && (old_pick_up() || s.v.phase == SEL_FIGHTER || s.v.phase == SEL_MAP || s.v.phase == SEL_VS)) {
+        if (s.v.phase == SEL_NONE) phase(wheel || chosen || back ? SEL_MAP : SEL_FIGHTER);
+        s.mode = -1;
+        return leave_pick(st);                             /* (the match ended: out, without showing the old screens) */
+    }
+    s.v.online = 0, s.v.hidden = -1;
     if (netplay_active() || np_left() || title) { s.mode = -1; phase(SEL_NONE); return b; }
     if (duel) { s.v.train = 0, s.mode = b1(duel + 0x5b); phase(SEL_NONE); return b; }
     if (b1(0x5c0c90u) == 8 && (old.wheel[0] || old.wheel[1])) s.v.train = 1, s.mode = 0;      /* (the training's fighters: the same wheels) */
@@ -537,7 +561,7 @@ static uint32_t pad_step(uint32_t b, uint8_t st[4]) {
         if (was == SEL_VS) {
             if (ms() - s.v.since > 60000u) phase(SEL_NONE);
         } else if (fighters && was != SEL_MAP) out = fighter_step(&old, now), s.gone_at = ms();
-        else if (was == SEL_FIGHTER && !wheel) { s.idle = 0; if (ms() - s.gone_at > 8000u) phase(SEL_NONE); }
+        else if (was == SEL_FIGHTER && !wheel) { s.idle = 0; }      /* (the map is coming: the old wheel stays unseen) */
         else if (wheel) out = stage_step(wheel_fn, wheel, now);
         else if (was == SEL_MAP && (chosen || (s.ok && !back))) phase(SEL_VS);
         else if (was == SEL_MAP && s.back) { if (!back) enter(1); }
@@ -673,7 +697,11 @@ static uint32_t net_fighter(const Old *o, uint32_t now, int delay) {
         s.v.menu = again || s.v.locked, s.v.ready[0] = s.v.ready[1] = 0, s.v.list = 0, s.v.row = ROW_GO;
         s.after = 0;
         if (!again) s.v.skill = s.net_skill, s.time = -1, s.v.time = 4;      /* (none, as the game has it) */
-        roster(), phase(SEL_FIGHTER);
+        roster(), phase(SEL_FIGHTER), s_pick_at = np_step();
+    }
+    {   /* (o tempo acabou: vale o lutador embaixo do cursor, e a partida segue) */
+        const int left = (int)((PICK_STEPS - (np_step() - s_pick_at) + 59u) / 60u);
+        if (s.v.left != (left > 0 ? left : 0)) s.v.left = left > 0 ? left : 0, s.v.serial++;
     }
     uint64_t may;
     memcpy(&may, g_ram + ((o->wheel[me] + 0x10) & 0x1FFFFF8u), 8), may &= (1ull << SEL_WHO) - 1;
@@ -687,6 +715,7 @@ static uint32_t net_fighter(const Old *o, uint32_t now, int delay) {
     if (t != s.v.time && t <= 4) s.v.time = t, s.v.serial++;
     roster(), net_sides(o);
     choose(now);
+    if (np_step() - s_pick_at >= PICK_STEPS) s.v.menu = 1, s.v.row = ROW_GO, s.v.ready[me] = 1;      /* (o tempo acabou: vale o lutador do cursor) */
     roster(), net_sides(o);
     return net_drive(o, delay);
 }
@@ -697,8 +726,7 @@ static uint32_t net_stage(const SvLook *l, uint32_t now, int delay) {
         int n = 0;
         for (int i = 0; i < l->n; i++) if (!(l->barred >> i & 1)) s.v.stage[n++] = l->stage[i];
         qsort(s.v.stage, (size_t)n, sizeof *s.v.stage, by_number);
-        s.v.stages = n, s.v.at = 0, s.v.side = me, s.v.hidden = -1;
-        for (int i = 0; i < n; i++) if (s.v.stage[i] == l->stage[l->pos[me]]) s.v.at = i;
+        s.v.stages = n, s.v.at = 0, s.v.side = me, s.v.hidden = -1;      /* (the old wheel's place is not this screen's) */
         for (int i = 0; i < 2; i++) s.v.chr[i] = b1(0x5d7f84u + 2u * (uint32_t)i) | b1(0x5d7f85u + 2u * (uint32_t)i) << 8, s.v.skin[i] = np_look(i) & 255, s.v.costume[i] = b1(0x5d7f8cu + (uint32_t)i) & 15;
         run.n = 0, run.wait = s_step + 20;
         phase(SEL_MAP);
@@ -767,7 +795,7 @@ static uint32_t net_stage(const SvLook *l, uint32_t now, int delay) {
 static int net_step(uint32_t *b, uint8_t st[4], int delay);
 void select_net(uint32_t *b, uint8_t st[4], int delay) {
     const int in = net_step(b, st, delay);
-    g_unseen = in || ((s.v.phase == SEL_FIGHTER || s.v.phase == SEL_MAP) && !s.lent);
+    g_unseen = in || (((s.v.phase == SEL_FIGHTER || s.v.phase == SEL_MAP) && !s.lent) || (old_pick_up() && !fight_there() && s.v.phase != SEL_VS));
 }
 /* 1: the game's own screen is on its way in */
 static int net_step(uint32_t *b, uint8_t st[4], int delay) {
@@ -777,7 +805,7 @@ static int net_step(uint32_t *b, uint8_t st[4], int delay) {
     if (s_fast) s_fast = 0, g_start_fast = 0;
     if (off) return 0;
     if (log) watch(*b);
-    s.mode = -1, s.v.train = 0, s.v.online = 1 + (np_is_ranked() != 0);
+    s.mode = -1, s.v.train = 0, s.v.online = np_is_ranked() ? 2 : np_quick_match() ? 3 : 1;
     const int me = !np_is_host();
     Old o = {{0}};
     uint32_t wheel = 0, n = w(0x4acd58);
@@ -794,6 +822,10 @@ static int net_step(uint32_t *b, uint8_t st[4], int delay) {
     sv_look(&l);
     const uint32_t raw = *b;
     const int fighters = o.wheel[0] && o.wheel[1] && !wheel && !l.phase;
+    if (fighters && s.v.phase == SEL_FIGHTER && np_step() - s_pick_at >= PICK_STEPS && (edit || s.lent)) {
+        *b = TRIANGLE, memset(st, 0x80, 4);               /* (o tempo acabou: sai da janela e vale o lutador do cursor) */
+        return 0;
+    }
     if (fighters && ((edit && s.v.skill < 2) || s.lent)) {                  /* the game's own window of skills, as it is */
         if (edit) {
             if (!s.lent) rt_log("select: the game's skills' window");
@@ -810,12 +842,12 @@ static int net_step(uint32_t *b, uint8_t st[4], int delay) {
     if (fighters && s.v.phase != SEL_VS) { const uint32_t now = heard(raw, st); s.gone_at = ms(), out = net_fighter(&o, now, delay); }
     else if (l.phase && s.v.phase != SEL_VS) { const uint32_t now = heard(raw, st); s.gone_at = ms(), out = net_stage(&l, now, delay); }
     else if (s.v.phase == SEL_NONE) {                    /* (the game's own screen is on its way in: no press is for it) */
-        if ((o.wheel[0] || o.wheel[1]) && !wheel && !edit) { *b = 0, memset(st, 0x80, 4); return 1; }
+        if ((o.wheel[0] || o.wheel[1] || wheel) && !edit) { *b = 0, memset(st, 0x80, 4); return 1; }
         return 0;
     }
     else {
-        out = 0;
-        if (ms() - (s.v.phase == SEL_VS ? s.v.since : s.gone_at) > (s.v.phase == SEL_VS ? 60000u : 8000u)) phase(SEL_NONE);
+        out = 0;                                         /* (fighter to map, or the map wheel turning: the new screen stays) */
+        if (s.v.phase == SEL_VS && ms() - s.v.since > 60000u) phase(SEL_NONE);
     }
     if (s.v.phase != SEL_NONE) *b = out, memset(st, 0x80, 4);
     return 0;

@@ -33,6 +33,11 @@ extern volatile uint32_t iw_pending;
 
 /* ------------------------------------------------------------------ log */
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void match_log_write(const char *s, size_t n);   /* (netplay.c) o log desta partida, para o servidor guardar */
+void match_log_begin(const char *mid);
+void match_log_end(void);
+int match_log_take(char *mid, char **data, unsigned *n);   /* 1: ha um log fechado; data e para free() */
+void match_log_drop(const char *mid);
 void rt_logv(const char *fmt, va_list ap);
 void rt_fatal(const char *fmt, ...) __attribute__((format(printf, 1, 2), noreturn));
 extern int g_log_level;   /* 0 errors, 1 normal, 2 verbose, 3 everything */

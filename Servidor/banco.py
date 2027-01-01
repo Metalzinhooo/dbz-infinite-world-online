@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS faces(player TEXT PRIMARY KEY, c INT NOT NULL);
 CREATE TABLE IF NOT EXISTS saves(player TEXT, name TEXT, data BLOB NOT NULL, at INT, PRIMARY KEY(player, name));
 CREATE TABLE IF NOT EXISTS thrones(lobby TEXT, station INT, player TEXT, wins INT DEFAULT 0, best INT DEFAULT 0, points INT DEFAULT 0,
   PRIMARY KEY(lobby, station, player));
+CREATE TABLE IF NOT EXISTS match_sides(match TEXT PRIMARY KEY, p0 TEXT, p1 TEXT, at INT NOT NULL);
+CREATE TABLE IF NOT EXISTS match_logs(match TEXT, player TEXT, at INT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(match, player));
+CREATE INDEX IF NOT EXISTS match_logs_at ON match_logs(at);
 '''
 
 
@@ -330,6 +333,28 @@ class Bank:
     def history(self, pid, n=6):
         half = 'SELECT * FROM (SELECT rowid AS n, * FROM matches WHERE %s=? AND winner>-2 ORDER BY at DESC, rowid DESC LIMIT ?)'
         return self.all(half % 'p0' + ' UNION ALL ' + half % 'p1' + ' ORDER BY at DESC, n DESC LIMIT ?', pid, n, pid, n, n)
+
+    def note_match(self, mid, p0, p1):
+        self.run('INSERT OR IGNORE INTO match_sides VALUES(?,?,?,?)', mid, p0, p1, self.now())
+
+    def played_match(self, pid, mid):
+        return bool(self.one('SELECT 1 FROM match_sides WHERE match=? AND (p0=? OR p1=?)', mid, pid, pid)
+                    or self.one('SELECT 1 FROM matches WHERE id=? AND (p0=? OR p1=?)', mid, pid, pid))
+
+    def save_log(self, pid, mid, data):
+        """O log de um jogador numa partida. O mesmo par troca o anterior."""
+        self.run('INSERT OR REPLACE INTO match_logs VALUES(?,?,?,?)', mid, pid, self.now(), data)
+
+    def match_log(self, mid, pid):
+        return self.one('SELECT data FROM match_logs WHERE match=? AND player=?', mid, pid)
+
+    def logs_of(self, mid):
+        return self.all('SELECT player, at, length(data) n FROM match_logs WHERE match=? ORDER BY player', mid)
+
+    def drop_old_logs(self, days=7):
+        cut = self.now() - days * DAY
+        self.run('DELETE FROM match_logs WHERE at<?', cut)
+        self.run('DELETE FROM match_sides WHERE at<?', cut)
 
     def played(self, pid):
         """Segundos de luta online."""

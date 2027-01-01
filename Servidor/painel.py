@@ -1245,6 +1245,15 @@ class Panel(agenda.jobs(No, spoken, text, number)):
         self.note('regras dos comandos: %s, %s a partir de %d, banimento %s' % (', '.join(names) or 'nenhum botão', {'avisa': 'só avisa', 'anula': 'anula a luta', 'perde': 'dá a derrota'}[action],
                                                                                  times, 'ligado' if q['punish'] else 'desligado'))
 
+    def q_matchlog(self, q):
+        """O log que um jogador mandou desta partida, se ainda nao passaram 7 dias."""
+        mid, pid = text(q.get('match'), 12), text(q.get('id'), 20)
+        row = self.b.match_log(mid, pid)
+        if not row:
+            return {'text': ''}
+        data = row['data']
+        return {'text': data.decode('latin-1', 'replace') if isinstance(data, (bytes, bytearray)) else str(data)}
+
     def q_inputs(self, q):
         """O que os dois apertaram numa luta."""
         return {'names': comandos.BUTTONS, 'rows': [self.reads(r) for r in self.b.all(

@@ -31,6 +31,7 @@ void rt_logv(const char *fmt, va_list ap) {
     if (s_log_mutex)
         plat_mutex_lock(s_log_mutex);
     plat_log_write(buf, (size_t)n);
+    match_log_write(buf, (size_t)n);
     if (s_log_mutex)
         plat_mutex_unlock(s_log_mutex);
 }

@@ -1,5 +1,6 @@
 """A conexao dos menus: perfil, listas, lobby e chat. Um comando por linha; respostas de varias linhas acabam em END.
 Nada aqui muda RP, patente ou resultado: isso so acontece em banco.py, pelo que as partidas contam."""
+import asyncio
 import inspect
 import logging
 import re
@@ -11,6 +12,16 @@ from banco import check_pass, hash_pass
 from lobby import Lobby
 from loja import No, FIGHTERS
 from rede import line
+
+
+async def read_n(r, n, seconds=20):
+    out = b''
+    while len(out) < n:
+        chunk = await asyncio.wait_for(r.read(n - len(out)), seconds)
+        if not chunk:
+            raise asyncio.IncompleteReadError(out, n)
+        out += chunk
+    return out
 
 QUIET_S = 45
 NAME = re.compile(r'[A-Z0-9 ._!\-]{1,11}\Z')
@@ -56,6 +67,13 @@ class Session:
                     self.send('ERR SPAM\n')
                     return
                 word, _, rest = text.partition(' ')
+                if word == 'LOG':
+                    out = await self.do_log(rest)
+                    if out:
+                        self.send(out)
+                    await self.conn.drain()
+                    text = await line(self.conn.r, QUIET_S)
+                    continue
                 fn = getattr(self, 'do_' + word.lower(), None) if re.fullmatch('[A-Z]{1,9}', word) else None
                 try:
                     out = fn(rest) if fn else 'NO COMMAND\n'
@@ -77,6 +95,25 @@ class Session:
 
     def do_p(self, _):
         return 'P\n'
+
+    async def do_log(self, rest):
+        """O log desta partida, mandado pelo jogo depois dela. O servidor guarda 7 dias."""
+        mid, _, size = rest.partition(' ')
+        if not re.fullmatch('[0-9A-F]{8}', mid) or not size.isdigit():
+            return 'NO LOG\n'
+        n = int(size)
+        if not 1 <= n <= 2 << 20:
+            return 'NO LOG\n'
+        data = await read_n(self.conn.r, n)
+        if not self.played(mid):
+            return 'NO LOG\n'
+        self.b.save_log(self.p.pid, mid, data)
+        return 'OK LOG\n'
+
+    def played(self, mid):
+        if self.p.match and self.p.match.mid == mid:
+            return True
+        return self.b.played_match(self.p.pid, mid)
 
     def do_knows(self, _):
         """Este jogo sabe lutar com as regras de uma sala (regras.py)."""

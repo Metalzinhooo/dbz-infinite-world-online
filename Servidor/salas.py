@@ -684,6 +684,7 @@ class Server:
                     self.panel.tick()
                 if n % 240 == 0:
                     self.panel.sample()
+                    self.bank.drop_old_logs()
                 if n % 2400 == 0 and not any(m.kind == 'R' and not m.over for m in self.matches.values()):
                     self.turn_season()
             except Exception:                                     # (um defeito num lobby nao para os outros)

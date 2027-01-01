@@ -63,6 +63,7 @@ class Match:
     def __init__(self, server, kind, players, delay=0, private=False, where=None, title='', rules=0, stake=0):
         self.s, self.kind, self.players, self.private, self.where, self.title = server, kind, players, private, where, title
         self.mid, self.tokens = secrets.token_hex(4).upper(), [secrets.token_hex(8), secrets.token_hex(8)]
+        server.bank.note_match(self.mid, players[0].pid, players[1].pid)
         self.rules, self.stake, self.score = rules, stake, [0, 0]
         self.need = 1 + regras.part(rules, 'vitorias') if kind == 'L' else 1   # (as vitorias que decidem o confronto)
         self.one_fight = kind in 'RLKE'                           # (conta uma luta por vez: quem sai no meio perde)
@@ -122,7 +123,7 @@ class Match:
         # (32: aceita PADS, varios controles numa mensagem; so os recebe quem ja mandou um, mesmo vazio)
         # (64: a apresentacao dos lutadores pode ser pulada quando os dois pedem; so se os dois jogos sao novos o bastante)
         nova = lambda p: tuple(int(x) for x in p.version.split('.') if x.isdigit()) > tuple(self.s.cfg.get('pular_depois_de', (1, 9, 4)))
-        return self.one_fight | (self.kind == 'R') << 1 | self.votes << 2 | 8 | 16 | 32 | all(map(nova, self.players)) << 6 | (s0 | a0 << 4 | s1 << 8 | a1 << 12) << 8
+        return self.one_fight | (self.kind == 'R') << 1 | self.votes << 2 | 8 | 16 | 32 | all(map(nova, self.players)) << 6 | (self.kind == 'Q') << 7 | (s0 | a0 << 4 | s1 << 8 | a1 << 12) << 8
 
     def line_go(self, side):
         o = self.players[1 - side]
@@ -406,8 +407,7 @@ class Match:
             # (os dois esperam um pelo outro: o que deve controles e o que mandou menos)
             a, b = self.got
             self.finish(-1 if a == b else int(b < a), 'parado' if a == b else 'saiu')
-        elif self.kind in 'RE' and self.fighting and not self.fight_at and now - self.opened > c['escolha_s']:
-            self.finish(-1, 'demora')
+        # (a escolha que demora nao derruba a partida: o jogo confirma o que esta embaixo do cursor)
 
     def diverged(self):
         if self.fight_at:

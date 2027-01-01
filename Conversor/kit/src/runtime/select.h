@@ -28,7 +28,7 @@ typedef struct {
     int fit;                        /* online: the preset's slots already filled, a bit each */
     /* a match online: who is choosing is always side */
     int train;                      /* the training's: no health, time nor level to be set */
-    int online;                     /* 1, 2 a ranked one */
+    int online;                     /* 1, 2 a ranked one, 3 a quick match */
     int locked;                     /* he keeps his fighter: a ranked match's rematch, for who won */
     int hidden;                     /* the side that is not to be seen yet, -1 neither */
     int warn;                       /* pressed once more it leaves the match */

@@ -215,7 +215,7 @@ class Salas(Base):
     async def test_quick_match(self):
         a, b, c = self.who('A'), self.who('B'), self.who('C')
         x, y = await self.queue(a, b, 'C')
-        self.assertEqual((x.mid, x.flags), (y.mid, 60))
+        self.assertEqual((x.mid, x.flags), (y.mid, 188))
         wait = asyncio.ensure_future(c.wait('HOST 00000001|1|3|S|'))
         await asyncio.sleep(.2)
         d = await self.who('D').wait('QUEUE C')                   # (uma sala aberta serve)
@@ -3110,6 +3110,27 @@ class Painel(Base):
             self.assertEqual(c.execute('SELECT COUNT(*) FROM players').fetchone()[0], 2)
             c.close()
             self.s.panel.path = ':memory:'
+
+
+    async def test_log_da_partida(self):
+        a, b = self.who('GOKU'), self.who('VEGETA')
+        x, y = await self.queue(a, b)
+        mid = x.mid
+        x.begin(), y.begin()
+        x.send(partida.BYE)
+        await asyncio.sleep(.1)
+        menu = await a.session()
+        body = b'online: the match begins\n'
+        menu.w.write(('LOG %s %d\n' % (mid, len(body))).encode() + body)
+        self.assertEqual(await get(menu.r), 'OK LOG')
+        row = self.s.bank.match_log(mid, a.pid)
+        self.assertEqual(bytes(row['data']), body)
+        other = await b.session()
+        other.w.write(b'LOG DEADBEEF 4\nnope')
+        self.assertEqual(await get(other.r), 'NO LOG')
+        self.clock.t += 7 * 86400 + 1
+        self.s.bank.drop_old_logs()
+        self.assertIsNone(self.s.bank.match_log(mid, a.pid))
 
 
 if __name__ == '__main__':

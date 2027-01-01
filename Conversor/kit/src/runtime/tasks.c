@@ -342,12 +342,13 @@ static void online_step(uint8_t *m, uint32_t gp) {
         float hp[2];
         static uint32_t set;
         if (!set) { const char *e = getenv("IW_NET_FIGHT_S"); set = 60u * (uint32_t)(e && atoi(e) > 0 ? atoi(e) : ONE_FIGHT_S); }   /* (tests: short ones) */
-        const uint32_t own = np_rules(), limit = nr_get(own, NR_TIME) ? 60u * (uint32_t)nr_secs(own) : set;
+        const uint32_t own = np_rules(), fixed = np_is_ranked() || np_quick_match();
+        const uint32_t limit = fixed ? (getenv("IW_NET_FIGHT_S") ? set : 60u * 99u) : nr_get(own, NR_TIME) ? 60u * (uint32_t)nr_secs(own) : set;
         static const float ki = 7000;                      /* (a room's rule: the bar always full, as cheats.c has it) */
         if (nr_get(own, NR_KI) && gw(m, base + 0x8b8cu) == 3u) memcpy(m + 0x5306ecu, &ki, 4), memcpy(m + 0x5306ecu + 0x20d0u, &ki, 4);
         memcpy(hp, m + 0x5306e0u, 4), memcpy(hp + 1, m + 0x5306e0u + 0x20d0u, 4);      /* (cheats.c) */
         /* the fight's limit, in steps (0: none; 0x20b800 compares the clock with it): no single fight goes on for ever */
-        if ((np_one_fight() || getenv("IW_NET_FIGHT_S")) && gw(m, base + 0x8b8cu) < 4u) memcpy(m + base + 0x7ccu, &limit, 4);
+        if ((fixed || np_one_fight() || getenv("IW_NET_FIGHT_S")) && gw(m, base + 0x8b8cu) < 4u) memcpy(m + base + 0x7ccu, &limit, 4);
         np_fight(1, (int)gw(m, base + 0x8b8cu), (int)gw(m, base + 0x8b94u), (int)gw(m, base + 0x8b90u), m[0x5d7f84u], m[0x5d7f86u], 0, hp[0], hp[1], h);
     } else np_fight(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     np_note_state(h);
