@@ -316,10 +316,12 @@ static int special(CPU *restrict c, uint8_t *restrict m) {
     s_in_special = 0;
     return 1;
 }
-/* the owner's own number for this blow of this attack: it takes exactly that, with nothing else in it */
+/* the owner's own number for this blow of this attack, in place of the disc's: combo scaling still applies (a special's never under its least) */
 static int own_damage(CPU *restrict c, uint8_t *restrict m, int v) {
-    const uint32_t marks = c->r[6].w[0];
-    c->r[5].sd[0] = v, c->r[6].sd[0] = (int32_t)((marks & ~3u) | 0x840u);
+    const uint32_t marks = c->r[6].w[0], who = c->r[4].w[0], foe = word(m, who + 0x1384u);
+    int pct = combo_pct((int32_t)word(m, who + 0x1aacu) + 1);
+    if (marks & 0x18000u) { const int least = s_sp[side_of(m, foe)].least; if (pct < least) pct = least; }
+    c->r[5].sd[0] = (v * pct + 50) / 100, c->r[6].sd[0] = (int32_t)((marks & ~3u) | 0x840u);
     s_in_special = (marks & 0x18000u) != 0;
     F_002353b0(c, m);
     s_in_special = 0;
@@ -333,6 +335,11 @@ void hle_damage(CPU *restrict c, uint8_t *restrict m) {
     extern void sfhud_hurt(int side, float lost);
     const uint32_t who = c->r[4].w[0];
     const float had = num(m, who + 0x1850u);
+#ifdef IW_PC_DEBUG                  /* (the combos' list: the memory at the first blow, and where the attacker is in it) */
+    { static int done; const char *e = getenv("IW_DUMP"); const uint32_t f_ = word(m, who + 0x1384u);
+      if (e && !done && f_ && word(m, f_ + 0x1830u)) { done = 1; FILE *o = fopen(e, "wb"); if (o) { fwrite(m, 1, IW_RAM_SIZE, o); fclose(o); }
+        rt_log("DUMP id %d fighter %x step %x", (int)word(m, f_ + 0xb8cu), f_, word(m, f_ + 0x1830u)); } }
+#endif
     const uint32_t marks = c->r[6].w[0], foe = word(m, who + 0x1384u), step = foe ? word(m, foe + 0x1830u) : 0;
     const int side = foe ? side_of(m, foe) : 0, by = foe ? (int)word(m, foe + 0xb8cu) : 0, act = step ? (int)(word(m, step + 24u) & 0xffffu) : 0;
     int blow = 0, set = -1;

@@ -775,7 +775,7 @@ static void got(uint8_t type, const uint8_t *p, uint32_t n) {
             break;
         }
         if (at == RULE_MARK) { if (n == 4) memcpy(&s_rules, p + 4, 4); break; }
-        if (at == TUNE_MARK) { if (n == sizeof s_tune) memcpy(&s_tune, p, sizeof s_tune); break; }
+        if (at == TUNE_MARK) { if (n + 4u == sizeof s_tune) memcpy(&s_tune, p, sizeof s_tune); break; }
         if (at == COMP_MARK) {
             uint32_t v = 0;
             if (n == 4) memcpy(&v, p + 4, 4);
