@@ -361,6 +361,21 @@ static void tune_read(const char *p) {
         s_srv_tune.t = t, s_srv_tune.mark = TUNE_MARK;
         return;
     }
+    if (s_srv_tune.mark && *p == '*') {
+        Tune *t = &s_srv_tune.t;
+        for (p++; t->nh < TUNE_HITS; p = end + 1) {
+            const long who = strtol(p, &end, 10);
+            if (end == p || *end != ':') return;
+            const long act = strtol(end + 1, &end, 16);
+            if (*end != ':') return;
+            const long blow = strtol(end + 1, &end, 10);
+            if (*end != ':') return;
+            const long v = strtol(end + 1, &end, 10);
+            t->h[t->nh++] = (TuneHit){(uint8_t)who, (uint8_t)blow, (uint16_t)act, (int16_t)v};
+            if (*end != ',') return;
+        }
+        return;
+    }
     if (!s_srv_tune.mark || (*p != '+' && *p != '-')) return;
     uint8_t *set = *p == '+' ? s_srv_tune.t.on : s_srv_tune.t.off;
     for (p++; ; p = end + 1) {

@@ -70,6 +70,9 @@ static int combo_pct(int hit) {
 }
 #define WALL_TAKES s_tv[T_WALL]                /* a throw out of the arena (the boundary, 0x6020; the disc's 100): always this, with no attack nor combo in it */
 static int s_in_special;
+static int s_blow[2];                          /* the blows of the attacker's step that reached the other */
+static TuneHit s_hits[TUNE_HITS];
+static int s_nhits;
 static int16_t half(const uint8_t *m, uint32_t a) { int16_t n; memcpy(&n, m + at(a), 2); return n; }
 /* the Kamehameha of either Goku and Vegeta's Galick Gun as a Super Saiyan 4: the same capsule's, another step */
 static int ten_times(const uint8_t *m, uint32_t step) {
@@ -105,7 +108,7 @@ static void special_begin(const uint8_t *m, int side, uint32_t who, uint32_t ste
 #ifdef IW_PC_DEBUG
     rt_log("BAL begins: cap %d ki %d act %x, has %.0f", cap, ki, half(m, step + 0x18u), num(m, who + 0x185cu));
 #endif
-    s_sp[side].cap = cap, s_sp[side].done = 0, s_sp[side].blows = blows_of(cap);
+    s_sp[side].cap = cap, s_sp[side].done = 0, s_sp[side].pct = 0, s_sp[side].blows = blows_of(cap);
     s_sp[side].least = ki > 2000 ? s_tv[T_MIN3] : ki >= 2000 ? s_tv[T_MIN2] : s_tv[T_MIN1];
     s_sp[side].takes = ult ? ki >= 5000 ? ULT_FIVE : ULT_TAKES : ten_times(m, step) ? TEN_TIMES : ki >= 2000 ? TWO_BARS : ki > 0 ? ONE_BAR : 0;
 }
@@ -123,6 +126,12 @@ static void comp_begin(int kind) {
     if (netplay_active()) tune = np_tune();
 #endif
     memcpy(s_tv, tune ? tune->v : plain, sizeof s_tv);
+    s_nhits = tune && kind == 2 ? tune->nh : 0;
+    if (s_nhits) memcpy(s_hits, tune->h, sizeof s_hits);
+    memset(s_blow, 0, sizeof s_blow);
+#ifdef IW_PC_DEBUG                  /* (the lab: one of the owner's numbers, "who:act:blow:damage") */
+    { const char *e = getenv("IW_HIT"); int w_, a_, b_, v_; if (kind == 2 && e && sscanf(e, "%d:%x:%d:%d", &w_, &a_, &b_, &v_) == 4) s_hits[0] = (TuneHit){(uint8_t)w_, (uint8_t)b_, (uint16_t)a_, (int16_t)v_}, s_nhits = 1; }
+#endif
     memset(s_ult_used, 0, sizeof s_ult_used), memset(s_ult_live, 0, sizeof s_ult_live);
     memset(s_str, 0, sizeof s_str), memset(s_str_done, 0, sizeof s_str_done), memset(s_str_hit, 0, sizeof s_str_hit), memset(s_resets, 0, sizeof s_resets), memset(s_str_step, 0, sizeof s_str_step);
     memset(s_sp, 0, sizeof s_sp), s_in_special = 0;
@@ -207,6 +216,7 @@ void hle_step_go(CPU *restrict c, uint8_t *restrict m) {
     const uint32_t who = c->r[4].w[0], was = word(m, who + 0x1830u), turn = word(m, who + 0x179cu);
     F_00223f50(c, m);
     const uint32_t now = word(m, who + 0x1830u);
+    if (now != was || word(m, who + 0x179cu) != turn) s_blow[side_of(m, who)] = 0;
     if (s_champ && now && (now != was || word(m, who + 0x179cu) != turn)) special_begin(m, side_of(m, who), who, now), string_begin(m, side_of(m, who), who, now);
     if (!s_comp || !now || now == was) return;
     const int side = side_of(m, who), ult = ultimate(m, now);
@@ -291,7 +301,7 @@ static int special(CPU *restrict c, uint8_t *restrict m) {
     else {
         if (s_sp[side].done++ >= s_sp[side].blows) each = 1;
         else if (word(m, foe + 0xb8cu) == PIKKON && cap == 893 && (int32_t)word(m, who + 0x1aacu) > 0) each = each * CHAINED / 100;
-        if (s_sp[side].done == 1) {
+        if (!s_sp[side].pct) {
             const int p = combo_pct((int32_t)word(m, who + 0x1aacu) + 1);
             s_sp[side].pct = p > s_sp[side].least ? p : s_sp[side].least;
         }
@@ -306,6 +316,15 @@ static int special(CPU *restrict c, uint8_t *restrict m) {
     s_in_special = 0;
     return 1;
 }
+/* the owner's own number for this blow of this attack: it takes exactly that, with nothing else in it */
+static int own_damage(CPU *restrict c, uint8_t *restrict m, int v) {
+    const uint32_t marks = c->r[6].w[0];
+    c->r[5].sd[0] = v, c->r[6].sd[0] = (int32_t)((marks & ~3u) | 0x840u);
+    s_in_special = (marks & 0x18000u) != 0;
+    F_002353b0(c, m);
+    s_in_special = 0;
+    return 1;
+}
 void hle_damage(CPU *restrict c, uint8_t *restrict m) {
     if (c->r[6].w[0] & 0x1000u) {
         extern void trainhud_guard(int side);
@@ -314,12 +333,16 @@ void hle_damage(CPU *restrict c, uint8_t *restrict m) {
     extern void sfhud_hurt(int side, float lost);
     const uint32_t who = c->r[4].w[0];
     const float had = num(m, who + 0x1850u);
-#ifdef IW_PC_DEBUG
     const uint32_t marks = c->r[6].w[0], foe = word(m, who + 0x1384u), step = foe ? word(m, foe + 0x1830u) : 0;
-    if (!pikkon(c, m) && !special(c, m)) damage(c, m);
+    const int side = foe ? side_of(m, foe) : 0, by = foe ? (int)word(m, foe + 0xb8cu) : 0, act = step ? (int)(word(m, step + 24u) & 0xffffu) : 0;
+    int blow = 0, set = -1;
+    if (step && (int32_t)c->r[5].w[0] > 0 && !(marks & 0x1080u) && marks != 0x6020u) blow = ++s_blow[side];   /* (not guarded, not the wall) */
+    for (int i = 0; blow && i < s_nhits; i++) if (s_hits[i].who == by && s_hits[i].act == act && s_hits[i].blow == blow) set = s_hits[i].v;
+    if (set >= 0) own_damage(c, m, set);
+    else if (!pikkon(c, m) && !special(c, m)) damage(c, m);
+    if (blow) { extern void trainhud_blow(int side, int by, int act, int blow, int lost); trainhud_blow(side, by, act, blow, (int)(had - num(m, who + 0x1850u) + .5f)); }
+#ifdef IW_PC_DEBUG
     lab_hit(side_of(m, who), had - num(m, who + 0x1850u), marks, (int)word(m, who + 0x1aacu), step ? (int)(word(m, step + 24u) & 0xffffu) : 0);
-#else
-    if (!pikkon(c, m) && !special(c, m)) damage(c, m);
 #endif
     sfhud_hurt(side_of(m, who), had - num(m, who + 0x1850u));
 }

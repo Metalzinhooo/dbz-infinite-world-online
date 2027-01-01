@@ -43,6 +43,7 @@ typedef struct {
     int at, running;                    /* the newest frame's cell, -1 none; still counting */
     int startup[2], total[2];           /* 0: nothing to say */
     int advantage, have_adv;            /* player 1's */
+    int code[2][4];                     /* each one's last blow: who, act, which of the step's, what it took (the Painel's "dano por hit") */
     int menu, page, sel;                /* the pause menu is up; its page and row */
     int val[TG_N];                      /* what the game's rows are set to */
     int chr[2], costume[2], form[2];    /* who fights, as they are */
@@ -56,6 +57,7 @@ typedef struct {
 
 void trainhud_step(uint8_t *m, int fight);
 void trainhud_guard(int side);
+void trainhud_blow(int side, int by, int act, int blow, int lost);
 int trainhud_on(void);
 void trainhud_view(ThView *out);
 int trainhud_lent(void);                   /* the player's buttons go to the dummy */

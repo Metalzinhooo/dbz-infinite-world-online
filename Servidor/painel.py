@@ -1136,7 +1136,7 @@ class Panel(agenda.jobs(No, spoken, text, number)):
         c = self.s.control
         return {'numbers': [{'id': k, 'name': n, 'low': low, 'high': high, 'first': first, 'unit': unit, 'what': what, 'value': tune.number(c, k)}
                             for k, n, low, high, first, unit, what in tune.NUMBERS],
-                'who': tune.WHO,
+                'who': tune.WHO, 'hits': c.get('hits', {}),
                 'caps': [{'id': i, 'name': n, 'color': color, 'kind': kind, 'what': what, 'who': who, 'state': c.get('caps', {}).get(str(i), 'padrao')}
                          for i, n, color, _, kind, what, who in tune.ALL]}
 
@@ -1150,6 +1150,20 @@ class Panel(agenda.jobs(No, spoken, text, number)):
         mine.pop(k, None) if v == first else mine.update({k: v})
         c.put('tune', mine)
         self.note('regra %s: %d %s' % (name, v, unit))
+        return {'value': v}
+
+    def q_sethit(self, q):
+        c, code, v = self.s.control, str(q['code']).strip().lower(), q['value']
+        if not tune.HIT.match(code):
+            raise No('Escreva o código como o treino mostra: 0-26d-2')
+        mine = dict(c.get('hits', {}))
+        mine.pop(code, None)
+        if v is not None:
+            if len(mine) >= tune.HITS:
+                raise No('São até %d golpes: tire um antes.' % tune.HITS)
+            mine[code] = number(v, 0, 5000)
+        c.put('hits', mine or None)
+        self.note('dano do golpe %s: %s' % (code, 'original' if v is None else v))
         return {'value': v}
 
     def q_setcap(self, q):
@@ -1167,6 +1181,7 @@ class Panel(agenda.jobs(No, spoken, text, number)):
     def q_rulesreset(self, q):
         self.s.control.put('tune', None)
         self.s.control.put('caps', None)
+        self.s.control.put('hits', None)
         self.note('voltou as regras do server ao original')
 
     def q_knobs(self, q):

@@ -528,7 +528,7 @@ class BuildSwitch(Build):
         nacp = os.path.join(tools, 'nacptool' + ('.exe' if os.name == 'nt' else ''))
         out = os.path.join(self.out, 'dbz-infinite-world-online.nro')
         nacp_out = os.path.join(core.home('obj', 'switch-' + GAME), 'game.nacp')
-        self.run([nacp, '--create', 'DBZ Infinite World Online', 'Metalzinhooo', '2.0.2', nacp_out])
+        self.run([nacp, '--create', 'DBZ Infinite World Online', 'Metalzinhooo', '2.0.3', nacp_out])
         cmd = [elf2nro, self.elf, out, '--nacp=' + nacp_out]
         icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'switch', 'icon.jpg')
         if not os.path.isfile(icon):

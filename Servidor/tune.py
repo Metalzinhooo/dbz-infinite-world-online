@@ -4,6 +4,7 @@ a quem assiste e ao replay (runtime/netplay.c, runtime/tune.h, onde estao os mes
 
 import json
 import os
+import re
 
 WHO = ("Goku", "Goku GT", "Kid Gohan", "Teen Gohan", "Gohan", "Saiyaman", "Goten", "Vegeta", "Vegeta GT", "Trunks", "Kid Trunks", "Krillin",
        "Piccolo", "Tien", "Yamcha", "Hercule", "Videl", "Saiyaman 2", "Pan", "Raditz", "Nappa", "Ginyu", "Recoome", "Frieza", "Android 16",
@@ -14,6 +15,8 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'capsulas.jso
     ALL = json.load(_f)
 CAPS = {c[0]: (c[2], c[3]) for c in ALL}
 
+HITS = 64                               # golpes com dano proprio: o mesmo numero de tune.h
+HIT = re.compile(r'^(\d{1,3})-([0-9a-f]{1,4})-([1-9]\d?)$')     # lutador-golpe-hit, como o treino mostra
 AFTER = (1, 9, 4)                       # so jogos DEPOIS desta versao sabem ler a linha
 
 # (chave, nome, menor, maior, fabrica, unidade, explicacao)
@@ -85,7 +88,8 @@ def line(control, caps=CAPS):
     """As linhas que vao ao jogo, ou '' quando tudo esta no original. caps: {numero: (cor, niveis)}"""
     mine = control.get('tune', {})
     states = control.get('caps', {})
-    if not mine and not states:
+    hits = control.get('hits', {})
+    if not mine and not states and not hits:
         return ''
     on, off = set(), set()
     for first, state in states.items():
@@ -98,7 +102,15 @@ def line(control, caps=CAPS):
         elif state == 'liberada' and color == 'verde':
             on.update(ids)
     head = 'TUNE %s\n' % ','.join(str(number(control, n[0])) for n in NUMBERS)
-    return head + _lines('TUNE+', on) + _lines('TUNE-', off)
+    out, now = [], []
+    for code, v in list(hits.items())[:HITS]:
+        now.append('%s:%d' % (code.replace('-', ':'), v))
+        if len(','.join(now)) > 180:
+            out.append('TUNE* %s\n' % ','.join(now))
+            now = []
+    if now:
+        out.append('TUNE* %s\n' % ','.join(now))
+    return head + _lines('TUNE+', on) + _lines('TUNE-', off) + ''.join(out)
 
 
 def knows(version):

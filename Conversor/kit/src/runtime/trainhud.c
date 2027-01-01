@@ -438,6 +438,10 @@ static void meter_step(const uint8_t *m, const uint16_t state[2]) {
     if (s_cells >= TH_PIPS * 100) s_cells -= TH_PIPS * 50;
 }
 
+void trainhud_blow(int side, int by, int act, int blow, int lost) {
+    if (side != 0 && side != 1) return;
+    s_view.code[side][0] = by, s_view.code[side][1] = act, s_view.code[side][2] = blow, s_view.code[side][3] = lost;
+}
 void trainhud_guard(int side) {
     if (side == 0 || side == 1) s_guard[side] = 2;
 }

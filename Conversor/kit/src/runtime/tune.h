@@ -9,7 +9,10 @@ enum { T_BARS, T_ULT, T_ULT5, T_TWO, T_ONE, T_TEN, T_TIRES, T_REST, T_STRING, T_
 #define T_FIRST 14                                       /* what 2.0.1 sent: a server with no more than these is read too */
 #define TUNE_DEFAULTS {5, 1000, 1200, 500, 250, 600, 50, 20, 320, 100, 3, 50, 40, 60, 7, 35, 100, 2, 30, 40, 50, 1500, 75, 25, 60, 10}
 #define TUNE_CAPS 2048
-typedef struct { int16_t v[T_N]; uint8_t on[TUNE_CAPS / 8], off[TUNE_CAPS / 8]; } Tune;    /* a bit for each capsule's number */
+/* one blow's damage of the owner's own: "TUNE* who:act:blow:damage,..." (act in hex: the step's; blow from 1) */
+#define TUNE_HITS 64
+typedef struct { uint8_t who, blow; uint16_t act; int16_t v; } TuneHit;
+typedef struct { int16_t v[T_N]; uint8_t on[TUNE_CAPS / 8], off[TUNE_CAPS / 8]; int16_t nh; TuneHit h[TUNE_HITS]; } Tune;    /* a bit for each capsule's number */
 const Tune *np_tune(void);                               /* this match's, NULL: none */
 static inline int tune_has(const uint8_t *set, int id) { return id > 0 && id < TUNE_CAPS && set[id >> 3] >> (id & 7) & 1; }
 #endif

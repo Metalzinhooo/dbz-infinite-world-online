@@ -82,6 +82,7 @@ static void train_stats(const ThView *v, int side, float y) {
         {"Total", !run && v->total[side] ? fmt("%dF", v->total[side]) : "--", C_WHITE},
         {"Advantage", say ? fmt("%+dF", adv) : "--", !say || !adv ? C_WHITE : adv > 0 ? RGB(112, 190, 255) : RGB(255, 104, 96)}};
     plate(MT_X - 4, (int)y - 9, 128, side);
+    if (v->code[side][2]) text((float)MT_X + 128, y, fmt("%d-%x-%d: %d", v->code[side][0], v->code[side][1], v->code[side][2], v->code[side][3]), 12, C_GOLD, LEFT, 110);
     for (int i = 0; i < 3; i++) {                          /* three columns, to the bar's other end */
         const int vw = 54, right = MT_X + MT_W + 3 - (2 - i) * 218;
         const uint32_t c = part[i].c == C_WHITE ? part[i].v[0] == '-' ? C_DIM : C_GOLD : part[i].c;
